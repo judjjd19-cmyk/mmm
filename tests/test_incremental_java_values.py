@@ -297,6 +297,9 @@ def test_cast_instanceof_conditional_unary_and_class_reference_execute(tmp_path)
 
 def test_unbound_method_reference_selects_instance_api(tmp_path):
     api = symbols("java.lang.String", method("java.lang.String", "length"))
+    api["sam:to-int"] = {"kind": "CLASS", "owner": "java.util.function.ToIntFunction",
+                         "access": 0x601, "type_parameters": ["T"],
+                         "functional_parameters": ["T"], "functional_return_type": "int"}
     steps = [("value_kind", {"kind": "method_reference"}), ("reference_kind", {"reference_kind": "method"}),
              ("call_receiver", {"receiver_kind": "static"}), ("static_owner", {"java_type": "java.lang.String"}),
              ("call_member", member_named("length"))]

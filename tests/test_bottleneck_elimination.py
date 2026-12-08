@@ -47,9 +47,9 @@ class _AtomicRouter:
                 else values[name]
                 for name in requested
             })
-        if fields and all(name.startswith("r") for name in fields):
-            # The host packs relation decisions into bounded boolean pages.
-            return json.dumps({name: False for name in fields})
+        if "relations" in fields:
+            assert set(fields) == {"relations"}
+            return json.dumps({"relations": []})
         if "count" in fields:
             assert "source_entity" in context
             assert "target_entity" in context
@@ -111,9 +111,9 @@ def test_relations_use_host_owned_pair_cardinality_without_model_continuation():
     assert 0 < len(router.calls) <= expected_pairs
     assert all(name == "planner-json" for name, _ in router.calls)
     observed_pairs = {
-        (row["source_id"], row["target_id"])
+        (call["source_entity"]["entity_id"], row["target_id"])
         for _, call in router.calls
-        for row in call["relation_candidates"]
+        for row in call["ordinary_edges"].values()
     }
     expected = {(source, target) for source in entity_ids for target in entity_ids if source != target}
     assert observed_pairs == expected

@@ -54,43 +54,29 @@ def test_atomic_gameplay_writers_become_content_generation_inputs(monkeypatch) -
     assert ("algorithm", "atomic_mutations") in sources
 
 
-@pytest.mark.parametrize(
-    ("concern", "expected_allowed"),
-    [
-        ("steps", None),
-        ("atomic_mutations", None),
-        ("features", None),
-    ],
-)
-def test_gameplay_gui_only_discovery_retries_with_executable_owner(
-    monkeypatch, concern, expected_allowed,
-) -> None:
+@pytest.mark.parametrize("concern", ["steps", "atomic_mutations", "features"])
+def test_gameplay_gui_discovery_preserves_executable_obligation_without_fake_item(monkeypatch, concern):
     from minecraft_mod_ai import content_design_graph
 
-    class InspectedRetry(Exception):
+    class RelationBoundary(Exception):
         pass
 
-    attempts = []
+    calls = []
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            calls.append(dict(context))
+            return {"records": [{"kind": "gui", "entity_id": "display_only", "role": "screen"}]}
+        assert identifier == "design/content_relation"
+        assert context["entity_ids"] == ["display_only"]
+        assert context["requirements"] == [{
+            "requirement_id": "gameplay_mutation_1",
+            "requirement": "Implement executable gameplay, not a GUI-only stub"}]
+        raise RelationBoundary()
 
-    def fake_records(_router, identifier, *, context, **_kwargs):
-        assert identifier == "design/content_entity"
-        attempts.append(dict(context))
-        if "rejected_gui_only_candidates" in context:
-            allowed = set(context["allowed_content_kinds"])
-            if expected_allowed is None:
-                assert "gui" not in allowed
-                assert "item" in allowed
-            else:
-                assert allowed == expected_allowed
-            raise InspectedRetry()
-        return {"records": [{"kind": "gui", "entity_id": "display_only", "role": "screen"}]}
-
-    monkeypatch.setattr(content_design_graph, "run_record_template", fake_records)
-    with pytest.raises(InspectedRetry):
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    with pytest.raises(RelationBoundary):
         content_design_graph.compile_content_graph(
-            "implement a playable state transition",
-            object(),
-            request_catalog={
+            "implement a playable state transition", object(), request_catalog={
                 "requirements": [{
                     "requirement_id": "gameplay_mutation_1",
                     "statement": "Implement executable gameplay, not a GUI-only stub",
@@ -99,11 +85,8 @@ def test_gameplay_gui_only_discovery_retries_with_executable_owner(
                         "source_concern": concern,
                         "source_feature": {"implementation_role": "gameplay"},
                     },
-                }],
-                "host_constraints": {},
-            },
-        )
-    assert len(attempts) == 2
+                }], "host_constraints": {}})
+    assert len(calls) == 1
 
 
 def test_requested_interface_keeps_its_gui_owner(monkeypatch):
@@ -181,89 +164,39 @@ def test_dispatch_event_guard_does_not_misattribute_join_mutation() -> None:
     assert mutations["server_tick"] == ()
 
 
-def test_atomic_mutation_passive_item_requires_actionable_retry(monkeypatch) -> None:
+@pytest.mark.parametrize("nodes", [
+    [{"kind": "item", "entity_id": "ship_upgrade_material", "role": "stock"}], [],
+])
+def test_atomic_mutation_source_survives_passive_or_empty_content_discovery(monkeypatch, nodes):
+    """A transaction can execute through an existing server event, not an invented item."""
     from minecraft_mod_ai import content_design_graph
 
-    class InspectedMutationRetry(Exception):
+    class RelationBoundary(Exception):
         pass
 
     calls = []
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            calls.append(dict(context))
+            return {"records": nodes}
+        assert identifier == "design/content_relation"
+        assert context["entity_ids"] == [node["entity_id"] for node in nodes]
+        assert context["requirements"][0]["requirement_id"] == "gameplay_upgrade"
+        assert context["requirements"][0]["requirement"] == "Deduct credits and grant the upgrade"
+        assert context["requirement_design_contexts"][0]["design_context"]["source_concern"] == "atomic_mutations"
+        raise RelationBoundary()
 
-    def fake_records(_router, identifier, *, context, **_kwargs):
-        assert identifier == "design/content_entity"
-        calls.append(dict(context))
-        if "rejected_passive_candidates" in context:
-            assert set(context["allowed_content_kinds"]) == {
-                "custom_item_behavior", "custom_block_behavior",
-            }
-            assert context["rejected_passive_candidates"][0]["kind"] == "item"
-            raise InspectedMutationRetry()
-        return {"records": [{
-            "kind": "item", "entity_id": "ship_upgrade_material", "role": "stock",
-        }]}
-
-    monkeypatch.setattr(content_design_graph, "run_record_template", fake_records)
-    with pytest.raises(InspectedMutationRetry):
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    with pytest.raises(RelationBoundary):
         content_design_graph.compile_content_graph(
-            "buy an upgrade by spending credits",
-            object(),
-            request_catalog={
+            "buy an upgrade by spending credits", object(), request_catalog={
                 "requirements": [{
                     "requirement_id": "gameplay_upgrade",
                     "statement": "Deduct credits and grant the upgrade",
-                    "design_context": {
-                        "source_section": "algorithm",
-                        "source_concern": "atomic_mutations",
-                    },
-                }],
-                "host_constraints": {},
-            },
-        )
-    assert len(calls) == 2
-
-
-
-
-
-
-def test_empty_atomic_mutation_discovery_gets_actionable_retry(monkeypatch) -> None:
-    """An empty first model response must not silently discard a transaction."""
-    from minecraft_mod_ai import content_design_graph
-
-    class RetryObserved(Exception):
-        pass
-
-    calls = []
-
-    def fake_records(_router, identifier, *, context, **_kwargs):
-        assert identifier == "design/content_entity"
-        calls.append(dict(context))
-        if "rejected_passive_candidates" in context:
-            assert context["rejected_passive_candidates"] == []
-            assert set(context["allowed_content_kinds"]) == {
-                "custom_item_behavior", "custom_block_behavior",
-            }
-            raise RetryObserved()
-        return {"records": []}
-
-    monkeypatch.setattr(content_design_graph, "run_record_template", fake_records)
-    with pytest.raises(RetryObserved):
-        content_design_graph.compile_content_graph(
-            "implement planting and harvesting",
-            object(),
-            request_catalog={
-                "requirements": [{
-                    "requirement_id": "gameplay_mutation_empty",
-                    "statement": "Plant a crop when the player chooses a crop",
-                    "design_context": {
-                        "source_section": "algorithm",
-                        "source_concern": "atomic_mutations",
-                    },
-                }],
-                "host_constraints": {},
-            },
-        )
-    assert len(calls) == 2
+                    "design_context": {"source_section": "algorithm",
+                                       "source_concern": "atomic_mutations"},
+                }], "host_constraints": {}})
+    assert len(calls) == 1
 
 
 def test_unreachable_literal_and_short_circuit_guards_never_prove_live_mutation():

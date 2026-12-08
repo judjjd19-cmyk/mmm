@@ -73,7 +73,8 @@ def _generic_args(builder, actual, expected):
     a, b = identity(builder, actual), identity(builder, expected)
     if a != b:
         bindings = builder.api._owner_bindings(actual).get(b)
-        row = builder.api.symbols.get(b, {})
+        # Class identity is the canonical owner, not necessarily the index key.
+        row = builder.api.symbols.get(builder.api.evidence.classes.get(b), {})
         variables = [str(v).split()[0] for v in _formals(row.get("type_parameters"))]
         if not bindings or not variables or any(name not in bindings for name in variables):
             return False

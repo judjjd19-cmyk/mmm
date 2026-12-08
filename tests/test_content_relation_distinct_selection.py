@@ -20,13 +20,18 @@ def test_relation_pages_cannot_author_duplicate_relation_type_siblings(monkeypat
         _normalized,
         *,
         response_schema,
+        selector_context,
         **_kwargs,
     ):
         properties = response_schema["properties"]
-        assert all(child["type"] == "boolean" for child in properties.values())
-        fields = tuple(properties)
+        if "edge_adjudication" in selector_context:
+            return {row["candidate_id"]: "accepted:" + next(iter(row["evidence"]))
+                    for row in selector_context["edge_adjudication"]}
+        assert set(properties) == {"relations"}
+        fields = tuple(selector_context["ordinary_edges"])
         seen_relation_pages.append(fields)
-        return {field: index < 2 for index, field in enumerate(fields)}
+        # Even a repeated selected ID can produce at most one canonical edge.
+        return {"relations": [{"edge": field} for field in (*fields[:2], fields[0])]}
 
     monkeypatch.setattr(runtime, "_relation_selector", fake_selector)
 
@@ -57,7 +62,7 @@ def test_relation_pages_cannot_author_duplicate_relation_type_siblings(monkeypat
         assert len(relation_types) == 2
         assert len(relation_types) == len(set(relation_types))
 
-    # One boolean per host-owned edge makes duplicates structurally impossible;
-    # there is no count request or a separate request for each selected type.
+    # Host-owned edge identities deduplicate repeated sparse selections;
+    # there is no count request or a separate request per selected type.
     assert len(seen_relation_pages) == 2
     assert all(len(page) == len(set(page)) for page in seen_relation_pages)

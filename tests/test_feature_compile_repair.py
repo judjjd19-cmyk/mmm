@@ -59,8 +59,8 @@ def test_same_failed_diagnostic_never_triggers_endless_inference(tmp_path):
 
     outcome = compile_and_repair_feature(tmp_path, target_path=TARGET,
                                           edit=edit, compile_target=compiler)
-    assert outcome["status"] == "REPAIR_EXHAUSTED"
-    assert calls == [1]
+    assert outcome["status"] == "NO_PROGRESS"
+    assert calls == [1, 2]  # changed source earns one bounded retry; identical bytes stop
     assert file.read_text(encoding="utf-8") == BAD
 
 
