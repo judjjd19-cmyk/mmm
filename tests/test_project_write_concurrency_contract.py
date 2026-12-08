@@ -292,3 +292,45 @@ def test_project_write_lock_rejects_infinite_timeout(tmp_path):
         with pytest.raises(ValueError, match="positive finite"):
             with project_write_lock(tmp_path, timeout_seconds=invalid):
                 pytest.fail("invalid lock deadline was admitted")
+
+
+def test_commit_exception_after_atomic_replace_is_rolled_back(monkeypatch, tmp_path):
+    root = tmp_path / "post-replace-failure"
+    root.mkdir()
+    target = root / "value.txt"
+    target.write_bytes(b"original")
+    original_commit = source_patch_module._commit_staged_path
+
+    def fail_after_replace(path, after):
+        original_commit(path, after)
+        if after == b"replacement":
+            raise OSError("synthetic failure after atomic replacement")
+
+    monkeypatch.setattr(source_patch_module, "_commit_staged_path", fail_after_replace)
+    with pytest.raises(SourcePatchError, match="rolled back"):
+        TransactionalSourcePatcher(root).apply([{
+            "operation": "replace", "path": "value.txt",
+            "expected_sha256": __import__("hashlib").sha256(b"original").hexdigest(),
+            "content": "replacement",
+        }])
+    assert target.read_bytes() == b"original"
+
+
+def test_failed_commit_never_overwrites_unknown_external_bytes(monkeypatch, tmp_path):
+    root = tmp_path / "external-drift"
+    root.mkdir()
+    target = root / "value.txt"
+    target.write_bytes(b"original")
+
+    def fail_with_drift(path, after):
+        path.write_bytes(b"external")
+        raise OSError("synthetic write race")
+
+    monkeypatch.setattr(source_patch_module, "_commit_staged_path", fail_with_drift)
+    with pytest.raises(SourcePatchError, match="rollback was incomplete"):
+        TransactionalSourcePatcher(root).apply([{
+            "operation": "replace", "path": "value.txt",
+            "expected_sha256": __import__("hashlib").sha256(b"original").hexdigest(),
+            "content": "replacement",
+        }])
+    assert target.read_bytes() == b"external"

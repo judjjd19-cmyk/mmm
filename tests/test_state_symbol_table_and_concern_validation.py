@@ -4,7 +4,6 @@ import json
 
 import pytest
 
-from minecraft_mod_ai.authored_structured_design import author_structured_sections
 from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 from minecraft_mod_ai.structured_state_runtime import (
     StateSymbolTable,
@@ -208,143 +207,45 @@ def test_structured_ir_validation_and_compilation():
 
 
 def test_author_structured_sections_passes_symbols_and_fails_undeclared_early():
-    seen_prompts = []
-    seen_schemas = []
+    from minecraft_mod_ai import authored_structured_design as design
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai.worksheet_atomic_chunker import pack_section_concerns
+    from jsonschema import Draft202012Validator
 
-    variable_values = {
-        "name": "player_currency",
-        "owner": "player",
-        "type": "int",
-        "unit": "credits",
-        "default": "0",
-        "domain": "int >= 0",
-    }
-    transition_values = {
-        "from_state": "dock",
-        "trigger": "trade",
-        "guard": "player_currency >= 0",
-        "mutation": "current_phase = 1",
-        "to_state": "dock",
-    }
+    prompts, schemas = [], []
+    declared = {"name": "player_currency", "owner": "player", "type": "int",
+                "unit": "credits", "default": "0", "domain": "nonnegative"}
+    bad = {"target": "current_phase", "operator": "=", "value": {"kind": "number", "value": "1"}}
 
-    def schema_value(schema):
-        enum = schema.get("enum")
-        if isinstance(enum, list) and enum:
-            return enum[0]
-        raw_type = schema.get("type")
-        types = raw_type if isinstance(raw_type, list) else [raw_type]
-        if "string" in types:
-            return "x"
-        if "integer" in types:
-            return 1
-        if "number" in types:
-            return 1.0
-        if "boolean" in types:
-            return True
-        if "array" in types:
-            minimum = int(schema.get("minItems", 0) or 0)
-            return [schema_value(schema.get("items", {})) for _ in range(minimum)]
-        if "null" in types:
-            return None
-        raise AssertionError(f"unsupported fixture schema: {schema!r}")
-
-    class MockRouter:
-        def generate_text(self, role, messages, **kwargs):
+    class Router:
+        def generate_text(self, role, messages, *, response_schema, **kwargs):
             assert role == "planner"
-            content = "\n".join(message["content"] for message in messages)
-            seen_prompts.append(content)
-            schema = kwargs.get("response_schema", {})
-            seen_schemas.append(schema)
-            properties = schema.get("properties", {})
-
-            if "Concern fields:" in content:
-                section = content.split("Section: ", 1)[1].splitlines()[0]
-                return json.dumps({name: str(int(section != "state_model" or name in {"variables", "updates"}))
-                                   for name in properties})
-
-            if "Target: state_model.variables[" in content:
-                return json.dumps({field: variable_values[field] for field in properties})
-            if "Target: state_model.updates[" in content:
-                values = {"trigger": "trade", "owner": "player"}
-                return json.dumps({field: values[field] for field in properties})
-            if "count" in properties:
-                return json.dumps({"count": "one"})
-            if "target" in properties:
-                return json.dumps({"target": "current_phase"})
-
-            if "Author state mutation for" in content or any(f in properties for f in ("mutation", "initial_state", "action")):
-                field = next(f for f in ("mutation", "initial_state", "action") if f in properties)
-                return json.dumps({field: [{"target": "current_phase", "operator": "=", "value": {"kind": "literal", "value": "1"}}]})
-            if "Author state expression for" in content or any(f in properties for f in ("guard", "condition")):
-                field = next(f for f in ("guard", "condition") if f in properties)
-                return json.dumps({field: {"kind": "literal", "value": "true"}})
-
-            if "additional_records" in properties:
-                # The bounded page protocol now freezes one finite total.
-                # This fixture's intended early failure is an undeclared
-                # mutation target, not a continuation-cardinality error.
+            props = response_schema["properties"]
+            if "assignments" in props:
+                prompts.append("\n".join(message["content"] for message in messages))
+                schemas.append(response_schema)
+                return json.dumps({"assignments": [bad]})
+            if "additional_records" in props:
                 return json.dumps({"additional_records": "0"})
+            if "expression" in props:
+                return json.dumps({"expression": {"kind": "literal", "value": True}})
+            values = {**declared, "trigger": "trade", "owner": "player",
+                      "from_state": "ready", "to_state": "ready"}
+            return json.dumps({key: values[key] for key in props})
 
-            if "record_count" in properties:
-                section = content.split("Section: ", 1)[1].splitlines()[0]
-                concern = content.split("Concern: ", 1)[1].splitlines()[0]
-                if section == "state_model":
-                    count = 1 if concern in {"variables", "transitions"} else 0
-                else:
-                    count = 1
-                return json.dumps({"record_count": count})
-
-            required = list(schema.get("required", ()))
-            assert len(required) == 1
-            concern = required[0]
-            concern_schema = properties[concern]
-            min_items = int(concern_schema.get("minItems", 0) or 0)
-            max_items = int(concern_schema.get("maxItems", min_items) or min_items)
-            if min_items == max_items:
-                count = min_items
-            else:
-                section = content.split("Section: ", 1)[1].splitlines()[0]
-                if section == "state_model":
-                    count = 1 if concern in {"variables", "transitions"} else 0
-                else:
-                    count = 1
-            item_schema = concern_schema["items"]
-            fields = list(item_schema.get("required", ()))
-            assert 1 <= len(fields) <= 3
-
-            if "Section: state_model" in content and concern == "variables":
-                record = {f: variable_values[f] for f in fields}
-            elif "Section: state_model" in content and concern == "transitions":
-                record = {f: transition_values[f] for f in fields}
-            else:
-                record = {f: schema_value(item_schema["properties"][f]) for f in fields}
-
-            return json.dumps({concern: [record for _ in range(count)]})
-
-    router = MockRouter()
-
-    with pytest.raises(
-        StructuredOutputValidationError,
-        match="current_phase.*not one of",
-    ):
-        author_structured_sections(router, "create a mod with trading")
-
-    # The target decision itself rejects undeclared names before another field
-    # or section can consume a malformed state assignment.
-    targets = [schema["properties"]["target"] for schema in seen_schemas
-               if "target" in schema.get("properties", {})]
-    assert targets and all(s["enum"] == ["player_currency"] for s in targets)
-
-    # Mutation decisions receive the canonical variable table before the
-    # undeclared target is rejected.
-    transition_prompts = [
-        prompt for prompt, schema in zip(seen_prompts, seen_schemas)
-        if "target" in schema.get("properties", {})
-    ]
-    assert transition_prompts
-    assert all("Canonical state symbols:" in prompt for prompt in transition_prompts)
-    assert all("- player_currency" in prompt for prompt in transition_prompts)
-
+    counts = dict.fromkeys(DETAIL_RECORDS["state_model"], 0)
+    counts.update(variables=1, updates=1)
+    request = design._PlannerSectionRequest(
+        router=Router(), prompt="Track player currency during a trade.", section="state_model",
+        completed={}, media_paths=(), chunks=pack_section_concerns("state_model", record_counts=counts),
+        slots=1, record_counts=counts)
+    with pytest.raises(StructuredOutputValidationError, match="current_phase"):
+        design._author_section(request, allow_parallel=False)
+    assert len(schemas) == 2
+    for schema, prompt in zip(schemas, prompts):
+        assert not Draft202012Validator(schema).is_valid({"assignments": [bad]})
+        assert Draft202012Validator(schema).is_valid({"assignments": [{**bad, "target": "player_currency"}]})
+        assert "Canonical state symbols:" in prompt and "- player_currency" in prompt
 
 
 def test_mutation_schema_resolves_symbols_before_building_value_branches():

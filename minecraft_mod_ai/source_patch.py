@@ -367,6 +367,20 @@ class TransactionalSourcePatcher:
                 rollback_errors.append((path, exc))
         return rollback_errors
 
+    @staticmethod
+    def _rollback_candidates(ordered_staged, originals, committed, errors):
+        candidates = set(committed)
+        for path, after in ordered_staged:
+            if path not in errors or path.is_symlink():
+                continue
+            try:
+                actual = path.read_bytes() if path.is_file() else None
+            except OSError:
+                continue
+            if actual == after and actual != originals[path]:
+                candidates.add(path)
+        return [path for path, _ in ordered_staged if path in candidates]
+
     def _raise_commit_failure(
         self,
         ordered_staged: list[tuple[Path, bytes | None]],
@@ -376,7 +390,7 @@ class TransactionalSourcePatcher:
     ) -> None:
         if not errors:
             return
-        committed_order = [path for path, _after in ordered_staged if path in committed]
+        committed_order = self._rollback_candidates(ordered_staged, originals, committed, errors)
         rollback_errors = self._rollback_committed(committed_order, originals)
         # Even the path whose commit raised may have been replaced before the
         # error surfaced. Verify every touched path, not just those marked

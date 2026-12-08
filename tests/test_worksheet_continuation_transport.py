@@ -46,6 +46,10 @@ def _section_request(router, section, concern):
 def test_wide_continuation_resumes_with_complete_distinct_records(tmp_path, monkeypatch):
     monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
     monkeypatch.setenv("MMM_PLAN_CHECKPOINT_ENABLED", "1")
+    # Deliberately exercise the projected fallback, including interruption
+    # between two fields of a row, rather than the complete-record fast path.
+    monkeypatch.setattr("minecraft_mod_ai.worksheet_concern_batch_author.full_concern_transport_schema",
+                        lambda *a, **k: None)
     cases = [
         {"given": "Panel is off", "when": "Start is pressed", "then": "Panel turns on",
          "measurement": "Status indicator lights"},
@@ -66,7 +70,7 @@ def test_wide_continuation_resumes_with_complete_distinct_records(tmp_path, monk
         return {"success_cases": [{"measurement": cases[index]["measurement"]}]}
 
     interrupted = _ScriptedPlanner(
-        behavior(0), measurement(0), {"additional_records": "3"},
+        behavior(0), measurement(0), {"success_cases": "3"},
         behavior(0), measurement(0),  # Reject a repeated complete record.
         behavior(1), measurement(1),
         behavior(2), InterruptedError("interrupted during field page"),
@@ -100,7 +104,7 @@ def test_continuation_keeps_all_rows_in_largest_fitting_batches():
         {"hazard": "A client queues a stale command", "prevention": "Validate its state revision"},
     ]
     router = _ScriptedPlanner(
-        {"concurrency_hazards": rows[:1]}, {"additional_records": "5"},
+        {"concurrency_hazards": rows[:1]}, {"concurrency_hazards": "5"},
         {"concurrency_hazards": rows[1:3]}, {"concurrency_hazards": rows[3:5]},
         {"concurrency_hazards": rows[5:]},
     )
