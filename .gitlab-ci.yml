@@ -310,3 +310,21 @@ verify_runtime_source_owner_work:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
+
+
+# Real Python 3.13 resolver and native PNG regression for the Colab base image.
+# Keep model/CUDA extras out of this small CPU-only dependency test.
+verify_colab_pillow_13_dependency_contract:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 15m
+  before_script:
+    - python -m pip install --disable-pip-version-check --constraint tools/colab_pip_constraints.txt -e ".[dev,ui]" "Pillow==13.0.0" "numpy==2.4.6" "numba==0.68.1" "llvmlite==0.50.0"
+  script:
+    - python -m pip check
+    - python -c "from tools.colab_runtime_setup import _core_stack_preflight; ok, detail = _core_stack_preflight(); print(detail); raise SystemExit(0 if ok else 1)"
+    - python -c "from importlib.metadata import version; assert version('Pillow') == '13.0.0'; assert version('gradio') == '6.33.0'; assert version('gradio-client') == '2.7.2'; import gradio"
+    - python -m pytest --noconftest -q tests/test_colab_dependency_install_retry.py tests/test_local_model_dependency_contract.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

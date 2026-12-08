@@ -199,3 +199,80 @@ def test_successful_install_records_receipt_even_if_restart_needed(monkeypatch, 
     monkeypatch.setitem(setup.sys.modules, "numba", SimpleNamespace(__version__="0.68.1"))
     setup._install_project(local_profile=True)
     assert len(calls) == 1  # valid receipt eliminates redundant pip install
+
+
+def test_colab_dependency_matrix_accepts_pillow_13_and_compatible_gradio():
+    import tomllib
+
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    root = Path(setup.__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    extras = project["project"]["optional-dependencies"]
+    for group in ("local-model", "dev"):
+        pillow = next(
+            Requirement(value) for value in extras[group]
+            if Requirement(value).name.lower() == "pillow"
+        )
+        assert Version("13.0.0") in pillow.specifier
+        assert Version("12.3.0") in pillow.specifier
+        assert Version("14.0.0") not in pillow.specifier
+    gradio = Requirement(extras["ui"][0])
+    assert Version("6.33.0") in gradio.specifier
+    assert Version("6.29.0") not in gradio.specifier
+    pins = {
+        line.split("==", 1)[0]: line.split("==", 1)[1]
+        for line in (root / "tools" / "colab_pip_constraints.txt").read_text().splitlines()
+        if line and not line.startswith("#") and "==" in line
+    }
+    assert pins["gradio"] == "6.33.0"
+    assert pins["gradio-client"] == "2.7.2"
+
+
+def test_colab_preserves_loaded_pillow_13_without_restart(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    receipt = _isolated_install(monkeypatch, tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(setup.sys.modules, "PIL", SimpleNamespace(__version__="13.0.0"))
+    distributions = {"Pillow": "13.0.0", "numpy": "2.4.6"}
+    # Isolate metadata from the test runner's other imported native packages.
+    original_version = setup._installed_version
+    monkeypatch.setattr(
+        setup, "_installed_version",
+        lambda dist: distributions.get(dist) or original_version(dist),
+    )
+    monkeypatch.setitem(setup.sys.modules, "numpy", SimpleNamespace(__version__="2.4.6"))
+    monkeypatch.setattr(setup, "_core_stack_preflight", lambda: (True, "OK"))
+    calls = []
+
+    def install(command, **kwargs):
+        calls.append(command)
+        distributions["mmm-make-mincraft-mode"] = "0.8.0"
+
+    monkeypatch.setattr(setup, "_run_logged", install)
+    setup._install_project(local_profile=True)
+    assert len(calls) == 1
+    assert receipt.is_file()
+    assert distributions["Pillow"] == "13.0.0"
+    setup._install_project(local_profile=True)
+    assert len(calls) == 1
+
+
+def test_core_preflight_probes_pillow_native_png(monkeypatch):
+    class Completed:
+        returncode = 0
+        stdout = "M.M.M core production imports=OK"
+
+    def run(command, **kwargs):
+        code = command[-1]
+        assert "from PIL import Image" in code
+        assert "Image.new('RGBA'" in code
+        assert "image.load()" in code
+        assert "image.getpixel" in code
+        compile(code, "<core-preflight>", "exec")
+        return Completed()
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    assert setup._core_stack_preflight()[0]
