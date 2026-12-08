@@ -23,7 +23,7 @@ from .planning_detail_slots import DETAIL_RECORDS
 from .planning_detail_template import WORKSHEET_SECTIONS, worksheet_section_schema
 from .worksheet_row_identity import compact_identical_completed_rows
 from .worksheet_source_gap_review import (
-    _feature_scope_context, _reconcile_duplicate_concern_continuation,
+    _feature_scope_context, reconcile_source_gap, SourceGapServices,
 )
 
 
@@ -563,6 +563,24 @@ def _generate_concern_additional_record_total(
     return validate_source_record_total(
         source_request, int(answer["additional_records"]),
         existing_count=len(first_rows))
+
+
+def _reconcile_duplicate_concern_continuation(router, prompt, *, section, concern,
+        accepted, original_source_text=None, feature=None, section_context=None,
+        on_additional_call=None, **previous_estimate):
+    from .fixed_template_generation import generate_fixed_template_value
+    from .token_budgeted_text import token_budgeted_text
+    from .source_quote_contract import _source_quote_bounds
+    from .task_template_catalog import load_record_template
+
+    if set(previous_estimate) - {"rejected", "remaining"}:
+        raise TypeError("unexpected continuation review input")
+    services = SourceGapServices(generate_fixed_template_value, token_budgeted_text,
+                                _source_quote_bounds, load_record_template, DETAIL_RECORDS)
+    return reconcile_source_gap(
+        router, prompt, services, section=section, concern=concern, accepted=accepted,
+        original_source_text=original_source_text, feature=feature,
+        section_context=section_context, on_additional_call=on_additional_call)
 
 
 def _generate_section_record_counts(

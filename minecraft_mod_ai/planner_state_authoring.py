@@ -913,13 +913,18 @@ def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field,
                                         current, symbols, on_additional_call=None):
     """Repair only invalid ordered operands; retain the rest of the condition."""
     from functools import partial
-    from .state_guard_contract import OrderedGuardRepair
-    from .structured_state_runtime import _validate_state_comparisons
+    from .state_guard_contract import OrderedGuardRepair, operand_schema
+    from .structured_state_runtime import _validate_state_comparisons, _ordered_operand_family
 
     decide = partial(_author_condition_object, router, prompt, concern=concern,
                      field=field, index=index, symbols=symbols)
+    numeric = sorted(name for name in symbols.declared_names
+                     if _state_variable_value_kind(symbols.variables.get(name)) == "number")
+    schema = operand_schema(state_expr_schema(symbols)["oneOf"], numeric)
     OrderedGuardRepair(decide=decide, requires_numeric=_requires_numeric_state_type,
-                       symbols=symbols, context=current, charge=on_additional_call).walk(expr)
+                       symbols=symbols, context=current, charge=on_additional_call,
+                       family=_ordered_operand_family, schema=schema,
+                       validate_expr=validate_state_expr_ir).walk(expr)
     _validate_state_comparisons(expr, symbols)
     return expr
 

@@ -5,7 +5,16 @@ import json
 
 from jsonschema import Draft202012Validator
 
-from .planning_detail_slots import DETAIL_RECORDS
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SourceGapServices:
+    generate: Any
+    text_schema: Any
+    quote_bounds: Any
+    load_template: Any
+    detail_records: Mapping
 
 
 def _feature_scope_context(feature: Mapping[str, Any] | None) -> dict[str, str]:
@@ -20,9 +29,7 @@ def _feature_scope_context(feature: Mapping[str, Any] | None) -> dict[str, str]:
     }
 
 
-def _review_gap(router, section, concern, evidence):
-    from .fixed_template_generation import generate_fixed_template_value
-    from .token_budgeted_text import token_budgeted_text
+def _review_gap(router, section, concern, evidence, services):
     schema = {
         "type": "object",
         "properties": {
@@ -34,13 +41,13 @@ def _review_gap(router, section, concern, evidence):
                     "missing_other_concern",
                 ],
             },
-            "source_quote": token_budgeted_text({"type": "string"}),
-            "missing_action": token_budgeted_text({"type": "string"}),
+            "source_quote": services.text_schema({"type": "string"}),
+            "missing_action": services.text_schema({"type": "string"}),
         },
         "required": ["gap_status", "source_quote", "missing_action"],
         "additionalProperties": False,
     }
-    decision = generate_fixed_template_value(
+    decision = services.generate(
         router,
         "planner",
         (
@@ -82,7 +89,7 @@ def _review_gap(router, section, concern, evidence):
     return decision
 
 
-def _verified_quote(decision, source, section, concern):
+def _verified_quote(decision, source, section, concern, services):
     status = decision["gap_status"]
     source_quote = decision["source_quote"].strip()
     missing_action = decision["missing_action"].strip()
@@ -98,10 +105,9 @@ def _verified_quote(decision, source, section, concern):
                 flush=True,
             )
         return None
-    from .source_quote_contract import _source_quote_bounds
     if (
         not source_quote or not missing_action
-        or _source_quote_bounds(source, source_quote) is None
+        or services.quote_bounds(source, source_quote) is None
     ):
         # A model-guessed extra count and an English paraphrase do not
         # establish a user-owned obligation. Once repeated rows show no
@@ -120,8 +126,7 @@ def _verified_quote(decision, source, section, concern):
 
 
 def _approve_gap_ownership(router, *, scope_context, source_quote, missing_action,
-                           section, concern, accepted, on_additional_call):
-    from .fixed_template_generation import generate_fixed_template_value
+                           section, concern, accepted, on_additional_call, services):
     # A verbatim quote alone proves provenance, not feature ownership.
     # A second, narrowly scoped decision must approve a positive receipt.
     if on_additional_call is not None:
@@ -132,7 +137,7 @@ def _approve_gap_ownership(router, *, scope_context, source_quote, missing_actio
                 "active_feature_missing_record", "outside_or_already_covered"]},
         }, "required": ["ownership"], "additionalProperties": False,
     }
-    ownership = generate_fixed_template_value(
+    ownership = services.generate(
         router, "planner", (
             {"role": "system", "content": (
                 "Independently check ownership of this proposed extra record. "
@@ -159,9 +164,10 @@ def _approve_gap_ownership(router, *, scope_context, source_quote, missing_actio
     return ownership["ownership"] == "active_feature_missing_record"
 
 
-def _reconcile_duplicate_concern_continuation(
+def reconcile_source_gap(
     router: Any,
     prompt: str,
+    services: SourceGapServices,
     *,
     section: str,
     concern: str,
@@ -170,7 +176,6 @@ def _reconcile_duplicate_concern_continuation(
     feature: Mapping[str, Any] | None = None,
     section_context: Mapping[str, Any] | None = None,
     on_additional_call: Any = None,
-    **previous_estimate,
 ) -> dict[str, str] | None:
     """Adjudicate a duplicate against the *named concern*, not all gameplay.
 
@@ -179,15 +184,10 @@ def _reconcile_duplicate_concern_continuation(
     Independently authored feature paraphrases cannot cite themselves as
     original user evidence.
     """
-    from .task_template_catalog import load_record_template
-    # Previous transport callers may still supply rejected rows and estimates.
-    # Neither is authoritative evidence of user-owned obligations.
-    if set(previous_estimate) - {"rejected", "remaining"}:
-        raise TypeError("unexpected continuation review input")
     source = str(original_source_text or prompt).strip()
     if not source:
         raise ValueError("AUTHORED_STRUCTURED_DESIGN_SOURCE_REQUIRED")
-    concern_template = load_record_template(f"feature/{section}/{concern}")
+    concern_template = services.load_template(f"feature/{section}/{concern}")
     # A rejected page and the model-generated feature summary are not source
     # evidence. Including either teaches a weaker model to quote its own
     # English paraphrase rather than the user's original Korean/other text.
@@ -196,7 +196,7 @@ def _reconcile_duplicate_concern_continuation(
         "original_user_source": source,
         "section": section,
         "concern": concern,
-        "concern_record_fields": DETAIL_RECORDS[section][concern].split(),
+        "concern_record_fields": services.detail_records[section][concern].split(),
         "concern_task": concern_template.get("task", ""),
         "concern_rules": concern_template.get("rules", ()),
         "accepted_records": list(accepted),
@@ -207,13 +207,13 @@ def _reconcile_duplicate_concern_continuation(
     if section_context:
         evidence["other_accepted_concerns"] = dict(section_context)
     receipt = _verified_quote(
-        _review_gap(router, section, concern, evidence), source, section, concern,
+        _review_gap(router, section, concern, evidence, services), source, section, concern, services,
     )
     if receipt is None:
         return None
     if scope_context and not _approve_gap_ownership(
             router, scope_context=scope_context, section=section, concern=concern,
-            accepted=accepted, on_additional_call=on_additional_call, **receipt):
+            accepted=accepted, on_additional_call=on_additional_call, services=services, **receipt):
         print(f"AUTHORED_STRUCTURED_DESIGN_OUTSIDE_FEATURE_GAP_REJECTED: {section}.{concern}",
               flush=True)
         return None

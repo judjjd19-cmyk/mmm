@@ -681,11 +681,19 @@ def _finite_state_expression(expr, symbols):
     return ()
 
 
+def _ordered_operand_family(node, symbols):
+    if isinstance(node, Mapping) and node.get("kind") == "context_ref":
+        name = node.get("name")
+        if name in symbols.declared_names:
+            return _state_variable_value_kind(symbols.variables.get(name))
+    return _state_expr_value_family(node, symbols)
+
+
 def _validate_state_comparisons(expr, symbols):
     if not isinstance(symbols, StateSymbolTable) or not isinstance(expr, Mapping):
         return
     from .state_guard_contract import validate_ordered_comparison
-    validate_ordered_comparison(expr, symbols)
+    validate_ordered_comparison(expr, symbols, _ordered_operand_family)
     if expr.get("kind") == "compare" and expr.get("op") == "==":
         left, right = expr.get("left"), expr.get("right")
         if any(isinstance(side, Mapping) and side.get("kind") == "state_ref" for side in (left, right)):
