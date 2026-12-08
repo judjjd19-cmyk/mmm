@@ -10,7 +10,7 @@ import json
 import re
 
 from .java_member_diagnostics import (
-    _failing_member, _first_compiler_error, _host_declared_neighbor_signatures,
+    _failing_member, member_compiler_errors, _host_declared_neighbor_signatures,
 )
 from .model_reasoning import repair_reasoning_scope
 
@@ -130,11 +130,6 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            original_requirement="", registry_collection_writes=None) -> str:
     from .host_java_imports import host_add_verified_imports
 
-    checked_constructor = _javac_constructor_repair(
-        source, diagnostic, filename=filename)
-    if checked_constructor is not None:
-        return host_add_verified_imports(
-            checked_constructor, symbols=symbols, owner=owner, target_path=target_path)
 
     try:
         raw, node, original, frame = _failing_member(source, diagnostic, filename=filename)
@@ -146,8 +141,12 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         raw, node, original, frame = _field_initializer(source, diagnostic, filename)
     if state_access:
         frame["host_state_access"] = list(state_access)
-    focused_diagnostic = _first_compiler_error(
-        diagnostic, filename=filename)
+    focused_diagnostic = member_compiler_errors(diagnostic, filename, node)
+    if node.type == "constructor_declaration":
+        checked = _javac_constructor_repair(source, diagnostic, filename=filename)
+        if checked is not None:
+            return host_add_verified_imports(checked, symbols=symbols, owner=owner, target_path=target_path)
+
     def reauthor(member_messages, *, data_name, frame, purpose, require_effect=False):
         if require_effect and frame.get("kind") == "method" and frame.get("host_single_source_record"):
             from .host_java_member_escalation import author_scoped_source_body
@@ -510,6 +509,22 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                    + raw[node.end_byte:]).decode("utf-8")
         return host_add_verified_imports(
             updated, symbols=symbols, owner=owner, target_path=target_path)
+    from .construction_file_api_evidence import FileAPIEvidence
+    from .java_region_parser import _text
+    table = FileAPIEvidence(symbols, target_path=target_path, owner=owner)
+    unit = node
+    while unit.parent is not None:
+        unit = unit.parent
+    imports = [_text(raw, item) for item in unit.named_children
+               if item.type in {"package_declaration", "import_declaration"}]
+    snippet = "\n".join([*imports, original])
+    owners = table.source_owners(snippet, focused_diagnostic)
+    # The initial planning shortlist can omit the actual failing receiver.
+    # Preserve indexed signatures and explicit absent members for owners
+    # referenced by this declaration without adding unrelated project types.
+    compiler_api = [record for record in table.records(
+        owners, source=original, diagnostic=focused_diagnostic)
+        if record["verified_class"] in owners]
     messages = [{
         "role": "system",
         "content": (
@@ -529,6 +544,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         "content": json.dumps({
             "target_path": target_path, "javac_diagnostic": focused_diagnostic,
             "current_member": original, "response_source_frame": frame,
+            "compiler_member_api": compiler_api,
             "previous_implementation": original,
             "requirement": original_requirement,
             "current_unit_purpose": "Preserve the member contract and address the compiler diagnostic",

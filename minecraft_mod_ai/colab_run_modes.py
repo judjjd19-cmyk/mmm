@@ -282,6 +282,7 @@ def download_failure_logs(
     plan_path: str | Path | None = None,
     repo_commit: str = "",
     include_production_snapshot: bool = True,
+    planning_checkpoint: Path | None = None,
 ) -> Path | None:
     """Keep full diagnostics off the notebook page and download them on failure."""
     from .root_cause_trace import durable_trace_path
@@ -289,6 +290,9 @@ def download_failure_logs(
     trace_path = durable_trace_path()
     trace_dir = trace_path.parent
     target = Path(output_root) / "diagnostics" / f"{stage}-logs.zip"
+    if stage == "planning" and target.exists():
+        from uuid import uuid4
+        target = target.with_name(f"planning-logs-{uuid4().hex}.zip")
     temp = target.with_name("." + target.name + ".tmp")
     print("원문 로그 폴더:", trace_dir.resolve(), flush=True)
     try:
@@ -297,6 +301,10 @@ def download_failure_logs(
             # The API captures the current input before production planning.
             # Older notebook cells may omit plan_path; never substitute an
             # arbitrary proposal from a previous run.
+            if stage == "planning" and planning_checkpoint is not None:
+                from .planner_checkpoint import PLANNING_ARCHIVE_MEMBER
+                if planning_checkpoint.is_file() and not planning_checkpoint.is_symlink():
+                    archive.write(planning_checkpoint, arcname=PLANNING_ARCHIVE_MEMBER)
             snapshot = production_input_snapshot(output_root)
             if (stage == "production" and include_production_snapshot
                     and snapshot.is_file() and not snapshot.is_symlink()):

@@ -19,22 +19,24 @@ from pathlib import Path, PurePosixPath
 
 
 def rebuild_incompatible_java_graph(proposal):
-    """Re-lower a saved graph with an impossible source edge from its sealed authored decisions."""
+    """Re-lower stale Java dependency or interaction ownership from sealed decisions."""
     from .artifact_java_dependencies import JavaSourceSideMismatch, validate_java_dependency_sides
     from .artifact_job import parse_artifact_jobs
 
+    authored = proposal.game_design.get("authored_plan")
     jobs = parse_artifact_jobs(proposal.game_design.get("_artifact_jobs") or ())
     try:
         validate_java_dependency_sides(jobs)
     except JavaSourceSideMismatch as exc:
-        authored = proposal.game_design.get("authored_plan")
         manifest = proposal.game_design.get("_authored_execution_manifest", {})
         feature_ids = {unit["job_id"] for unit in manifest.get("request_feature_units", ())}
         if not isinstance(authored, dict) or exc.consumer not in feature_ids:
             raise
         print("RECOVERY_RECOMPILE_SOURCE_SIDES:", exc, flush=True)
     else:
-        return proposal
+        if not isinstance(authored, dict) or not _has_duplicate_runtime_interaction(authored, jobs):
+            return proposal
+        print("RECOVERY_RECOMPILE_INTERACTION_OWNERS", flush=True)
 
     from .authored_plan import AuthoredPlan
     from .authored_production import lower_bound_authored_plan
@@ -56,6 +58,34 @@ def rebuild_incompatible_java_graph(proposal):
         existing_input_sha256=proposal.existing_input_sha256,
         external_runtime_required=proposal.external_runtime_required,
     )
+
+
+def _has_duplicate_runtime_interaction(authored, jobs):
+    from .artifact_expansion import FACT_TO_CANONICAL_LEAVES
+    from .authored_plan import AuthoredPlan
+    from .authored_production import runtime_owned_interaction_facts
+    from .prompt_fact_types import FactType
+    from .implementation_fact import ImplementationFact
+
+    leaves = {leaf for kind in (FactType.CUSTOM_ITEM_BEHAVIOR, FactType.CUSTOM_BLOCK_BEHAVIOR)
+              for leaf in FACT_TO_CANONICAL_LEAVES[kind]}
+    interactions = {(job.owner_module, job.canonical_leaf) for job in jobs if job.canonical_leaf in leaves}
+    if not interactions:
+        return False
+    plan = AuthoredPlan.from_dict(authored)
+    facts = [ImplementationFact.from_dict(row) for row in plan.content_design.get("_implementation_facts", ())]
+    duplicates = runtime_owned_interaction_facts(plan, facts)
+    job_owners = {job.owner_module for job in jobs}
+    obsolete, required = set(), set()
+    for fact in facts:
+        for leaf in FACT_TO_CANONICAL_LEAVES.get(fact.fact_type, ()):
+            key = (fact.subject, leaf)
+            if key in interactions:
+                if duplicates.get(fact.fact_id) in job_owners:
+                    obsolete.add(key)
+                else:
+                    required.add(key)
+    return bool(obsolete - required)
 
 
 def _allowed_relative(name):

@@ -206,3 +206,35 @@ def test_failed_feature_checkpoint_write_does_not_publish_memory_only_success(tm
     monkeypatch.setattr(ckpt, "_write", original)
     ckpt.save_request_design(feature, [], {"persistence": section})
     assert ckpt.load_request_design(feature, []) == {"persistence": section}
+
+
+def test_planning_failure_zip_resumes_only_matching_accepted_work(tmp_path, monkeypatch):
+    import zipfile
+    import pytest
+    from minecraft_mod_ai.colab_run_modes import download_failure_logs
+    from minecraft_mod_ai.planner_checkpoint import PLANNING_ARCHIVE_MEMBER
+
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path / "first"))
+    monkeypatch.setenv("MMM_ROOT_CAUSE_TRACE_PATH", str(tmp_path / "trace" / "root_cause.jsonl"))
+    monkeypatch.setattr("minecraft_mod_ai.colab_run_modes.download_colab_zip", lambda p: True)
+    args = dict(prompt="Keep my work", model_id="planner", target_version="26.2")
+    feature = {"requirement_id": "req"}
+    ck = PlannerCheckpoint(**args)
+    ck.save_request_design_stage(feature, {}, "algorithm::steps::batch:0", {"count": 1}, ["accepted"])
+    unrelated = PlannerCheckpoint(**{**args, "prompt": "Other request"})
+    unrelated.save_request_scope({"private": "unrelated"})
+    output = tmp_path / "out"
+    result = download_failure_logs(output, stage="planning", planning_checkpoint=ck.path)
+    with zipfile.ZipFile(result) as archive:
+        assert archive.read(PLANNING_ARCHIVE_MEMBER) == ck.path.read_bytes()
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path / "fresh"))
+    with pytest.raises(ValueError, match="INPUT_MISMATCH"):
+        PlannerCheckpoint(**{**args, "prompt": "Wrong input"}, recovery_archive=result)
+    restored = PlannerCheckpoint(**args, recovery_archive=result)
+    assert restored.load_request_design_stage(feature, {}, "algorithm::steps::batch:0", {"count": 1}) == ["accepted"]
+    restored.save_request_scope({"stage": "newer"})
+    assert PlannerCheckpoint(**args, recovery_archive=result).load_request_scope() == {"stage": "newer"}
+    later = download_failure_logs(output, stage="planning")
+    assert later != result
+    with pytest.raises(ValueError, match="CHECKPOINT_MISSING"):
+        PlannerCheckpoint(**args, recovery_archive=later)

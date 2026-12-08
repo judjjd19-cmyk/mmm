@@ -25,17 +25,11 @@ class Router:
     def __init__(self):
         self.calls = []
 
-    def render_fixture_member(self, role, messages, *, data_name, source_frame):
-        self.calls.append((role, messages, data_name, source_frame))
-        return source_frame["prefix"] + "    return 9;" + source_frame["suffix"]
-
-
-@pytest.fixture(autouse=True)
-def _isolate_repair_dispatch(monkeypatch):
-    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
-    def render(self, router, messages, *, data_name, frame, **kwargs):
-        return router.render_fixture_member("coder", messages, data_name=data_name, source_frame=frame)
-    monkeypatch.setattr(HostTypedMemberCompiler, "author", render)
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        import json
+        task = next(json.loads(m["content"]) for m in messages if m["role"] == "user")
+        self.calls.append((role, messages, data_name, task))
+        return {"implementation": "return 9;"}
 
 
 def test_repair_changes_only_failing_member():
@@ -49,8 +43,7 @@ def test_repair_changes_only_failing_member():
     assert "missingSymbol" not in new
     assert new.startswith("package example;")
     assert len(router.calls) == 1
-    assert router.calls[0][3]["kind"] == "method"
-    assert router.calls[0][3]["prefix"].startswith("public int broken()")
+    assert "public int broken()" in router.calls[0][3]["current_member"]
 
 
 def test_non_member_compiler_error_does_not_trigger_regeneration():
@@ -145,7 +138,6 @@ Alien.java:7: error: type has private access in Entity"""
 
 
 def test_coder_receives_only_error_for_selected_member():
-    import json
     diagnostic = """/tmp/example/Demo.java:7: error: cannot find symbol
         return missingSymbol;
                ^
@@ -159,7 +151,7 @@ def test_coder_receives_only_error_for_selected_member():
         target_path="src/main/java/example/Demo.java",
         symbols={}, owner="example.Demo", api_evidence={}, attempt=1)
     assert "return 9;" in result
-    payload = json.loads(router.calls[0][1][-1]["content"])
+    payload = router.calls[0][3]
     assert "missingSymbol" in payload["javac_diagnostic"]
     assert "incompatible types" not in payload["javac_diagnostic"]
     assert "return missingSymbol;" in payload["current_member"]
@@ -171,9 +163,9 @@ def test_identical_compiler_repair_fails_without_raw_retry():
     class NoProgress:
         calls = 0
 
-        def render_fixture_member(self, role, messages, *, data_name, source_frame):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.calls += 1
-            return _failing_member(SOURCE, ERROR, filename="Demo.java")[2]
+            return {"implementation": "return missingSymbol;"}
 
     router = NoProgress()
     with pytest.raises(ValueError, match="JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS"):
