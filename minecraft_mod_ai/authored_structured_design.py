@@ -29,13 +29,24 @@ from .worksheet_row_identity import compact_identical_completed_rows
 from .planning_detail_template import CORE_REQUIRED_CONCERNS as _CORE_REQUIRED_CONCERNS
 
 
-def _canonical_section_schema(section: str) -> dict[str, Any]:
+def _canonical_section_schema(section: str, value: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Preserve planner transport limits, not on accumulated host state."""
     from .request_record_ownership import accumulated_record_schema
 
+    schema = worksheet_section_schema(section)
+    if section == "state_model" and isinstance(value, Mapping):
+        from .planning_detail_slots import specification_schema
+        from .structured_state_runtime import StateSymbolTable
+
+        specification = value.get("specification")
+        if isinstance(specification, Mapping):
+            variables = specification.get("variables", ())
+            if isinstance(variables, (list, tuple)):
+                schema["properties"]["specification"] = specification_schema(
+                    section, state_symbols=StateSymbolTable(variables),
+                )
     return accumulated_record_schema(
-        worksheet_section_schema(section), DETAIL_RECORDS[section],
-        section=section,
+        schema, DETAIL_RECORDS[section], section=section,
     )
 
 
@@ -60,7 +71,7 @@ def normalize_structured_sections(raw: Mapping[str, Any] | None) -> dict[str, An
             raise ValueError(
                 f"AUTHORED_STRUCTURED_DESIGN: {section} must be an object"
             )
-        schema = _canonical_section_schema(section)
+        schema = _canonical_section_schema(section, value)
         error = next(
             Draft202012Validator(schema).iter_errors(value),
             None,

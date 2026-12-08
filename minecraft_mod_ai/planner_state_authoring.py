@@ -1002,7 +1002,7 @@ def _authoring_mutations_schema(symbols):
                     if not names:
                         continue
                     branch["properties"]["name"]["enum"] = names
-                elif kind != "context_ref":
+                elif kind not in {"context_ref", "enum_cycle"}:
                     continue
                 alternatives.append(branch)
             original["properties"]["value"]["oneOf"] = alternatives
@@ -1024,6 +1024,10 @@ def _authoring_mutations_schema(symbols):
         other_ops = [op for op in operators if op != "="]
         if other_ops:
             original["properties"]["operator"]["enum"] = other_ops
+            original["properties"]["value"]["oneOf"] = [
+                branch for branch in original["properties"]["value"]["oneOf"]
+                if branch["properties"]["kind"].get("const") != "enum_cycle"
+            ]
             constrained.append(original)
     result["items"]["oneOf"] = constrained
     return result
@@ -1406,24 +1410,59 @@ def _author_state_mutation(
         "required": ["assignments"],
         "additionalProperties": False,
     }
-    raw = _author_mutation_object(
-        router, prompt, concern=concern, field=field, index=index,
-        current=current, symbols=symbols, schema=schema,
-        instruction=(
-            "Author the complete ordered list of state assignments for this "
-            "exact action, including target, operator and value together. "
-            "Include only writes required by the action. Preserve the order of "
-            "dependent assignments. Return an empty list when no declared state "
-            "is written. Use context_ref only for real runtime inputs; use "
-            "state_ref for existing state and literal for constants. For "
-            "arithmetic use the canonical arithmetic expression. Do not invent "
-            "a state assignment to fill the list."
-        ),
-        description="Author one complete state mutation transaction.",
+    from .structured_output import StructuredOutputValidationError
+    from jsonschema.exceptions import ValidationError
+
+    instruction = (
+        "Author the complete ordered list of state assignments for this "
+        "exact action, including target, operator and value together. "
+        "Include only writes required by the action. Preserve dependent write "
+        "order. Return an empty list only when no declared state is written. "
+        "Use context_ref only for a real runtime input and state_ref for a "
+        "declared stored value. For a finite string cycle, use enum_cycle: "
+        "state is the current declared state_ref and values is the complete "
+        "ordered list of its declared string IDs in the required cycle order. "
+        "This advances one step and wraps on every activation. Do not encode a "
+        "finite enum cycle as string addition, a fabricated runtime reference, "
+        "or multiple unconditional writes. Use arithmetic for numeric calculations "
+        "and literal for constants. Do not invent writes."
     )
-    result = _normalize_state_context_keywords(raw["assignments"])
-    validate_mutation_ir(result, symbols=symbols)
-    return result
+    feedback = ""
+    for attempt in range(2):
+        try:
+            raw = _author_mutation_object(
+                router, prompt, concern=concern, field=field, index=index,
+                current=current, symbols=symbols, schema=schema,
+                instruction=instruction + feedback,
+                description="Author one complete state mutation transaction.",
+            )
+            result = _normalize_state_context_keywords(raw["assignments"])
+            Draft202012Validator(schema).validate({"assignments": result})
+            validate_mutation_ir(result, symbols=symbols)
+            return result
+        except StructuredOutputValidationError as exc:
+            # A malformed wrapper is not a typed mutation decision. Preserve
+            # that explicit protocol failure instead of inventing a transaction.
+            try:
+                rejected = json.loads(exc.output)
+            except (TypeError, ValueError):
+                raise exc
+            if (attempt or not isinstance(rejected, Mapping)
+                    or not isinstance(rejected.get("assignments"), list)):
+                raise
+            failure = str(exc)
+        except (ValueError, ValidationError) as exc:
+            if attempt:
+                raise
+            failure = str(exc)
+        # Repair only this rejected transaction before it reaches the count,
+        # continuation ledger, or checkpoint. Retain all previously fixed fields.
+        feedback = (
+            "\nThe previous transaction violated the typed state contract: "
+            + failure[:1800] + "\nReauthor the complete transaction for the same "
+            "action using only valid declared state values and operations."
+        )
+    raise AssertionError("unreachable state transaction repair")
 
 
 def author_state_field_page(
