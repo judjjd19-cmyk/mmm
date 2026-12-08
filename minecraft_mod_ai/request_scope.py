@@ -102,7 +102,10 @@ def _feature_messages(context: str, chunk: str, prior: list[dict[str, Any]], rep
             "English mod/source search query, and a verbatim original source quote. "
             "Classify it as gameplay, interface, or infrastructure. Use interface only "
             "when the feature itself is a screen or UI. Distinct features may share "
-            "a quote. Choose a short original contiguous quote for each distinct action. Only when every requested action is covered, return status=complete with "
+            "a quote only when there are distinct explicit actions. Choose the narrowest "
+            "original contiguous quote supporting that action. Do not turn an implementation "
+            "detail or optional related mechanic into a new user feature. Only when every "
+            "requested action is covered, return status=complete with "
             "empty statement, search_query and source_quote. Constraints alone need "
             "no additional feature. Do not repeat features or invent mechanics to "
             "fill a count. RAG examples provide guidance, not user requirements."
@@ -122,6 +125,69 @@ def _new_feature(row: Mapping[str, Any], chunk: str, identities: set[tuple[str, 
         and _source_quote_bounds(chunk, row["source_quote"]) is not None
         and _identity(row) not in identities
     )
+
+
+def _requires_feature_ownership_review(chunk, row, prior):
+    """A new paraphrase of an already claimed quote is not a new obligation.
+
+    Keep distinct source actions sharing a span. Only uncertain overlapping
+    claims need semantic adjudication; never require disjoint character spans.
+    """
+    if not prior:
+        return False
+    quote = row["source_quote"]
+    bounds = _source_quote_bounds(chunk, quote)
+    if bounds is None:
+        return False
+    for item in prior:
+        old = _source_quote_bounds(chunk, item["source_quote"])
+        if old is not None and bounds[0] < old[1] and old[0] < bounds[1]:
+            break
+    else:
+        return False
+    from .request_requirements import detected_action_families
+    # Artifact-request phrasing ("make a mod") is not a gameplay action.
+    source_actions = set(detected_action_families(re.sub(
+        r"모드(?:를|을)?\s*만들\S*|\b(?:make|create|build)\s+(?:a|an|the)\s+mod\b",
+        "", chunk, flags=re.IGNORECASE)))
+    covered = set().union(*(set(detected_action_families(x["statement"])) for x in prior))
+    proposed = set(detected_action_families(row["statement"]))
+    return not (proposed & source_actions - covered)
+
+
+def _review_overlapping_feature(router, chunk, row, prior, budget):
+    """Require source entailment, not merely a different English statement."""
+    schema = {
+        "type": "object", "properties": {
+            "feature_ownership": {"type": "string", "enum": [
+                "distinct_explicit_action", "duplicate_or_unsupported"]},
+        }, "required": ["feature_ownership"], "additionalProperties": False,
+    }
+    if budget is not None:
+        budget.consume("request_scope.overlap_ownership_review")
+    try:
+        answer = generate_fixed_template_value(
+            router, "planner", (
+                {"role": "system", "content": (
+                    "Independently verify the candidate against the original request. "
+                    "Approve only a distinct action explicitly requested by the user "
+                    "and not represented by an accepted feature. A new implementation "
+                    "detail, prerequisite, optional enhancement or paraphrase is not "
+                    "a new feature. A shared verbatim quote is not evidence of a "
+                    "new action by itself. Reject unsupported or duplicate claims."
+                )},
+                {"role": "user", "content": json.dumps({
+                    "original_source": chunk,
+                    "candidate": {"statement": row["statement"], "source_quote": row["source_quote"]},
+                    "accepted_features": [{"statement": item["statement"],
+                        "source_quote": item["source_quote"]} for item in prior],
+                }, ensure_ascii=False, sort_keys=True)},
+            ), response_schema=schema, enable_tools=False,
+            description="Verify distinct source-owned overlapping feature.",
+        )
+    except (StructuredOutputValidationError, ValueError):
+        return False
+    return answer.get("feature_ownership") == "distinct_explicit_action"
 
 
 def _feature_record(prompt: str, start: int, chunk: str, row: Mapping[str, Any], index: Any):
@@ -401,7 +467,9 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                     "faithful verbatim quote in a new feature."
                 )
                 continue
-            if not _new_feature(row, chunk, identities):
+            if (not _new_feature(row, chunk, identities)
+                    or (_requires_feature_ownership_review(chunk, row, prior)
+                        and not _review_overlapping_feature(router, chunk, row, prior, budget))):
                 repeats += 1
                 if repeats < 3:
                     repair_note = (
