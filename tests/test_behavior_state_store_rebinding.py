@@ -133,7 +133,10 @@ def test_new_scalar_rebinds_storage_migrations_and_generated_sources(tmp_path):
     assert store["schema_version"] in persistence_source
     assert old_config["schema_version"] not in persistence_source
     assert '"charge"' in persistence_source
-    assert '"charge"' in network_source
+    # Rebinding a local state declaration is not permission to publish it to clients.
+    # The source synchronization policy explicitly authorizes credits only.
+    assert '"credits"' in network_source
+    assert '"charge"' not in network_source
 
 
 @pytest.mark.parametrize("field,value", [

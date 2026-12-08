@@ -53,6 +53,16 @@ def _canonical_section_schema(section: str, value: Mapping[str, Any] | None = No
     )
 
 
+def _section_schema_error(section, error):
+    parts = tuple(str(part) for part in error.absolute_path)
+    path = ".".join(parts)
+    mutation_fields = {"mutation", "initial_state", "action"}
+    family = ("STRUCTURED_STATE_MUTATION: "
+              if section == "state_model" and mutation_fields.intersection(parts)
+              else "")
+    return ValueError(f"AUTHORED_STRUCTURED_DESIGN: {family}{section}.{path}: {error.message}")
+
+
 def normalize_structured_sections(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if not raw:
         return {}
@@ -80,10 +90,7 @@ def normalize_structured_sections(raw: Mapping[str, Any] | None) -> dict[str, An
             None,
         )
         if error is not None:
-            path = ".".join(str(part) for part in error.absolute_path)
-            raise ValueError(
-                f"AUTHORED_STRUCTURED_DESIGN: {section}.{path}: {error.message}"
-            )
+            raise _section_schema_error(section, error)
         if section == "state_model":
             from .structured_state_runtime import validate_structured_state_section
 
