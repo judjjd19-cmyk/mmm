@@ -213,7 +213,7 @@ def test_state_store_rebinding_survives_checkpoint_and_saved_plan_restore(tmp_pa
 
 
 def test_captured_67_reference_replay_rejects_false_canonical_aliases():
-    fixture = json.loads((Path(__file__).parent / "fixtures/behavior-state-bindings-67.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/behavior-state-bindings-67.json").read_text(encoding="utf-8"))
     original = _persistent_plan(variables=fixture["variables"], behaviors=fixture["behaviors"])
     assert fixture["answers"]["Player health"] == {
         "binding": "canonical_state", "state_name": "player_credits",
