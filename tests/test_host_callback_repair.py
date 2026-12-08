@@ -21,14 +21,10 @@ class RepairRouter:
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((data_name, messages))
-        if "_predicate_" in data_name:
-            return {"expression": "target.active"}
-        if "_operation_0_assign_" in data_name:
-            return {"target": "target.effects", "operator": "+=", "value": "1"}
-        if "_operation_0_" in data_name:
-            return {"action": "assign"}
-        if "_operation_1_" in data_name:
-            return {"action": "complete"}
+        if data_name.endswith("_scoped_value_body"):
+            return {"implementation": "return target.active;"}
+        if data_name.endswith("_scoped_effect_body"):
+            return {"implementation": "target.effects += 1;"}
         raise AssertionError(data_name)
 
 
@@ -50,7 +46,7 @@ def test_failing_callback_member_is_repaired_as_operations_with_original_behavio
         symbols={}, api_evidence={}, attempt=1, behaviors=[BEHAVIOR])
     assert expected in repaired
     assert "private int untouched() { return 17; }" in repaired
-    prompt = json.loads(router.calls[0][1][1]["content"])
+    prompt = next(json.loads(m["content"]) for m in router.calls[0][1] if m["role"] == "user")
     assert prompt["assigned_behavior"] == BEHAVIOR
     assert "cannot find symbol" in prompt["diagnostic"]
 

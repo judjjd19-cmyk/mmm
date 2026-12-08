@@ -44,17 +44,14 @@ def node(key, op, type_, refs=(), **attrs):
             "attributes": attrs}
 
 
-def test_static_callback_connects_the_inspected_receiver_and_argument():
+def test_static_callback_connects_the_inspected_receiver_and_argument(tmp_path):
+    import shutil
+    import subprocess
     from minecraft_mod_ai.host_typed_callback import CallbackTypedBackend
 
-    trigger = "example.Trigger"
-    world = "example.World"
-    host = "example.Host"
-    snapshot = trigger + "#readWorld()"
-    publish = host + "#publish(" + world + ")"
-    unrelated = host + "#updateUnsafe(" + world + ")"
+    trigger, world, host = "example.Trigger", "example.World", "example.Host"
     symbols = {name: cls(name) for name in ("java.lang.Object", trigger, world, "example.Wrong")}
-    symbols[snapshot] = {
+    symbols[trigger + "#readWorld()"] = {
         "kind": "METHOD", "owner": trigger, "name": "readWorld",
         "parameters": [], "return_type": world, "access": 1, "static": False,
     }
@@ -65,47 +62,35 @@ def test_static_callback_connects_the_inspected_receiver_and_argument():
          "signature": "private void updateUnsafe(example.World world)"},
     ]
 
-    class Router:
-        calls = 0
-
+    class EffectRouter:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            prompt = json.loads(messages[-1]["content"])
-            if data_name == "construction_operation_next":
-                slot = prompt["slot_context"]["node_id"]
-                self.calls += 1
-                if self.calls == 1:
-                    return {"action": "call", "node_id": slot, "purpose": "Publish the world snapshot"}
-                if self.calls == 2:
-                    assert prompt["slot_context"]["consumers"][0]["expected_type"] == world
-                    return {"action": "call", "node_id": slot, "purpose": "Read the event's world"}
-                assert self.calls == 3
-                return {"action": "complete", "purpose": "Published the observed world"}
-            if data_name == "construction_operation_bind":
-                possible = [branch["properties"].get("symbol_ref", {}).get("const")
-                            for branch in parameters["oneOf"]]
-                assert unrelated not in possible
-                key = publish if self.calls == 1 else snapshot
-                assert key in possible
-                return {"action": "api", "symbol_ref": key, "intended_contribution": "Publish the observed world",
-                        "input_purposes": ["The event's world" if self.calls == 1 else "The actual event parameter"]}
-            assert data_name == "construction_operation_api_operand"
-            validator = Draft202012Validator(parameters)
-            assert prompt["signature_inputs"][0]["role"] == "receiver"
-            assert set(prompt["construction_state"]) == {"phase", "revision", "graph"}
-            assert "api_candidates" not in prompt and "authoring_contract" not in prompt
-            assert not validator.is_valid({"value_ref": "parameter:wrong"})
-            assert not validator.is_valid({"value_ref": host})
-            assert validator.is_valid({"value_ref": "parameter:event"})
-            return {"value_ref": "parameter:event"}
+            assert data_name == "event_scoped_effect_body"
+            assert "private static void publish(example.World world)" in str(messages)
+            return {"implementation": "Host.publish(event.readWorld());"}
 
-    compiler = HostTypedMemberCompiler(symbols, outer_owner=host,
-                                       target_path="src/main/java/example/Host.java")
+    compiler = HostTypedMemberCompiler(symbols, outer_owner=host, target_path="src/main/java/example/Host.java")
     frame = {"kind": "method", "prefix": "private static boolean onEvent(example.Trigger event, example.Wrong wrong) {\n",
              "suffix": "\n}", "host_behavior_contract": {"effects": "Publish the world snapshot"}}
     result = CallbackTypedBackend(compiler, owner="Host", declarations=declarations).effect(
-        Router(), [], data_name="event", frame=frame, receipt=True)
+        EffectRouter(), [], data_name="event", frame=frame, receipt=True)
     assert "Host.publish(event.readWorld());" in result
     assert "return __mmmTypedEffectApplied;" in result
+    # Compile the actual scoped callback. Both the instance-only alternative
+    # and the wrong-typed argument must be rejected by the same compiler.
+    java = shutil.which("javac")
+    if not java and (not shutil.which("java") or "jdk.compiler@" not in
+                     subprocess.check_output(["java", "--list-modules"], text=True)):
+        pytest.skip("Requires javac")
+    command = [java] if java else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
+    target = tmp_path / "Host.java"
+    fixture = ("package example; class World {} class Wrong {} "
+               "class Trigger { World readWorld() { return new World(); } } class Host { "
+               "private static void publish(World world) {} private void updateUnsafe(World world) {} ")
+    for body, valid in ((result, True), (result.replace("Host.publish", "Host.updateUnsafe"), False),
+                        (result.replace("event.readWorld()", "wrong"), False)):
+        target.write_text(fixture + body + "}")
+        run = subprocess.run([*command, str(target)], capture_output=True, text=True, timeout=30)
+        assert (run.returncode == 0) == valid, run.stderr
 
 
 def test_block_plans_typed_statements_with_host_allocated_references():
@@ -128,11 +113,9 @@ def test_block_plans_typed_statements_with_host_allocated_references():
                 return {"action": "complete", "purpose": "Published the event"}
             if data_name == "construction_operation_bind":
                 return {"action": "write"}
-            if data_name == "construction_block_size":
-                return {"count": 1}
-            assert data_name == "construction_block_statement_page"
+            assert data_name == "construction_block_plan"
             assert not Draft202012Validator(parameters).is_valid({
-                "purposes": ["Publish again", "Invent another node"],
+                "purposes": ["Publish again"], "node_id": "model_allocated",
             })
             return {"purposes": ["Publish the event using its registered sink"]}
 
