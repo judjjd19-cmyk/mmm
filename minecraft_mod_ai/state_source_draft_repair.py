@@ -28,7 +28,7 @@ def guard_nonboolean_refs(expr, types):
         return [name] if name in types and types[name] != "boolean" else []
     if kind == "literal" and not isinstance(expr.get("value"), bool):
         return ["nonboolean literal"]
-    if kind in {"number", "empty_map", "empty_list", "arithmetic"}:
+    if kind in {"number", "empty_map", "empty_list", "arithmetic", "enum_cycle"}:
         return [kind]
     return []
 

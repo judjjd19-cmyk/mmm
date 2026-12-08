@@ -398,6 +398,21 @@ def validate_state_expr_ir(
     if kind in {"empty_map", "empty_list"}:
         return
 
+    if kind == "enum_cycle":
+        state, values = expr.get("state"), expr.get("values")
+        if (not isinstance(state, Mapping) or state.get("kind") != "state_ref"
+                or not isinstance(values, list) or len(values) < 2
+                or any(not isinstance(value, str) or not value.strip()
+                       or any(c in value for c in "{}[]") for value in values)
+                or len(set(values)) != len(values)):
+            raise ValueError("STRUCTURED_STATE_ENUM_CYCLE: requires a declared state reference and unique ordered string IDs")
+        validate_state_expr_ir(state, symbols=declared)
+        if isinstance(symbols, StateSymbolTable):
+            domain = finite_state_values(symbols.variables.get(state["name"]))
+            if not domain or set(values) != set(domain):
+                raise ValueError("STRUCTURED_STATE_ENUM_CYCLE: ordered IDs must cover exactly the declared finite domain")
+        return
+
     if kind == "arithmetic":
         op = expr.get("op", "+")
         if op not in {"+", "-", "*", "/", "%"}:
@@ -540,6 +555,12 @@ def compile_state_expr_ir(
             return f"($mmmCompare({left}, {right}) {op} 0)"
         return f"Boolean.valueOf({left} {op} {right})"
 
+    if kind == "enum_cycle":
+        validate_state_expr_ir(expr, symbols=declared)
+        state = compile_state_expr_ir(expr["state"], declared=declared, context=context)
+        values = ", ".join(_java_string(value) for value in expr["values"])
+        return f"$mmmEnumCycle({state}, java.util.Arrays.asList({values}))"
+
     if kind == "arithmetic":
         op = expr.get("op", "+")
         left = compile_state_expr_ir(expr.get("left"), declared=declared, context=context, exact_numbers=exact_numbers)
@@ -594,6 +615,15 @@ def _state_expr_value_family(
     kind = str(expr.get("kind") or "").strip()
     if kind == "number":
         return "number"
+    if kind == "enum_cycle":
+        return "string"
+    if kind == "arithmetic":
+        lhs = _state_expr_value_family(expr.get("left"), symbols)
+        rhs = _state_expr_value_family(expr.get("right"), symbols)
+        if lhs == rhs == "number":
+            return "number"
+        if expr.get("op") == "+" and "string" in {lhs, rhs}:
+            return "string"
     if kind == "literal":
         value = expr.get("value")
         if value is None:
@@ -618,12 +648,24 @@ def finite_state_values(record):
     if _state_variable_value_kind(record) != "string":
         return ()
     domain = str(record.get("domain") or "").strip()
-    tokens = r"[A-Za-z0-9_.:/-]+(?:\s*\|\s*[A-Za-z0-9_.:/-]+)+"
-    match = re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\s*)?\((" + tokens + r")\)", domain)
-    values = match[1] if match else domain
-    if not re.fullmatch(tokens, values):
-        return ()
-    result = tuple(dict.fromkeys(part.strip() for part in values.split("|")))
+    if domain.startswith("["):
+        try:
+            values = json.loads(domain)
+        except (ValueError, TypeError):
+            return ()
+        if (not isinstance(values, list) or len(values) < 2
+                or any(not isinstance(value, str) or not value.strip()
+                       or any(c in value for c in "{}[]") for value in values)
+                or len(set(values)) != len(values)):
+            return ()
+        result = tuple(values)
+    else:
+        tokens = r"[A-Za-z0-9_.:/-]+(?:\s*\|\s*[A-Za-z0-9_.:/-]+)+"
+        match = re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\s*)?\((" + tokens + r")\)", domain)
+        values = match[1] if match else domain
+        if not re.fullmatch(tokens, values):
+            return ()
+        result = tuple(dict.fromkeys(part.strip() for part in values.split("|")))
     default = record.get("default")
     if isinstance(default, str) and default.strip() not in result:
         result += (default.strip(),)
@@ -736,7 +778,13 @@ def validate_mutation_ir(
                 "STRUCTURED_STATE_STRING_TRANSITION_INVALID: " + target
             )
         if val is not None:
-            validate_state_expr_ir(val, symbols=declared)
+            validate_state_expr_ir(val, symbols=symbol_table if symbol_table is not None else declared)
+            if target_values and isinstance(val, Mapping) and val.get("kind") == "arithmetic":
+                raise ValueError("STRUCTURED_STATE_STRING_TRANSITION_INVALID: finite enum cannot use arithmetic: " + target)
+            if isinstance(val, Mapping) and val.get("kind") == "enum_cycle":
+                if (normalized_op != "=" or val["state"]["name"] != target
+                        or (symbol_table is not None and target_kind != "string")):
+                    raise ValueError("STRUCTURED_STATE_ENUM_CYCLE: must replace its own declared string state")
             value_domain = _finite_state_expression(val, symbol_table) if symbol_table else ()
             if normalized_op == "=" and target_values and value_domain and set(value_domain).isdisjoint(target_values):
                 raise ValueError("STRUCTURED_STATE_DOMAIN_ASSIGNMENT: " + target + " <- " + repr(val))
@@ -859,6 +907,7 @@ def _mutation_value_branches(
     allowed_state_symbols: Any,
     *,
     target_kind: str,
+    target_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return finite IR alternatives compatible with one declared target family."""
 
@@ -1034,7 +1083,7 @@ def _mutation_value_branches(
                 "required": ["kind", "name", "args"],
                 "additionalProperties": False,
             })
-    elif target_kind == "string":
+    elif target_kind == "string" and not finite_state_values(variables.get(target_name)):
         string_operands = [
             branch
             for branch in leaf_by_kind
@@ -1055,6 +1104,31 @@ def _mutation_value_branches(
                 "additionalProperties": False,
             })
 
+    # Explicit ordered enum transitions have a real host compiler lowering.
+    # An untyped schema describes the same storage shape; typed authoring only
+    # offers this operation for a declared finite string domain.
+    domain = finite_state_values(variables.get(target_name)) if target_name else ()
+    if len(domain) >= 2 or target_kind == "unknown":
+        value_schema = ({"type": "string", "enum": list(domain)} if domain
+                        else token_budgeted_text({"type": "string", "minLength": 1}))
+        values_schema = token_budgeted_array(value_schema, min_items=2)
+        if domain:
+            values_schema = {"type": "array", "items": value_schema,
+                             "minItems": len(domain), "maxItems": len(domain)}
+        branches.append({
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "const": "enum_cycle"},
+                "state": {"type": "object", "properties": {
+                    "kind": {"type": "string", "const": "state_ref"},
+                    "name": ({"type": "string", "const": target_name}
+                             if target_name else _state_name_schema(symbols)),
+                }, "required": ["kind", "name"], "additionalProperties": False},
+                "values": values_schema,
+            },
+            "required": ["kind", "state", "values"],
+            "additionalProperties": False,
+        })
     return branches
 
 def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
@@ -1100,6 +1174,7 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
                         "oneOf": _mutation_value_branches(
                             allowed_state_symbols,
                             target_kind=target_kind,
+                            target_name=target,
                         )
                     },
                 },
@@ -2265,6 +2340,14 @@ private static boolean $mmmTruthy(Object value) {
     if (value instanceof Number) return $mmmDecimal(value).signum() != 0;
     String text = String.valueOf(value);
     return !text.isBlank() && !"false".equalsIgnoreCase(text) && !"0".equals(text);
+}
+
+private static Object $mmmEnumCycle(Object current, java.util.List<String> values) {
+    int index = values.indexOf(current);
+    if (index < 0 || values.size() < 2) {
+        throw new IllegalStateException("State is outside its declared cycle: " + current);
+    }
+    return values.get((index + 1) % values.size());
 }
 
 private static Object $mmmArithmetic(String op, Object left, Object right) {

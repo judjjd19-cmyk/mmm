@@ -29,13 +29,24 @@ from .worksheet_row_identity import compact_identical_completed_rows
 from .planning_detail_template import CORE_REQUIRED_CONCERNS as _CORE_REQUIRED_CONCERNS
 
 
-def _canonical_section_schema(section: str) -> dict[str, Any]:
+def _canonical_section_schema(section: str, value: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Preserve planner transport limits, not on accumulated host state."""
     from .request_record_ownership import accumulated_record_schema
 
+    schema = worksheet_section_schema(section)
+    if section == "state_model" and isinstance(value, Mapping):
+        from .planning_detail_slots import specification_schema
+        from .structured_state_runtime import StateSymbolTable
+
+        specification = value.get("specification")
+        if isinstance(specification, Mapping):
+            variables = specification.get("variables", ())
+            if isinstance(variables, (list, tuple)):
+                schema["properties"]["specification"] = specification_schema(
+                    section, state_symbols=StateSymbolTable(variables),
+                )
     return accumulated_record_schema(
-        worksheet_section_schema(section), DETAIL_RECORDS[section],
-        section=section,
+        schema, DETAIL_RECORDS[section], section=section,
     )
 
 
@@ -60,7 +71,7 @@ def normalize_structured_sections(raw: Mapping[str, Any] | None) -> dict[str, An
             raise ValueError(
                 f"AUTHORED_STRUCTURED_DESIGN: {section} must be an object"
             )
-        schema = _canonical_section_schema(section)
+        schema = _canonical_section_schema(section, value)
         error = next(
             Draft202012Validator(schema).iter_errors(value),
             None,
@@ -437,6 +448,26 @@ def _generate_concern_record_count(
         )
     return result
 
+# Estimates larger than this execution admission window require source-gap
+# receipts, not an arbitrary semantic cardinality cap. Scoped real features
+# always use receipts. The review limit is an execution safety boundary:
+# exhausting it fails explicitly instead of publishing a partial worksheet.
+_CONTINUATION_UNREVIEWED_WINDOW = 32 * PLANNER_CONCERN_MAX_RECORDS
+_CONTINUATION_REVIEW_LIMIT = 128
+
+
+def _feature_scope_context(feature: Mapping[str, Any] | None) -> dict[str, str]:
+    if not isinstance(feature, Mapping):
+        return {}
+    statement = feature.get("statement")
+    if not isinstance(statement, str) or not statement.strip():
+        return {}
+    return {
+        "requirement_id": str(feature.get("requirement_id", "")),
+        "active_statement": statement.strip(),
+    }
+
+
 def _generate_concern_additional_record_total(
     router: Any,
     prompt: str,
@@ -448,6 +479,7 @@ def _generate_concern_additional_record_total(
     state_symbols: Any = None,
     section_context: Mapping[str, Any] | None = None,
     original_source_text: str | None = None,
+    feature: Mapping[str, Any] | None = None,
 ) -> int:
     """Freeze a finite semantic total after the first bounded transport page.
 
@@ -496,6 +528,11 @@ def _generate_concern_additional_record_total(
         "first_page_records": list(first_rows),
         "prerequisites": prerequisites,
     }
+    scope_context = _feature_scope_context(feature)
+    if scope_context:
+        evidence["active_feature_scope"] = scope_context
+    if section_context:
+        evidence["other_accepted_concerns"] = dict(section_context)
     if state_symbols:
         evidence["state_symbols"] = (
             state_symbols.prompt_text()
@@ -517,7 +554,11 @@ def _generate_concern_additional_record_total(
                 "Never invent an extra activation to satisfy a missing "
                 "output, nor an extra output to satisfy a missing activation. "
                 "The host may page any necessary number of genuinely distinct "
-                "source-owned records; do not apply a four-record total cap."
+                "source-owned records; do not apply a four-record total cap. "
+                "Only count work within active_feature_scope when present. "
+                "A shared source excerpt can describe multiple separately owned "
+                "features; never count a neighboring feature here. The "
+                "active statement scopes the work but is not original evidence."
             )},
             {"role": "user", "content": json.dumps(
                 evidence, ensure_ascii=False, sort_keys=True, default=str,
@@ -543,6 +584,8 @@ def _reconcile_duplicate_concern_continuation(
     rejected: Sequence[Mapping[str, Any]],
     remaining: int,
     original_source_text: str | None = None,
+    feature: Mapping[str, Any] | None = None,
+    section_context: Mapping[str, Any] | None = None,
 ) -> dict[str, str] | None:
     """Adjudicate a duplicate against the *named concern*, not all gameplay.
 
@@ -593,6 +636,11 @@ def _reconcile_duplicate_concern_continuation(
         "concern_rules": concern_template.get("rules", ()),
         "accepted_records": list(accepted),
     }
+    scope_context = _feature_scope_context(feature)
+    if scope_context:
+        evidence["active_feature_scope"] = scope_context
+    if section_context:
+        evidence["other_accepted_concerns"] = dict(section_context)
     decision = generate_fixed_template_value(
         router,
         "planner",
@@ -615,7 +663,13 @@ def _reconcile_duplicate_concern_continuation(
                 "covered/missing_other_concern return empty strings for "
                 "source_quote and missing_action. Do not infer an additional "
                 "record merely because the accepted record does not implement "
-                "the entire game feature."
+                "the entire game feature. When active_feature_scope is present, "
+                "audit ONLY that feature. The original source may be shared with "
+                "neighboring features; their missing behavior belongs elsewhere. "
+                "The active statement is a scope selector, never quote evidence. "
+                "Do not invent optional variations of a covered event or split one "
+                "parameterized action into multiple equivalent rows. A read-only "
+                "query is not a state mutation."
             )},
             {"role": "user", "content": json.dumps(
                 evidence, ensure_ascii=False, sort_keys=True, default=str,
@@ -1160,7 +1214,8 @@ def _generate_authored_page_value(
                 {
                     key: section_context[key]
                     for key in ("accepted_prior_records", "accepted_prior_total",
-                                "accepted_prior_digest", "rejected_duplicate_rows")
+                                "accepted_prior_digest", "rejected_duplicate_rows",
+                                "uncovered_source_action")
                     if key in section_context
                 },
                 ensure_ascii=False, sort_keys=True,
@@ -1169,6 +1224,13 @@ def _generate_authored_page_value(
                 "\nAuthor only distinct NEW records for the next transport page. "
                 "The full previous ledger remains host-owned. "
                 "Never repeat the previously accepted records."
+            )
+        if section_context and section_context.get("uncovered_source_action"):
+            state_prompt += (
+                "\nAuthor ONLY the source-reviewed missing action above. "
+                "Bind each projected field to that same action, preserve the "
+                "typed state ABI, and never invent another feature or a write "
+                "for a read-only query."
             )
 
         concern = str(page.concerns[0])
@@ -1204,6 +1266,7 @@ def _generate_authored_page_value(
                 count=concern_schema["minItems"],
                 symbols=state_symbols,
                 existing_rows=existing_rows,
+                on_additional_call=on_additional_call,
             )
 
         if concern_schema.get("minItems") == concern_schema.get("maxItems"):
@@ -1321,7 +1384,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "symbolic_expression_transport_v12",
+        "semantic_contract_revision": "source_gap_receipts_v15",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1716,10 +1779,10 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "symbolic_expression_transport_v12",
+            "semantic_contract_revision": "source_gap_receipts_v15",
             "prompt": request.prompt,
             "completed": request.completed,
-            "first_rows": accepted,
+            "first_rows": deepcopy(accepted),
             "base_context": base_context,
             "state_symbols": (
                 state_symbols.prompt_text()
@@ -1764,6 +1827,7 @@ def _generate_concern_pages(
                 original_source_text=_feature_original_source_text(
                     request.feature
                 ),
+                feature=request.feature,
             )
             if request.checkpoint is not None and request.feature is not None:
                 request.checkpoint.save_request_design_stage(
@@ -1786,7 +1850,23 @@ def _generate_concern_pages(
                 additional_total, existing_count=len(accepted),
             )
         remaining = additional_total
-        batch_capacity = min(remaining, PLANNER_CONCERN_MAX_RECORDS)
+        # A model count is an estimate, not authority to schedule arbitrary
+        # work. Real source-owned features and oversized legacy estimates
+        # require a new source-supported missing-action receipt for EACH row.
+        # Never silently clamp a legitimate large source requirement.
+        reviewed = additional_total > 0 and (
+            bool(_feature_scope_context(request.feature))
+            or additional_total > _CONTINUATION_UNREVIEWED_WINDOW
+        )
+        reviewed_gaps: set[tuple[str, str]] = set()
+        review_steps = 0
+        if reviewed:
+            print(
+                "AUTHORED_STRUCTURED_DESIGN_SOURCE_GAP_MODE: "
+                f"{request.section}.{concern} estimate={additional_total}",
+                flush=True,
+            )
+        batch_capacity = 1 if reviewed else min(remaining, PLANNER_CONCERN_MAX_RECORDS)
         # First-page projections were proven at the initial count. Prove them
         # again at a common continuation count so all columns can merge by row.
         # State pages already make a separate bounded model call for each row.
@@ -1797,8 +1877,8 @@ def _generate_concern_pages(
                 request.section, concern, [projection for _, projection in pages],
                 max_count=batch_capacity,
             )
-        while remaining > 0:
-            next_count = min(remaining, batch_capacity)
+        while remaining > 0 or reviewed:
+            next_count = 1 if reviewed else min(remaining, batch_capacity)
             recent = accepted[-PLANNER_CONCERN_MAX_RECORDS:]
             ledger_digest = ledger_hash.hexdigest()
             continuation = {
@@ -1814,6 +1894,78 @@ def _generate_concern_pages(
                 base_context=base_context,
                 prior_digest=ledger_digest, state_symbols=state_symbols,
             )
+            if reviewed:
+                # The receipt is checkpointed against the accepted ledger,
+                # not the model's guessed total. Restart can reuse both the
+                # decision and the corresponding complete typed row.
+                gap_stage = batch_stage + "::source-gap"
+                gap_inputs = {**batch_inputs, "original_source": (
+                    _feature_original_source_text(request.feature) or request.prompt
+                ), "active_feature_scope": _feature_scope_context(request.feature)}
+                cached_gap = (
+                    request.checkpoint.load_request_design_stage(
+                        request.feature, request.shared_state_variables,
+                        gap_stage, gap_inputs,
+                    ) if request.checkpoint is not None and request.feature is not None
+                    else None
+                )
+                if isinstance(cached_gap, Mapping) and "missing" in cached_gap:
+                    missing = cached_gap["missing"]
+                else:
+                    if review_steps >= _CONTINUATION_REVIEW_LIMIT:
+                        raise ValueError(
+                            "AUTHORED_STRUCTURED_DESIGN_SOURCE_REVIEW_BUDGET_EXHAUSTED: "
+                            f"{request.section}.{concern}; no partial section published"
+                        )
+                    review_steps += 1
+                    if request.budget is not None:
+                        request.budget.consume(
+                            f"structured.{request.section}.continuation_reconcile"
+                        )
+                    missing = _reconcile_duplicate_concern_continuation(
+                        request.router, request.prompt, section=request.section,
+                        concern=concern, accepted=accepted, rejected=(),
+                        remaining=remaining, original_source_text=(
+                            _feature_original_source_text(request.feature)
+                        ), feature=request.feature, section_context=base_context,
+                    )
+                    if request.checkpoint is not None and request.feature is not None:
+                        request.checkpoint.save_request_design_stage(
+                            request.feature, request.shared_state_variables,
+                            gap_stage, gap_inputs, {"missing": missing},
+                        )
+                minimum_pending = (
+                    request.section == "state_model" and concern == "updates"
+                    and len(accepted) + prior_transitions < request.minimum_action_count
+                )
+                if missing is None:
+                    if minimum_pending:
+                        raise ValueError(
+                            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+                            "source review did not establish the outstanding required action"
+                        )
+                    break
+                from .source_quote_contract import _source_quote_bounds
+                if (not isinstance(missing, Mapping)
+                        or not isinstance(missing.get("source_quote"), str)
+                        or not isinstance(missing.get("missing_action"), str)
+                        or not missing["missing_action"].strip()
+                        or _source_quote_bounds(
+                            gap_inputs["original_source"], missing["source_quote"]
+                        ) is None):
+                    raise ValueError("AUTHORED_STRUCTURED_DESIGN_SOURCE_GAP_RECEIPT_INVALID")
+                gap_key = (
+                    " ".join(missing["source_quote"].split()),
+                    " ".join(missing["missing_action"].casefold().split()),
+                )
+                if gap_key in reviewed_gaps:
+                    raise ValueError(
+                        "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+                        "source reviewer repeated an already addressed action"
+                    )
+                reviewed_gaps.add(gap_key)
+                continuation["uncovered_source_action"] = dict(missing)
+                batch_inputs["source_gap"] = dict(missing)
             saved_batch = _load_accepted_concern_batch(
                 request, concern, pages, stage=batch_stage,
                 inputs=batch_inputs, expected_count=next_count,
@@ -1861,7 +2013,7 @@ def _generate_concern_pages(
                     # At the last source-gap retry, preserve the explicit
                     # uncovered-source repair rather than a generic whole row.
                     complete_results = (
-                        None if retry_attempt == 2 and
+                        None if (reviewed or retry_attempt == 2) and
                         "uncovered_source_action" in continuation
                         else try_author_full_concern_rows(
                             request, concern, pages,
@@ -1900,7 +2052,7 @@ def _generate_concern_pages(
                                     count=(next_count if request.section == "state_model" else 1),
                                 )
                             if (
-                                retry_attempt == 2
+                                (reviewed or retry_attempt == 2)
                                 and "uncovered_source_action" in continuation
                                 and request.section != "state_model"
                             ):
@@ -1942,7 +2094,7 @@ def _generate_concern_pages(
                     if len(set(new_keys)) != len(new_keys) or any(
                         identity in accepted_keys for identity in new_keys
                     ):
-                        if retry_attempt == 1:
+                        if retry_attempt == 1 and not reviewed:
                             if request.budget is not None:
                                 request.budget.consume(
                                     f"structured.{request.section}.continuation_reconcile"
@@ -1958,6 +2110,8 @@ def _generate_concern_pages(
                                 original_source_text=_feature_original_source_text(
                                     request.feature
                                 ),
+                                feature=request.feature,
+                                section_context=base_context,
                             )
                             # A model-estimated total must not silently override
                             # source-owned action count invariants.
@@ -2014,7 +2168,7 @@ def _generate_concern_pages(
                 ledger_hash.update(identity.encode("utf-8"))
                 ledger_hash.update(b"\\0")
             accepted.extend(next_rows)
-            remaining -= len(next_rows)
+            remaining = max(0, remaining - len(next_rows))
             if saved_batch is None or saved_batch != next_results:
                 _save_accepted_concern_batch(
                     request, stage=batch_stage, inputs=batch_inputs,
@@ -2139,6 +2293,9 @@ def _batched_concern_additional_record_totals(
                 "first_page_records": deepcopy(initial[name][0]),
             } for name in names],
         }
+        scope_context = _feature_scope_context(request.feature)
+        if scope_context:
+            evidence["active_feature_scope"] = scope_context
         schema = {
             "type": "object",
             "properties": {
@@ -2147,7 +2304,7 @@ def _batched_concern_additional_record_totals(
             "required": names,
             "additionalProperties": False,
         }
-        stage = request.section + "::batched-additional-count-v4:" + str(offset)
+        stage = request.section + "::batched-additional-count-v5:" + str(offset)
         saved = (
             request.checkpoint.load_request_design_stage(
                 request.feature, request.shared_state_variables, stage, evidence)
@@ -2176,7 +2333,10 @@ def _batched_concern_additional_record_totals(
                         "the distinct records needed to implement the source, "
                         "not its words or the length of its text. Return one "
                         "finite count per named concern; the host pages the "
-                        "chosen total and tracks row identities."
+                        "chosen total and tracks row identities. Scope every count "
+                        "to active_feature_scope when present: another feature "
+                        "sharing the original source excerpt is not a missing "
+                        "record of this feature."
                     )},
                     {"role": "user", "content": json.dumps(
                         evidence, ensure_ascii=False, sort_keys=True,
