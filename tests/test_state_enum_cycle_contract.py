@@ -91,7 +91,9 @@ def test_cycle_survives_authoring_storage_and_compiler_contract():
 def test_invalid_cycle_never_reaches_storage(values):
     symbols = StateSymbolTable([_variable()])
     write = _write(_cycle(values=values))
-    assert not Draft202012Validator(mutations_schema(symbols)).is_valid([write])
+    # Uniqueness is deliberately host-owned, not an unsupported sampler constraint.
+    if len(set(values)) == len(values):
+        assert not Draft202012Validator(mutations_schema(symbols)).is_valid([write])
     with pytest.raises(ValueError, match="STRUCTURED_STATE_ENUM_CYCLE"):
         validate_mutation_ir([write], symbols=symbols)
 

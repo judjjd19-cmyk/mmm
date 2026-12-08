@@ -1112,11 +1112,9 @@ def _mutation_value_branches(
         value_schema = ({"type": "string", "enum": list(domain)} if domain
                         else token_budgeted_text({"type": "string", "minLength": 1}))
         values_schema = token_budgeted_array(value_schema, min_items=2)
-        values_schema["uniqueItems"] = True
         if domain:
             values_schema = {"type": "array", "items": value_schema,
-                             "minItems": len(domain), "maxItems": len(domain),
-                             "uniqueItems": True}
+                             "minItems": len(domain), "maxItems": len(domain)}
         branches.append({
             "type": "object",
             "properties": {
