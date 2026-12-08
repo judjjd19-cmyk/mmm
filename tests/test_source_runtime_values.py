@@ -19,7 +19,6 @@ from minecraft_mod_ai.source_runtime_values import (
 def _runtime_test_wire(payload, *, page_index):
     """Test-only JSON input fixture -> actual paged typed-model wire contract."""
     import json
-    import math
 
     def reject_duplicates(pairs):
         result = {}
@@ -37,17 +36,25 @@ def _runtime_test_wire(payload, *, page_index):
         value = {}
 
     def kind(item):
-        if isinstance(item, dict): return "map"
-        if isinstance(item, list): return "list"
-        if type(item) is bool: return "boolean"
-        if type(item) is int: return "integer"
-        if type(item) is float: return "number"
-        if item is None: return "null"  # intentionally invalid wire value
+        if isinstance(item, dict):
+            return "map"
+        if isinstance(item, list):
+            return "list"
+        if type(item) is bool:
+            return "boolean"
+        if type(item) is int:
+            return "integer"
+        if type(item) is float:
+            return "number"
+        if item is None:
+            return "null"  # intentionally invalid wire value
         return "string"
 
     def text(item):
-        if isinstance(item, (dict, list)) or item is None: return ""
-        if type(item) is bool: return "true" if item else "false"
+        if isinstance(item, (dict, list)) or item is None:
+            return ""
+        if type(item) is bool:
+            return "true" if item else "false"
         return str(item)
 
     from collections import deque

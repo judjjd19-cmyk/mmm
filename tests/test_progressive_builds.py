@@ -437,7 +437,6 @@ class ProgressiveBuildTests(unittest.TestCase):
                 progressive_persistent_directory(output, "../escaped", "a" * 64)
 
     def test_snapshot_only_copies_required_platform_lock_metadata(self):
-        from minecraft_mod_ai.progressive_builds import _ignore_build_outputs
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             project = root / "project"

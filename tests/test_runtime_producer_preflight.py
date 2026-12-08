@@ -4,7 +4,6 @@ The tests model unrelated, source-neutral requirements; producer execution
 is mocked at the exact existing planner boundary (not by an error-message
 whitelist or a fake successful Java build).
 """
-from types import SimpleNamespace
 import pytest
 
 from minecraft_mod_ai.runtime_producer_preflight import (

@@ -1,5 +1,4 @@
 """Partial feature planning must resume without reauthoring accepted sections."""
-from copy import deepcopy
 
 from minecraft_mod_ai.planner_checkpoint import PlannerCheckpoint
 from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS

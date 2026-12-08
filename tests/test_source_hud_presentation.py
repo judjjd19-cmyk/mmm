@@ -1,13 +1,12 @@
 """HUD source routing and runtime-presentation regressions."""
 import json
-from copy import deepcopy
 
 import pytest
 
 from test_source_platform_production import _plan
 from minecraft_mod_ai.host_version_catalog import host_target
 from minecraft_mod_ai.source_platform_work import source_platform_work, complete_source_record_refs
-from minecraft_mod_ai.source_platform_partitions import asset_records, record_digest, validate_partition, _ROUTES
+from minecraft_mod_ai.source_platform_partitions import asset_records, record_digest, validate_partition
 from minecraft_mod_ai.source_platform_member_units import _atomic_source_spans
 from minecraft_mod_ai.production_backend_preflight import assert_unassigned_asset_resources_have_backend
 from minecraft_mod_ai.source_ui_delivery import _ui_candidates
