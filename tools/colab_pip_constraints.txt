@@ -7,8 +7,10 @@
 # Review these pins as one set when the Colab base image changes.
 accelerate==1.15.0
 bitsandbytes==0.50.2
-gradio==6.29.0
-gradio-client==2.7.1
+# Keep Colab's Pillow 13 wheel: Gradio 6.29 caps Pillow below 13.
+# Gradio 6.33 supports Pillow <14 and requires client 2.7.2.
+gradio==6.33.0
+gradio-client==2.7.2
 huggingface-hub==1.33.0
 sentence-transformers==5.7.0
 transformers==5.18.0

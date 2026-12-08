@@ -676,6 +676,15 @@ def _core_stack_preflight() -> tuple[bool, str]:
         "import jsonschema\n"
         "import numpy\n"
         "import numba\n"
+        "from io import BytesIO\n"
+        "from PIL import Image\n"
+        "buffer = BytesIO()\n"
+        "Image.new('RGBA', (2, 2), (17, 31, 47, 128)).save(buffer, format='PNG')\n"
+        "buffer.seek(0)\n"
+        "with Image.open(buffer) as image:\n"
+        "    image.load()\n"
+        "    if image.mode != 'RGBA' or image.getpixel((0, 0)) != (17, 31, 47, 128):\n"
+        "        raise RuntimeError('Pillow RGBA PNG native round-trip failed')\n"
         "print('M.M.M core production imports=OK')\n"
     )
     try:
