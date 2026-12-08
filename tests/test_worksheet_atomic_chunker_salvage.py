@@ -95,8 +95,6 @@ def test_missing_array_field_is_not_silently_set_to_empty():
 def test_explicit_no_input_default_survives_final_worksheet_merge():
     from minecraft_mod_ai.planning_detail_slots import record_field_schema
     from minecraft_mod_ai.planning_detail_template import validate_worksheet_section
-    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
-    from jsonschema import Draft202012Validator
 
     assert "null" in record_field_schema("behavior_contract", "inputs", "default")["type"]
     pages = pack_section_concerns("behavior_contract")
@@ -116,7 +114,6 @@ def test_explicit_no_input_default_survives_final_worksheet_merge():
 
 
 def test_missing_nullable_input_default_is_not_synthesized():
-    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
     import pytest
     pages = pack_section_concerns("behavior_contract")
     data = []

@@ -15,7 +15,6 @@ from minecraft_mod_ai.structured_state_runtime import (
     is_explicit_unselected_string_state_default,
 )
 from minecraft_mod_ai.worksheet_atomic_chunker import (
-    WorksheetConcernChunk,
     merge_worksheet_section_chunks,
     pack_section_concerns,
     worksheet_chunk_schema,
