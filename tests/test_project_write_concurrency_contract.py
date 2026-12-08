@@ -310,7 +310,7 @@ def test_commit_exception_after_atomic_replace_is_rolled_back(monkeypatch, tmp_p
     with pytest.raises(SourcePatchError, match="rolled back"):
         TransactionalSourcePatcher(root).apply([{
             "operation": "replace", "path": "value.txt",
-            "expected_sha256": __import__("hashlib").sha256(b"original").hexdigest(),
+            "expected_sha256": source_patch_module.sha256_bytes(b"original"),
             "content": "replacement",
         }])
     assert target.read_bytes() == b"original"
@@ -330,7 +330,7 @@ def test_failed_commit_never_overwrites_unknown_external_bytes(monkeypatch, tmp_
     with pytest.raises(SourcePatchError, match="rollback was incomplete"):
         TransactionalSourcePatcher(root).apply([{
             "operation": "replace", "path": "value.txt",
-            "expected_sha256": __import__("hashlib").sha256(b"original").hexdigest(),
+            "expected_sha256": source_patch_module.sha256_bytes(b"original"),
             "content": "replacement",
         }])
     assert target.read_bytes() == b"external"

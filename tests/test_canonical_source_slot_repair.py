@@ -27,6 +27,7 @@ def _generate(monkeypatch, candidates, *, source=True, minecraft_version=None):
         "x-mmm-string-class": "source",
     } if source else {"type": "string", "minLength": 5}
     manifest = {
+        "id": "test/registry",
         "task": "Generate Minecraft implementation",
         "rules": [],
         "inputs": [{"name": "identity", "type": "identity"}, {"name": "spec", "type": "specification"}],
@@ -35,7 +36,8 @@ def _generate(monkeypatch, candidates, *, source=True, minecraft_version=None):
     spec = {
         "leaf_id": "test/registry",
         "context_id": "ctx",
-        "language": "java",
+        "language": "java" if source else "text",
+        "target_path": "src/main/java/p/Good.java",
         "requirement": "Create functional registry logic",
         "bindings": {
             "package_name": "p",
@@ -57,8 +59,17 @@ def _generate(monkeypatch, candidates, *, source=True, minecraft_version=None):
                         lambda _mold, values: values["code"])
 
     def model(_router, _role, messages, **kwargs):
+        assert not source, "Java must go through the typed construction owner"
         seen.append((list(messages), kwargs["response_schema"]))
         return next(candidates)
+
+    def compose(_router, actual_spec, *, construction_context, authoring_contract, **kwargs):
+        assert source and actual_spec["target_path"] == "src/main/java/p/Good.java"
+        assert authoring_contract["canonical_leaf"] == "test/registry"
+        seen.append((actual_spec, construction_context))
+        return next(candidates)
+
+    monkeypatch.setattr("minecraft_mod_ai.construction_generation.compose", compose)
 
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", model)
     authority = SimpleNamespace(
@@ -70,6 +81,7 @@ def _generate(monkeypatch, candidates, *, source=True, minecraft_version=None):
             leaf_id="test/registry",
             router=object(),
             authority=authority,
+            construction_context={"target": {"minecraft_version": minecraft_version}},
         ),
         seen,
     )
@@ -80,8 +92,8 @@ def test_placeholder_fails_first_pass_without_publishing_source(monkeypatch):
     with pytest.raises(ValidationError, match="does not match"):
         run()
     assert len(seen) == 1
-    assert "pattern" not in seen[0][1]  # llama transport cannot enforce host regex
-    assert _PACKAGE_AND_CLASS in seen[0][0][0]["content"]
+    # The immutable pattern remains on the host-owned typed output contract.
+    assert seen[0][0]["slots"][0]["schema"]["pattern"] == _PACKAGE_AND_CLASS
 
 
 def test_persistent_placeholder_never_publishes_an_artifact(monkeypatch):
