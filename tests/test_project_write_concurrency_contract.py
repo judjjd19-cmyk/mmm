@@ -242,7 +242,8 @@ def test_parallel_patch_failure_rolls_back_every_successful_path(monkeypatch, tm
     original_commit = source_patch_module._commit_staged_path
 
     def commit_probe(path: Path, after: bytes | None) -> None:
-        barrier.wait(timeout=2)
+        if after is not None:
+            barrier.wait(timeout=2)
         if path.name == 'bad.txt':
             raise OSError('synthetic parallel commit failure')
         original_commit(path, after)

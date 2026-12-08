@@ -40,11 +40,17 @@ def test_generated_type_implicit_constructor_is_selected_by_type_id(tmp_path):
 def test_new_parameterized_type_retains_actual_constructor_signature(tmp_path):
     owner = "java.util.ArrayList"
     api = symbols(owner, {"kind": "CONSTRUCTOR", "owner": owner, "name": "<init>", "parameters": ["int"],
-                          "access": 1}, type_parameters=["E"])
+                          "access": 1}, type_parameters=["E"],
+                  generic_interfaces=["java.util.List<E>"])
+    api["class:list"] = {"kind": "CLASS", "owner": "java.util.List", "access": 0x601,
+                         "type_parameters": ["E"]}
     steps = [("value_kind", {"kind": "new"}),
              ("new_type", {"java_type": "java.util.ArrayList<java.lang.String>"}),
              ("constructor_member", member_named("<init>")), *literal(12)]
-    value = builder(steps, symbols=api).expression("value", "java.util.List<java.lang.String>")
+    result = builder(steps, symbols=api)
+    value = result.expression("value", "java.util.List<java.lang.String>")
+    from minecraft_mod_ai.incremental_java_typecheck import assignable
+    assert not assignable(result, "java.util.ArrayList<java.lang.String>", "java.util.List<java.lang.Integer>")
     execute(tmp_path, "(" + value + ").size()", expected="0")
 
 
@@ -59,7 +65,10 @@ def test_array_constructor_reference_executes(tmp_path):
     steps = [("value_kind", {"kind": "method_reference"}),
              ("reference_kind", {"reference_kind": "constructor"}),
              ("reference_type", {"java_type": "int[]"})]
-    value = builder(steps).expression("value", "java.util.function.IntFunction<int[]>")
+    api = {"sam:int-function": {"kind": "CLASS", "owner": "java.util.function.IntFunction",
+                                "access": 0x601, "type_parameters": ["R"],
+                                "functional_parameters": ["int"], "functional_return_type": "R"}}
+    value = builder(steps, symbols=api).expression("value", "java.util.function.IntFunction<int[]>")
     execute(tmp_path, "((java.util.function.IntFunction<int[]>)" + value + ").apply(12).length")
 
 

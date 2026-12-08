@@ -19,18 +19,20 @@ class RelationRouter:
             "ceiling": kwargs["output_token_ceiling"],
         })
         context = json.loads(messages[-1]["content"])
-        candidates = context["relation_candidates"]
-        assert set(schema["properties"]) == {row["id"] for row in candidates}
-        assert all(schema["properties"][row["id"]]["type"] == "boolean"
-                   for row in candidates)
-        return json.dumps({
-            row["id"]: (
-                row["source_id"] == "source"
-                and row["target_id"] == "target"
-                and row["relation_type"] == "requires"
-            )
-            for row in candidates
-        })
+        if "edge_adjudication" in context:
+            return json.dumps({
+                row["candidate_id"]: "accepted:" + next(iter(row["evidence"]))
+                for row in context["edge_adjudication"]
+            })
+        candidates = context["ordinary_edges"]
+        assert set(schema["properties"]) == {"relations"}
+        assert schema["properties"]["relations"]["type"] == "array"
+        source = context["source_entity"]["entity_id"]
+        return json.dumps({"relations": [
+            {"edge": key} for key, row in candidates.items()
+            if source == "source" and row["target_id"] == "target"
+            and row["relation_type"] == "requires"
+        ]})
 
     def generate_tool_decision(self, *_args, **_kwargs):
         self.tool_calls += 1
@@ -54,14 +56,16 @@ def test_relation_cardinality_is_host_owned_exhaustive_matrix():
             "design_contexts": [],
         },
     )
-    assert result["records"] == [
+    assert [{k: v for k, v in row.items() if k != "relation_evidence"}
+            for row in result["records"]] == [
         {"relation_type": "requires", "source_id": "source", "target_id": "target"}
     ]
+    assert result["records"][0]["relation_evidence"]["source_clause"] == "source requires target"
     assert router.tool_calls == 0
     assert router.text_calls
     assert all(int(call["ceiling"]) > 0 for call in router.text_calls)
     # The older count-then-one-edge approach is forbidden: host supplies every
-    # closed candidate and the model decides booleans, never an unbounded count.
+    # closed candidate and the model selects only supported edges, then verifies evidence.
     assert all(
         set(call["schema"]["properties"]) != {"count"}
         for call in router.text_calls
