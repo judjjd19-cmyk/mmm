@@ -1190,7 +1190,8 @@ def compile_authored_design(
     # resolved, and carry the same immutable scope into downstream receipts.
     if plan.request_scope.get("requirements"):
         from dataclasses import replace
-        from .construction_planner import bind_behavior_scope
+        from .construction_planner import bind_behavior_scope, bind_worksheet_occurrence_contracts
+        plan = bind_worksheet_occurrence_contracts(plan)
         from .construction_owned_source_remainders import (
             restore_owned_source_remainders, reconcile_owned_source_remainders,
         )
@@ -1301,9 +1302,18 @@ def compile_authored_design(
     # is now available. Preserve it before the host compiler can fail.
     from .prepared_plan_snapshot import persist_prepared_plan
     persist_prepared_plan(plan)
-    return lower_bound_authored_plan(plan, design=design, base=base, adapter=adapter,
-                                    production_state_section=production_state_section,
-                                    existing_input_sha256=effective_existing)
+    try:
+        return lower_bound_authored_plan(plan, design=design, base=base, adapter=adapter,
+                                        production_state_section=production_state_section,
+                                        existing_input_sha256=effective_existing)
+    except ValueError as exc:
+        from .request_scope_coverage import (
+            RequestScopeRepairRequired, needs_request_scope_review,
+        )
+        if (str(exc).startswith("CONSTRUCTION_SOURCE_REVIEW_REQUIRED:")
+                and needs_request_scope_review(plan.request_scope, plan.requested_prompt)):
+            raise RequestScopeRepairRequired(str(exc), plan) from exc
+        raise
 
 
 def lower_bound_authored_plan(plan, *, design, base, adapter, production_state_section,

@@ -655,7 +655,10 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             # includes its complete semantic transaction. Never replace an
             # unrelated tick, precondition, or separate operation.
             matching = {r["behavior_id"]: r for r in candidates}
-            chosen = _select(router, {"native_occurrence": record, "original_behaviors": matching},
+            exact = [r["behavior_id"] for r in candidates
+                     if r.get("trigger") == record["trigger"]
+                     and r.get("effects") == record["server_action"]["intent"]]
+            chosen = exact[0] if len(exact) == 1 else _select(router, {"native_occurrence": record, "original_behaviors": matching},
                 ["separate_action", *matching], name="native_interaction_occurrence_owner",
                 instruction=("Select the existing same-requirement behavior only if this exact "
                              "native trigger and server effect cover its entire operation, including "
