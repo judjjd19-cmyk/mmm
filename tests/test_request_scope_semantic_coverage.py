@@ -149,3 +149,13 @@ def test_behavior_checkpoint_contract_changes_with_approved_activation():
             "trigger": record["trigger"], "server_action": record["server_action"]["intent"]}}]
     assert bind_worksheet_occurrence_contracts(bound) is bound
     assert plan.request_scope["behavior_requirements"] == [{"behavior_id": "wrong-auto"}]
+
+
+def test_shared_canonical_digest_preserves_previous_receipt_bytes():
+    import hashlib
+    import json
+    from minecraft_mod_ai.json_stream import canonical_json_hex_digest
+    original = {"source": PROMPT, "float": -0.0, "items": [1, True, None, "a\nb\\c"]}
+    expected = hashlib.sha256(json.dumps(original, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+    assert canonical_json_hex_digest(original) == expected

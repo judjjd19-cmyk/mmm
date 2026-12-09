@@ -28,7 +28,10 @@ def _fixture(tmp_path):
 def test_real_owned_javac_diagnostic_can_invoke_one_model_repair(tmp_path, monkeypatch):
     _fixture(tmp_path)
     calls = []
-    def repair(router, root, *, target_path, typed_repair_context):
+    def repair(router, root, *, target_path, typed_repair_context, initial_diagnostics):
+        assert len(initial_diagnostics) == 1
+        assert initial_diagnostics[0]["path"] == target_path
+        assert initial_diagnostics[0]["message"] == "cannot find symbol BAD"
         assert typed_repair_context["source_sha256"] == hashlib.sha256(SOURCE.encode()).hexdigest()
         calls.append(target_path)
         original_sha = hashlib.sha256(
@@ -74,7 +77,7 @@ def test_source_hash_mismatch_revokes_authority(tmp_path):
     assert report["status"] == "NO_OWNED_JAVAC_ERROR"
 
 
-def test_no_repair_when_multiple_direct_sources_fail(tmp_path):
+def test_group_repair_requires_typed_context_for_every_diagnosed_owner(tmp_path):
     _fixture(tmp_path)
     other = tmp_path / "src/main/java/demo/Other.java"
     other.write_text(SOURCE.replace("Alien", "Other"), encoding="utf-8")
@@ -91,7 +94,10 @@ def test_no_repair_when_multiple_direct_sources_fail(tmp_path):
             for path in (TARGET, "src/main/java/demo/Other.java")
         ],
     })
-    assert report["status"] == "MULTIPLE_OWNED_FILES"
+    assert report["status"] == "TYPED_REPAIR_CONTEXT_REQUIRED"
+    assert not report["build_recheck_required"]
+    assert (tmp_path / TARGET).read_text() == SOURCE
+    assert other.read_text() == SOURCE.replace("Alien", "Other")
 
 def test_legacy_direct_receipt_cannot_authorize_final_repair(tmp_path):
     _fixture(tmp_path)
@@ -125,7 +131,8 @@ def test_final_repair_rolls_back_source_and_partial_evidence_on_publication_fail
     created = tmp_path / ".mmm" / "new-proof.json"
     authored = _authored_source_path(tmp_path, TARGET)
     original_sha = hashlib.sha256(SOURCE.encode()).hexdigest()
-    def repair(router, root, *, target_path, typed_repair_context):
+    def repair(router, root, *, target_path, typed_repair_context, initial_diagnostics):
+        assert initial_diagnostics[0]["path"] == target_path
         source = SOURCE.replace("BAD()", "System.out.println(1)")
         target.write_text(source, encoding="utf-8")
         return {"status": "COMPILED", "compile_passed": True,

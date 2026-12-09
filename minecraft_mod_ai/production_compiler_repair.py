@@ -43,6 +43,22 @@ def _owned_typed_sources(root: Path, targets) -> dict[str, str]:
     return owned
 
 
+def _owned_group_contexts(root, paths, owned, supplied):
+    """Require a verified repair contract for every diagnosed owner."""
+    from .typed_repair_context import load_typed_repair_context
+    contexts = {}
+    for path in sorted(paths):
+        context = (supplied or {}).get(path)
+        if context is None:
+            context = load_typed_repair_context(root, path, owned[path])
+        if (not isinstance(context, Mapping) or context.get("target_path") != path
+                or context.get("source_sha256") != owned[path]
+                or not callable(context.get("_typed_validate_candidate"))):
+            raise ValueError("TYPED_REPAIR_CONTEXT_REQUIRED: " + path)
+        contexts[path] = context
+    return contexts
+
+
 def _repair_owned_group(router, root, paths, owned, errors, supplied, receipt):
     """Stage all diagnosed owners together; publish only after real compilation.
 
@@ -53,7 +69,6 @@ def _repair_owned_group(router, root, paths, owned, errors, supplied, receipt):
     from .artifact_job_checkpoint import _file_publication_transaction, _locked_artifact_targets
     from .construction_coverage import _authored_source_path, record_authored_source_calls
     from .compiled_feature_patch import _path as patch_path, persist_compiled_repair
-    from .typed_repair_context import load_typed_repair_context
     from .construction_host_member_repair import repair_compiler_member
     from .construction_direct_writer import _digest, _save_checkpoint
     from .generation_target_compile import run_generation_target_compile
@@ -66,18 +81,15 @@ def _repair_owned_group(router, root, paths, owned, errors, supplied, receipt):
                        tuple((str(p.get("type")), str(p.get("name"))) for p in row.get("parameters", ())))
                       for row in java_source_units(source, path=path))
 
-    contexts, sidecars, originals = {}, {}, {}
+    try:
+        contexts = _owned_group_contexts(root, paths, owned, supplied)
+    except (ValueError, RuntimeError, OSError) as exc:
+        receipt.update(status="TYPED_REPAIR_CONTEXT_REQUIRED", diagnostic=str(exc))
+        return receipt
+    sidecars, originals = {}, {}
     history = []
     try:
-        for path in sorted(paths):
-            context = (supplied or {}).get(path)
-            if context is None:
-                context = load_typed_repair_context(root, path, owned[path])
-            if (not isinstance(context, Mapping) or context.get("target_path") != path
-                    or context.get("source_sha256") != owned[path]
-                    or not callable(context.get("_typed_validate_candidate"))):
-                raise ValueError("TYPED_REPAIR_CONTEXT_REQUIRED: " + path)
-            contexts[path] = context
+        for path, context in contexts.items():
             sidecars[path] = tuple(dict.fromkeys((
                 _authored_source_path(root, path), patch_path(root, path),
                 *(context.get("_typed_publication_paths") or ()))))
@@ -104,7 +116,7 @@ def _repair_owned_group(router, root, paths, owned, errors, supplied, receipt):
                         continue
                     context = contexts[path]
                     current = (root / path).read_text(encoding="utf-8")
-                    focused = "\\n".join(
+                    focused = "\n".join(
                         str(context["filename"]) + ":" + str(row["line"]) + ": error: " +
                         str(row.get("message") or row.get("code") or "javac error")
                         for row in scoped)

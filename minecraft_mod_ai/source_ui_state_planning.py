@@ -608,6 +608,13 @@ def _retain_original_action_dependencies(row, baseline, variables, bindings, *, 
         row[field] = list(dict.fromkeys([*row.get(field, ()), *inherited]))
 
 
+def _merge_native_effects(baseline, record):
+    approved = record["server_action"]["intent"]
+    if baseline["effects"] == approved:
+        return approved
+    return baseline["effects"] + "\nApproved interaction effects: " + approved
+
+
 def _native_behavior_candidates(router, rows, claimed, record, event):
     from .source_occurrence_integrity import occurrence_family, inspected_event_matches_original
     candidates = [row for row in rows if row["behavior_id"] not in claimed
@@ -681,8 +688,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             if native:
                 row.update(trigger=record["trigger"],
                            intent=record["server_action"]["intent"],
-                           effects=(baseline["effects"] + "\nApproved interaction effects: "
-                                    + record["server_action"]["intent"]))
+                           effects=_merge_native_effects(baseline, record))
         else:
             row = {"behavior_id": ("source_native." if native else "source_ui.") + key, "requirement_id": record["source_requirement_id"],
                    "intent": record["server_action"]["intent"], "source_quote": record["trigger"],

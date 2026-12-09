@@ -977,7 +977,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     if not rows and not existing and not legacy:
         return plan
     if not _checked_action_target(router, minecraft_version):
-        if any(isinstance(row.get("server_action"), Mapping) for row in rows):
+        if _has_typed_client_actions(rows):
             raise ValueError(
                 "ACTION_CLIENT_TARGET_UNSUPPORTED: typed action forms require checked Minecraft 26.2 GUI ABI"
             )
@@ -1169,6 +1169,12 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     return replace(
         plan, structured_sections=sections, typed_plan_ir=ir, content_design=content
     )
+
+
+def _has_typed_client_actions(rows):
+    """Native interaction metadata does not require the GUI command ABI."""
+    return any(isinstance(row.get("server_action"), Mapping)
+               and not is_native_interaction(row) for row in rows)
 
 
 def promote_action_sections(router, sections, *, budget=None, minecraft_version="",

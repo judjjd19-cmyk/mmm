@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from minecraft_mod_ai.java_region_parser import _parser as _java_parser, _walk_named as _java_nodes
+from minecraft_mod_ai import java_region_parser as _real_java_parser
 
 
 def load_author(monkeypatch, tmp_path):
@@ -49,8 +49,15 @@ def load_author(monkeypatch, tmp_path):
                _evidence=lambda index, intent, source_pages:{'target_api':[], 'source':[]})
     dependency('construction_retrieval', ConstructionEvidenceIndex=lambda *a,**k:types.SimpleNamespace(by_owner={}))
     observations = []
-    dependency('java_region_parser', _parse=lambda src: observations.append(('parsed', src)),
-               _parser=_java_parser, _walk_named=_java_nodes)
+    def observe_parse(source):
+        observations.append(('parsed', source))
+        return _real_java_parser._parse(source)
+
+    # Keep the actual parser ABI and only observe entry into its parse call.
+    parser = types.ModuleType(root_name + '.java_region_parser')
+    parser.__dict__.update(vars(_real_java_parser))
+    parser._parse = observe_parse
+    monkeypatch.setitem(sys.modules, root_name + '.java_region_parser', parser)
     def compile_unit(src, *, classpath, java_version, filename):
         observations.append(('compiled',src))
         if 'INVALID_API' in src:
