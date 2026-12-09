@@ -260,7 +260,6 @@ def test_scoped_writer_with_no_callback_identity_never_enters_java_authoring(mon
 
 def test_source_owned_event_choice_retains_hooks_with_pending_runtime_producers(monkeypatch):
     """Callback identity and source-value availability are separate proof stages."""
-    from minecraft_mod_ai.source_occurrence_error import SourceHookUnavailable
 
     server = "example.Server"
     event = {

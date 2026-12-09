@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from minecraft_mod_ai.incremental_java_model import method_metadata, initial_program
+from minecraft_mod_ai.incremental_java_model import initial_program
 from minecraft_mod_ai.incremental_java_work_order import (
     _unique_grounded_native_event, member_work_summary,
     seed_unambiguous_native_registrations,

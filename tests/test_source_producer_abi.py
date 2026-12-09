@@ -1222,7 +1222,7 @@ def test_rejected_output_edge_never_changes_the_declared_role():
 @pytest.mark.parametrize("shape", ["list", "set", "map", "map_list", "map_set"])
 @pytest.mark.parametrize("reject_edge", [False, True])
 def test_rejected_storage_classification_cannot_create_an_unrelated_effect(shape, reject_edge):
-    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph, source_dependency_order
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
     atoms = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
               "record": {"source_requirement_id": "r"}} for ref in ("first", "second")]
     symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}

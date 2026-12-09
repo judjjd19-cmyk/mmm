@@ -16,7 +16,6 @@ from minecraft_mod_ai.feature_source_work_graph import (
 from minecraft_mod_ai.host_action_occurrence import select_original_player_action
 from minecraft_mod_ai.host_fabric_callback_abi import callback_interfaces
 from minecraft_mod_ai.host_native_occurrence_predicate import exact_native_occurrence_predicate
-from minecraft_mod_ai.incremental_java_model import method_metadata
 from minecraft_mod_ai.source_occurrence_integrity import (
     compatible_inspected_events, inspected_event_matches_original,
     occurrence_family, reject_ui_occurrence_substitution, ui_record_is_distinct,

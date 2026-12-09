@@ -714,7 +714,6 @@ def test_rule_predicate_composes_from_bound_collection_and_numeric_inputs_withou
 
 
 def test_repeated_pure_rule_expression_is_interned_and_self_compare_is_forbidden():
-    from minecraft_mod_ai.host_rule_program import RuleProgram
 
     p = program()
     key = p.inputs[0]
@@ -780,7 +779,6 @@ def test_rule_no_typed_boolean_route_does_not_offer_self_binary_operator():
         def __init__(self):
             self.calls = 0
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            import json
             if data_name == "rule_api_query":
                 return {"query": "checked required source"}
             assert data_name == "rule_value_operation"

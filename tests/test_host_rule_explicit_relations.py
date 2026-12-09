@@ -1,5 +1,4 @@
 """Typed, source-written predicate arithmetic without ungrounded 9B calls."""
-import pytest
 
 from minecraft_mod_ai.host_rule_explicit_relations import (
     compile_explicit_original_source_relations,
