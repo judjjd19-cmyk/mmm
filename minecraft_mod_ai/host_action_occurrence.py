@@ -144,15 +144,33 @@ def author_project_player_occurrence(router, behavior, *, project_root,
     )
 
 
+def has_host_manual_occurrence(behavior, *, symbols, context, bindings, side):
+    """Only an original, unpinned manual action on the checked UI ABI qualifies."""
+    if side == "CLIENT" or behavior.get("event_binding"):
+        return False
+    if select_original_player_action(behavior) is None:
+        return False
+    from .source_owned_ui_event import _require_target
+    version = (context or {}).get("target", {}).get("minecraft_version") or bindings.get("minecraft_version")
+    try:
+        _require_target(behavior, symbols, version)
+    except SourceHookUnavailable:
+        return False
+    return bool((context or {}).get("project_root"))
+
+
+def _project_manual_occurrence(router, behavior, *, context, symbols, package, bindings, side):
+    context = context or {}
+    return author_project_player_occurrence(
+        router, behavior, project_root=context.get("project_root"), symbols=symbols,
+        package=package, minecraft_version=context.get("target", {}).get("minecraft_version")
+        or bindings.get("minecraft_version"), side=side,
+    )
+
+
 def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
                                       symbols, package, bindings, side):
-    """Route an unbound occurrence without treating an explicit UI action as a source search.
-
-    A pinned inspected site is immutable. Physical native occurrences cannot be
-    replaced by a command. If the host supports a genuinely requested manual
-    action, its own typed action source is more authoritative than a speculative
-    lookup of a similarly named Java method.
-    """
+    """Resolve a pinned site or the exact native/manual producer contract."""
     if source_ref:
         return source_ref, False, None
     if behavior.get("event_binding"):
@@ -161,23 +179,13 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
     from .source_owned_site_choice import (
         choose_verified_sampled_tick_site, choose_verified_source_site,
     )
-    if select_original_player_action(behavior) is not None:
-        target = (context or {}).get("target") or {}
-        version = target.get("minecraft_version") or bindings.get("minecraft_version")
-        from .source_owned_ui_event import _require_target
-        # Unsupported target ABI is not authority to fabricate a GUI source.
-        # A checked source site may still implement the manual operation.
-        try:
-            _require_target(behavior, symbols, version)
-        except SourceHookUnavailable:
-            pass
-        else:
-            produced = author_project_player_occurrence(
-                router, behavior, project_root=(context or {}).get("project_root"),
-                symbols=symbols, package=package, minecraft_version=version, side=side,
-            )
-            if produced is not None:
-                return None, False, produced
+    args = {"context": context, "symbols": symbols, "package": package,
+            "bindings": bindings, "side": side}
+    if has_host_manual_occurrence(behavior, symbols=symbols, context=context,
+                                  bindings=bindings, side=side):
+        produced = _project_manual_occurrence(router, behavior, **args)
+        if produced is not None:
+            return None, False, produced
     sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side)
     if sampled:
         return sampled, True, None
@@ -186,13 +194,7 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
     except SourceHookUnavailable:
         if occurrence_family(behavior) is not None:
             raise
-        target = (context or {}).get("target") or {}
-        produced = author_project_player_occurrence(
-            router, behavior, project_root=(context or {}).get("project_root"),
-            symbols=symbols, package=package,
-            minecraft_version=target.get("minecraft_version") or bindings.get("minecraft_version"),
-            side=side,
-        )
+        produced = _project_manual_occurrence(router, behavior, **args)
         if produced is not None:
             return None, False, produced
         raise

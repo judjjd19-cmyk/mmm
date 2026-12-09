@@ -670,7 +670,11 @@ def compose_first_pass_java(
                 source_ref = (behavior.get("source_site_ref")
                               or site_bindings.get(behavior_id))
                 from .source_occurrence_integrity import occurrence_family
-                if event_candidates and not requires_original_producer and not source_ref:
+                from .host_action_occurrence import has_host_manual_occurrence
+                manual_owner = has_host_manual_occurrence(
+                    behavior, symbols=symbol_index, context=construction_context,
+                    bindings=bindings, side=str(spec.get("side") or "COMMON").upper())
+                if event_candidates and not requires_original_producer and not source_ref and not manual_owner:
                     try:
                         from .source_owned_hook import _event_candidates_for_occurrence
                         from .source_runtime_values import required_live_runtime_reads

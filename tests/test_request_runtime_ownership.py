@@ -198,33 +198,37 @@ def test_feature_execution_passes_materialized_owner_api_to_the_real_generator(m
     contract_hash = compute_json_schema_hash(spec)
 
     class Router:
-        def generate_text(self, role, messages, **kwargs):
-            payload = json.loads(messages[-1]["content"])
-            assert "destinationForShip(long id)" in json.dumps(payload["materialized_prerequisite_source"])
-            import hashlib
+        def generate_structured_data(self, *args, **kwargs):
+            pytest.fail("Model inference must not start before checked target inspection")
 
-            registration = "registerBehavior" + hashlib.sha256(
-                b"behavior_planet"
-            ).hexdigest()[:20]
-            return json.dumps(
-                f"package {spec['bindings']['package_name']}; "
-                f"public final class {spec['bindings']['class_name']} "
-                "implements net.fabricmc.api.ModInitializer { "
-                f"public void onInitialize() {{ this.{registration}(); }} "
-                f"private void {registration}() {{ }} "
-                "}"
-            )
+    context = {"resolved_version_context": adapter.version_context.to_dict()}
+    with pytest.raises(ValueError, match="CONSTRUCTION_TARGET_CLASSPATH_REQUIRED"):
+        execute_generator_job(jobs[0], context=context, router=Router(), base_dir=tmp_path)
+    assert not (tmp_path / spec["target_path"]).exists()
 
-    monkeypatch.setattr("minecraft_mod_ai.integrity_validators.validate_java_syntax",
-                        lambda *args, **kwargs: {"validator": "java_syntax", "status": "FIXTURE"})
-    result = execute_generator_job(
-        jobs[0], context={"resolved_version_context": adapter.version_context.to_dict()},
-        router=Router(), base_dir=tmp_path,
-    )
+    class StopAtInspection(RuntimeError):
+        pass
+
+    def inspect(received, *, java_classpath, project_root, source_context, target_override):
+        import hashlib
+        assert compute_json_schema_hash(received) == contract_hash
+        assert project_root == tmp_path
+        assert java_classpath == context["java_classpath"]
+        assert target_override == adapter.version_context.to_dict()["target"]
+        record, = [row for row in source_context if row["path"] == path]
+        assert "destinationForShip(long id)" in record["public_declarations"]
+        assert record["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        assert record["authority"] == "materialized_prerequisite_source"
+        raise StopAtInspection("checked target inspection boundary reached")
+
+    # This offline test exercises the real dispatcher up to the SDK preflight.
+    # It must not claim a successful JDK 25/Minecraft compile on a JDK 21 lane.
+    context["java_classpath"] = [str(tmp_path / "sdk-inspection-input.jar")]
+    monkeypatch.setattr("minecraft_mod_ai.construction_runtime.prepare_construction_context", inspect)
+    with pytest.raises(StopAtInspection, match="checked target inspection boundary reached"):
+        execute_generator_job(jobs[0], context=context, router=Router(), base_dir=tmp_path)
     assert compute_json_schema_hash(spec) == contract_hash
-    assert result["canonical_output"]["event_callback_receipt"]["contract_sha256"] == contract_hash
-    assert (tmp_path / spec["target_path"]).is_file()
-    assert any(row["validator"] == "materialized_prerequisite_source" for row in result["validations"])
+    assert not (tmp_path / spec["target_path"]).exists()
 
 
 def test_feature_receives_real_template_registry_path_and_constant():

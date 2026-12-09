@@ -139,3 +139,38 @@ def test_production_trade_java_compiles_against_real_fabric_26_2_sdk(tmp_path):
         capture_output=True, text=True, check=False, timeout=120,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_host_manual_route_keeps_pinned_native_source_and_never_searches_arbitrary_hook(tmp_path, monkeypatch):
+    from minecraft_mod_ai.host_action_occurrence import (
+        has_host_manual_occurrence, resolve_unbound_source_occurrence,
+    )
+    from minecraft_mod_ai.source_occurrence_error import SourceHookUnavailable
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"id":"trade_test"}', encoding="utf-8")
+    router = SmallMiMo()
+    context = {"project_root": str(tmp_path), "target": {"minecraft_version": "26.2"}}
+    args = {"symbols": SYMBOLS, "context": context, "bindings": {}, "side": "COMMON"}
+    assert has_host_manual_occurrence(TRADE, **args)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("manual action must not be replaced by a guessed source")
+    monkeypatch.setattr("minecraft_mod_ai.source_owned_site_choice.choose_verified_source_site", forbidden)
+    monkeypatch.setattr("minecraft_mod_ai.source_owned_site_choice.choose_verified_sampled_tick_site", forbidden)
+    site, sampled, plan = resolve_unbound_source_occurrence(
+        router, TRADE, source_ref=None, package="example.generated", **args)
+    assert site is None and not sampled and plan["runtime_verified"] is False
+    assert plan["callback"]["provenance"] == "host_typed_ui_action"
+    assert router.called == ["ui_action_label", "ui_action_input_count"]
+    assert resolve_unbound_source_occurrence(
+        router, TRADE, source_ref="example.Owner#explicit", package="example.generated", **args
+    ) == ("example.Owner#explicit", False, None)
+    pinned = {**TRADE, "event_binding": "example.Event#CALLBACK"}
+    assert not has_host_manual_occurrence(pinned, **args)
+    with pytest.raises(SourceHookUnavailable, match="pinned_occurrence_not_bound"):
+        resolve_unbound_source_occurrence(
+            router, pinned, source_ref=None, package="example.generated", **args)
+    native = {**TRADE, "trigger": "Player right-clicks a block", "effects": "Open the block"}
+    assert not has_host_manual_occurrence(native, **args)
+    assert not has_host_manual_occurrence(TRADE, **{**args, "side": "CLIENT"})
