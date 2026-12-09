@@ -97,6 +97,8 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
     from .player_action_evidence import _behavior_hash
     from .source_owned_ui_event import plan_typed_ui_occurrence
     from .typed_action_authoring import author_action_metadata
+    from .source_owned_ui_event import _require_target
+    _require_target(behavior, symbols, minecraft_version)
 
     evidence = {"schema": "mmm/player-action-evidence-v1",
                 "behavior_sha256": _behavior_hash(behavior), **selected}
@@ -140,3 +142,40 @@ def author_project_player_occurrence(router, behavior, *, project_root,
         router, behavior, symbols=symbols, package=package,
         mod_id=metadata["id"], minecraft_version=minecraft_version,
     )
+
+
+def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
+                                      symbols, package, bindings, side):
+    """Route an unbound occurrence without treating an explicit UI action as a source search.
+
+    A pinned inspected site is immutable. Physical native occurrences cannot be
+    replaced by a command. If the host supports a genuinely requested manual
+    action, its own typed action source is more authoritative than a speculative
+    lookup of a similarly named Java method.
+    """
+    if source_ref:
+        return source_ref, False, None
+    from .source_owned_site_choice import (
+        choose_verified_sampled_tick_site, choose_verified_source_site,
+    )
+    if not behavior.get("event_binding") and select_original_player_action(behavior) is not None:
+        target = (context or {}).get("target") or {}
+        version = target.get("minecraft_version") or bindings.get("minecraft_version")
+        from .source_owned_ui_event import _require_target
+        # Unsupported target ABI is not authority to fabricate a GUI source.
+        # A checked source site may still implement the manual operation.
+        try:
+            _require_target(behavior, symbols, version)
+        except SourceHookUnavailable:
+            pass
+        else:
+            produced = author_project_player_occurrence(
+                router, behavior, project_root=(context or {}).get("project_root"),
+                symbols=symbols, package=package, minecraft_version=version, side=side,
+            )
+            if produced is not None:
+                return None, False, produced
+    sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side)
+    if sampled:
+        return sampled, True, None
+    return choose_verified_source_site(router, behavior, symbols, side=side), False, None

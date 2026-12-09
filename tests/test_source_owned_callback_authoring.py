@@ -28,9 +28,9 @@ def test_member_author_registers_the_existing_action_with_its_exact_input_and_re
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             task = json.loads(messages[-1]["content"])
-            if "_predicate" in data_name:
-                assert task["numeric_sources"]["int_v0"] == ["int", "input_0"]
-                return {"source_id": "int_v0", "operator": ">", "value": 0}
+            if "_typed_condition_scoped_value_body" in data_name:
+                assert "implementation" in parameters["properties"]
+                return {"implementation": "return input_0 > 0;"}
             assert "_required_state_amount" in data_name
             assert task["verified_value_sources"] == {"v0": "input_0"}
             return {"source_id": "v0"}

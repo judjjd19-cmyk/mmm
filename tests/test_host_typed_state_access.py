@@ -170,27 +170,29 @@ def test_host_state_contract_reaches_generated_members_lifecycle_and_repair(tmp_
     calls = []
 
     class StateFrameRouter(Router):
-        def render_fixture_member(self, role, messages, *, data_name, source_frame):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if "implementation" not in parameters.get("properties", {}):
+                return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
             calls.append(data_name)
-            assert source_frame["host_state_access"][0]["owner"] == "proof.AuthoredStateModel"
+            payloads = [json.loads(row["content"]) for row in messages if row["role"] == "user"]
+            assert any(
+                entry.get("owner") == "proof.AuthoredStateModel"
+                for task in payloads for entry in task.get("host_state_access", ())
+            )
             if data_name.startswith("repair_"):
-                body = 'System.out.println("repaired");' if "void " in source_frame["prefix"] else "return true;"
+                signature = " ".join(str(task.get("current_member", "")) for task in payloads)
+                body = 'System.out.println("repaired");' if "void " in signature else "return true;"
             elif "entrypoint" in data_name:
                 body = "missing();"
             else:
                 body = "return missing;"
-            return source_frame["prefix"] + body + source_frame["suffix"]
-
-    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
-    def render_fixture(self, router, messages, *, data_name, frame, **kwargs):
-        return router.render_fixture_member("coder", messages, data_name=data_name, source_frame=frame)
-    monkeypatch.setattr(HostTypedMemberCompiler, "author", render_fixture)
+            return {"implementation": body}
     compose_host_java_source(StateFrameRouter(), {**SPEC, "side": side}, _context(tmp_path),
                              package="example", name="Bridge", owner="example.Bridge",
                              source_context=[{"path": state_path}])
     assert any(name.startswith("repair_") for name in calls)
     if side == "CLIENT":
-        assert "submit_java_entrypoint_source" in calls
+        assert any(name.startswith("submit_java_entrypoint_source") for name in calls)
 
 
 
