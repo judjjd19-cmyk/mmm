@@ -78,8 +78,13 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
     primary = re.split(r"[;\n]", text, maxsplit=1)[0]
     if _BLOCK_USE.search(primary) and not _UI_TARGET.search(primary):
         return "block_use"
+    # Do not read a historical resource adjective or a world prerequisite
+    # as the activation of an explicitly named UI control.
+    if _UI_TARGET.search(primary) and re.search(
+            r"\b(?:click|press|select|choose|confirm|submit)\w*\b|(?:클릭|누르|선택|확인)", primary, re.I):
+        return None
     for name, pattern in _OCCURRENCE_PATTERNS:
-        if pattern.search(text):
+        if pattern.search(primary):
             return name
     return None
 

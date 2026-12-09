@@ -145,6 +145,8 @@ def _presentation_state_effect(record, state):
 
 def action_record_identity(row):
     action = row.get("server_action")
+    if isinstance(action, str) and is_native_interaction(row):
+        action = {"intent": action, "inputs": []}
     if isinstance(action, Mapping):
         return action_identity(action_identity_payload(row, validate_action_metadata(action)))
     return str(action or "").strip()
@@ -186,6 +188,8 @@ def is_native_interaction(record):
     from .source_occurrence_integrity import occurrence_family
     return (isinstance(record, Mapping)
             and bool(record.get(SOURCE_REQUIREMENT))
+            and isinstance(record.get("server_action"), (Mapping, str))
+            and bool(record.get("server_action"))
             and occurrence_family(record) is not None)
 
 

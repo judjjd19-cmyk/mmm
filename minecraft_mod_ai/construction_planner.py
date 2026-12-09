@@ -92,13 +92,28 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
                 item.get("source_span", {}).get("text") or item["statement"])
             for item in scope.get("requirements", ())
         }
+        from .source_occurrence_integrity import occurrence_family
+        native_contracts = {receipt["behavior_id"]: receipt["occurrence"]
+                            for receipt in scope.get("source_ui_behavior_plan", {}).values()
+                            if isinstance(receipt.get("occurrence"), dict)}
         for row in saved:
             row = dict(row)
             for name in ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes"):
                 row[name] = tuple(row.get(name, ()))
-            row["trigger"], diagnostic = preserve_grounded_trigger(
-                row.get("trigger", ""), source_quote=row["source_quote"],
-                source_text=requirement_text.get(row["requirement_id"], row["source_quote"]))
+            native = native_contracts.get(row["behavior_id"], {})
+            # A native trigger may come from an approved worksheet action
+            # rather than a literal mouse instruction in the original user
+            # language. Its exact source record is checked at plan admission.
+            native_trigger = (native.get("source_requirement_id") == row["requirement_id"]
+                              and native.get("trigger") == row.get("trigger")
+                              and native.get("family") == occurrence_family(row)
+                              and bool(native.get("family")))
+            if native_trigger:
+                diagnostic = None
+            else:
+                row["trigger"], diagnostic = preserve_grounded_trigger(
+                    row.get("trigger", ""), source_quote=row["source_quote"],
+                    source_text=requirement_text.get(row["requirement_id"], row["source_quote"]))
             if diagnostic:
                 print("CONSTRUCTION_TRIGGER_PROVENANCE: " +
                       json.dumps({"behavior_id": row["behavior_id"], **diagnostic},

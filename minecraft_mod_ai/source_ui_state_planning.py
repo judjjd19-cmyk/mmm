@@ -672,7 +672,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             row = candidates[0]
             baseline = deepcopy(row)
             if native:
-                row.update(trigger=record["trigger"], source_quote=record["trigger"],
+                row.update(trigger=record["trigger"],
                            intent=record["server_action"]["intent"],
                            effects=(baseline["effects"] + "\nApproved interaction effects: "
                                     + record["server_action"]["intent"]))
@@ -681,13 +681,19 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
                    "intent": record["server_action"]["intent"], "source_quote": record["trigger"],
                    "trigger": record["trigger"], "effects": record["server_action"]["intent"],
                    "state_reads": [], "state_writes": [], "source_status": "grounded"}
+            if native:
+                parent = next(r for r in scope["requirements"]
+                              if r["requirement_id"] == row["requirement_id"])
+                row["source_quote"] = (parent.get("source_span") or {}).get("text") or parent["statement"]
             if any(item["behavior_id"] == row["behavior_id"] for item in rows):
                 raise ValueError("SOURCE_UI_STATE_BEHAVIOR_ID_COLLISION")
             rows.append(row)
         claimed.add(row["behavior_id"])
-        # Only the exact action occurrence owns this selection. The native
-        # occurrence picker must not replace it with an unrelated Fabric hook.
-        row.pop("event_binding", None)
+        # UI actions have a separate producer. A native action has no
+        # invented event: retain a compatible inspected binding, if present,
+        # otherwise let the regular native source planner choose the hook.
+        if not native:
+            row.pop("event_binding", None)
         if baseline is not None:
             row.update({field: [] for field in _FIELDS})
             _retain_original_action_dependencies(
@@ -750,17 +756,22 @@ def finalize_source_ui_behavior_scope(plan, *, package):
 
 
 def validate_native_interaction_owners(plan, *, package):
+    if not native_interactions(plan.structured_sections):
+        return
     records = _records(plan)
     native = {key: record for key, record in records.items() if is_native_interaction(record)}
-    if not native:
-        return
     plans, rows = _validate_plan_identity(plan.request_scope, records, package=package)
     from .source_occurrence_integrity import inspected_event_matches_original
+    variables = _variables(plan.structured_sections)
     for key, record in native.items():
         receipt = plans[key]
         row = rows[receipt["behavior_id"]]
+        names = set(row.get("state_reads", ())) | set(row.get("state_writes", ()))
         if (row.get("trigger") != record["trigger"]
                 or row.get("source_status", "grounded") != "grounded"
+                or not names <= variables.keys()
+                or receipt.get("state_declarations") != {name: _digest(variables[name]) for name in sorted(names)}
+                or receipt.get("runtime_verified") is not False
                 or record["server_action"]["intent"] not in row.get("effects", "")
                 or "resolved" not in receipt
                 or receipt.get("resolved") != {field: list(row.get(field, ())) for field in _FIELDS}

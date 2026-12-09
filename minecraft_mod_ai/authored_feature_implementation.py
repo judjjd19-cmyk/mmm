@@ -46,15 +46,23 @@ def _source_ui_records(plan, requirement_id):
     return records
 
 
+def _source_native_records(plan, requirement_id):
+    from .source_ui_actions import native_interactions
+    return [row for row in native_interactions(plan.structured_sections)
+            if row["source_requirement_id"] == requirement_id]
+
+
 def _content_owns_interface(plan, feature, content_modules):
     return (feature.get("implementation_role") == "interface"
             and not _source_ui_records(plan, feature["requirement_id"])
+            and not _source_native_records(plan, feature["requirement_id"])
             and any(module.kind == "gui" and feature["requirement_id"] in module.config.get("requirement_refs", ())
                     for module in content_modules))
 
 
 def _feature_needs_source(plan, feature, context_only):
-    return bool(_source_ui_records(plan, feature["requirement_id"])) or not context_only(feature)
+    return bool(_source_ui_records(plan, feature["requirement_id"])
+                or _source_native_records(plan, feature["requirement_id"])) or not context_only(feature)
 
 
 def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_ids=None):
@@ -157,6 +165,7 @@ def compile_request_feature_jobs(
             feature.get("implementation_role") == "interface"
             and bool(platform_by_owner.get((rid, "CLIENT")))
             and not _source_ui_records(plan, rid)
+            and not _source_native_records(plan, rid)
         )
 
     # A broad request heading is not itself an observable gameplay callback.

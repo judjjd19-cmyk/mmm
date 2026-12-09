@@ -385,9 +385,12 @@ def _production_proposal(
         native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
         native_ids = {action_record_identity(record) for record in native_records}
         saved_ui = (authored or {}).get("request_scope", {}).get("source_ui_behavior_plan", {}) if isinstance(authored, dict) else {}
-        stale_native = bool(native_ids and any(
-            "occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
-            for key in native_ids))
+        saved_ir = (authored or {}).get("typed_plan_ir", {}) if isinstance(authored, dict) else {}
+        stale_native = bool(native_ids and (
+            any("occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
+                for key in native_ids)
+            or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
+                   for binding in saved_ir.get("event_bindings", ()))))
         if stale_relations or stale_remainders or stale_native:
             if stale_relations:
                 print("RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state", flush=True)
