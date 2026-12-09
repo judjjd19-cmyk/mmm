@@ -1174,6 +1174,10 @@ def compile_authored_design(
         ))
         design["authored_plan"] = plan.to_dict()
 
+    # Native world interactions belong to their source feature, not a typed
+    # command. Migrate their exact worksheet record refs before UI repair.
+    from .request_runtime_records import ensure_native_interaction_owners
+    plan = ensure_native_interaction_owners(plan)
     # Repair saved plans without re-authoring unrelated gameplay semantics.
     from .authored_ui_action_repair import repair_authored_ui_action_plan
     plan = repair_authored_ui_action_plan(router, plan, minecraft_version=adapter.minecraft_version)

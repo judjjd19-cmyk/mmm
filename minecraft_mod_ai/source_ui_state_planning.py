@@ -15,7 +15,10 @@ from dataclasses import replace
 from .construction_direct_writer import _digest
 from .fixed_template_generation import _validate_native_arguments
 from .request_record_ownership import same_action_source, source_trigger_identity
-from .source_ui_actions import action_record_identity, source_ui_callback
+from .source_ui_actions import (
+    action_record_identity, source_ui_callback, is_native_interaction,
+    native_interactions, native_action_contract,
+)
 
 PLAN_KEY = "source_ui_behavior_plan"
 BINDING_KEY = "source_ui_behavior_plan_json"
@@ -29,7 +32,11 @@ _DEPENDENCY_SCHEMAS = {_DEPENDENCY_SCHEMA, _LEGACY_DEPENDENCY_SCHEMA}
 def _records(plan):
     from .source_ui_planning import validated_deferred_ui_interactions
     result = {}
-    for row in validated_deferred_ui_interactions(plan.structured_sections, plan.request_scope):
+    native = native_interactions(plan.structured_sections, requirement_ids={
+        r["requirement_id"] for r in plan.request_scope.get("requirements", ())})
+    for row in (*validated_deferred_ui_interactions(plan.structured_sections, plan.request_scope), *native):
+        if is_native_interaction(row) and isinstance(row.get("server_action"), str):
+            row = {**row, "server_action": {"intent": row["server_action"], "inputs": []}}
         if not isinstance(row.get("server_action"), dict):
             raise ValueError("SOURCE_UI_STATE_ACTION_METADATA_REQUIRED")
         key = action_record_identity(row)
@@ -318,9 +325,12 @@ def _validate_plan_identity(scope, records, *, package):
     for key, record in records.items():
         receipt = plans[key]
         owner = receipt.get("behavior_id")
+        native = is_native_interaction(record)
+        expected = native_action_contract(record) if native else source_ui_callback(record, package=package)
         if (receipt.get("record_sha256") != _digest(record)
                 or receipt.get("dependency_schema") not in _DEPENDENCY_SCHEMAS
-                or receipt.get("event") != source_ui_callback(record, package=package)
+                or receipt.get("occurrence" if native else "event") != expected
+                or ("event" in receipt if native else "occurrence" in receipt)
                 or owner in seen or owner not in rows
                 or rows[owner]["requirement_id"] != record["source_requirement_id"]):
             raise ValueError("SOURCE_UI_STATE_PLAN_IDENTITY_DRIFT: " + key)
@@ -379,9 +389,11 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
     owners = set()
     stale = {}
     for key, receipt in plans.items():
-        if not isinstance(receipt, dict) or not isinstance(receipt.get("event"), dict):
+        if not isinstance(receipt, dict):
             raise ValueError("SOURCE_UI_STATE_PLAN_CORRUPT: " + key)
-        event = receipt["event"]
+        event = receipt.get("occurrence", receipt.get("event"))
+        if not isinstance(event, dict):
+            raise ValueError("SOURCE_UI_STATE_PLAN_CORRUPT: " + key)
         owner = receipt.get("behavior_id")
         parent = event.get("source_requirement_id")
         if (event.get("action_id") != key or parent not in requirements
@@ -419,10 +431,10 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
     replacements = {}
     for key, receipt in stale.items():
         owner = receipt["behavior_id"]
-        if owner == "source_ui." + key:
+        if owner in {"source_ui." + key, "source_native." + key}:
             replacements[owner] = None
             continue
-        parent = receipt["event"]["source_requirement_id"]
+        parent = receipt.get("occurrence", receipt.get("event"))["source_requirement_id"]
         baseline = receipt.get("baseline_behavior")
         if (isinstance(baseline, dict) and receipt.get("baseline_sha256") == _digest(baseline)
                 and baseline.get("behavior_id") == owner
@@ -519,7 +531,7 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables, *, p
     for key, record in records.items():
         receipt = plans[key]
         ui_id = receipt["behavior_id"]
-        if ui_id != "source_ui." + key:
+        if "occurrence" in receipt or ui_id != "source_ui." + key:
             continue
         verbs = activation_verbs({"trigger": record["trigger"]})
         candidates = {
@@ -629,26 +641,59 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
                 receipt.pop("resolved", None)
                 changed = True
             continue
-        event = source_ui_callback(record, package=package)
-        candidates = [row for row in rows if row["behavior_id"] not in claimed
-            and not _independent_occurrence(row, {**event, "source_ui_record": record})
-            and same_action_source({**row, "source_requirement_id": row["requirement_id"]}, record)]
+        native = is_native_interaction(record)
+        event = native_action_contract(record) if native else source_ui_callback(record, package=package)
+        if native:
+            from .source_occurrence_integrity import occurrence_family, inspected_event_matches_original
+            candidates = [row for row in rows if row["behavior_id"] not in claimed
+                          and row["requirement_id"] == record["source_requirement_id"]
+                          and row.get("source_status", "grounded") == "grounded"
+                          and occurrence_family(row) in (None, event["family"])
+                          and (not row.get("event_binding") or
+                               inspected_event_matches_original(record, row["event_binding"]))]
+            # Reuse a single original occurrence only when the exact record
+            # includes its complete semantic transaction. Never replace an
+            # unrelated tick, precondition, or separate operation.
+            matching = {r["behavior_id"]: r for r in candidates}
+            chosen = _select(router, {"native_occurrence": record, "original_behaviors": matching},
+                ["separate_action", *matching], name="native_interaction_occurrence_owner",
+                instruction=("Select the existing same-requirement behavior only if this exact "
+                             "native trigger and server effect cover its entire operation, including "
+                             "guards and effects. They must be the same physical activation, not "
+                             "merely the same gameplay feature. If separate, select separate_action. "
+                             "No UI command or unrelated tick may replace a physical interaction.")) if matching else "separate_action"
+            candidates = [matching[chosen]] if chosen != "separate_action" else []
+        else:
+            candidates = [row for row in rows if row["behavior_id"] not in claimed
+                and not _independent_occurrence(row, {**event, "source_ui_record": record})
+                and same_action_source({**row, "source_requirement_id": row["requirement_id"]}, record)]
         baseline = None
-        if len(candidates) == 1 and counts[source_trigger_identity(record)] == 1:
+        if len(candidates) == 1 and (native or counts[source_trigger_identity(record)] == 1):
             row = candidates[0]
             baseline = deepcopy(row)
+            if native:
+                row.update(trigger=record["trigger"],
+                           intent=record["server_action"]["intent"],
+                           effects=(baseline["effects"] + "\nApproved interaction effects: "
+                                    + record["server_action"]["intent"]))
         else:
-            row = {"behavior_id": "source_ui." + key, "requirement_id": record["source_requirement_id"],
+            row = {"behavior_id": ("source_native." if native else "source_ui.") + key, "requirement_id": record["source_requirement_id"],
                    "intent": record["server_action"]["intent"], "source_quote": record["trigger"],
                    "trigger": record["trigger"], "effects": record["server_action"]["intent"],
                    "state_reads": [], "state_writes": [], "source_status": "grounded"}
+            if native:
+                parent = next(r for r in scope["requirements"]
+                              if r["requirement_id"] == row["requirement_id"])
+                row["source_quote"] = (parent.get("source_span") or {}).get("text") or parent["statement"]
             if any(item["behavior_id"] == row["behavior_id"] for item in rows):
                 raise ValueError("SOURCE_UI_STATE_BEHAVIOR_ID_COLLISION")
             rows.append(row)
         claimed.add(row["behavior_id"])
-        # Only the exact action occurrence owns this selection. The native
-        # occurrence picker must not replace it with an unrelated Fabric hook.
-        row.pop("event_binding", None)
+        # UI actions have a separate producer. A native action has no
+        # invented event: retain a compatible inspected binding, if present,
+        # otherwise let the regular native source planner choose the hook.
+        if not native:
+            row.pop("event_binding", None)
         if baseline is not None:
             row.update({field: [] for field in _FIELDS})
             _retain_original_action_dependencies(
@@ -656,7 +701,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
                 output_names=_output_only_names(_action_io_contract(plan, record)))
         row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
         decisions = _plan_action(router, plan, record, original, row)
-        plans[key] = {"record_sha256": _digest(record), "event": event,
+        plans[key] = {"record_sha256": _digest(record), ("occurrence" if native else "event"): event,
                       "dependency_schema": _DEPENDENCY_SCHEMA,
                       "behavior_id": row["behavior_id"], "decisions": decisions,
                       "semantic_status": "model_authored_unverified"}
@@ -673,7 +718,8 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
 
 
 def planned_ui_events(scope):
-    return {row["behavior_id"]: row["event"] for row in scope.get(PLAN_KEY, {}).values()}
+    return {row["behavior_id"]: row["event"] for row in scope.get(PLAN_KEY, {}).values()
+            if "event" in row and "occurrence" not in row}
 
 
 def finalize_source_ui_behavior_scope(plan, *, package):
@@ -707,6 +753,31 @@ def finalize_source_ui_behavior_scope(plan, *, package):
         receipt["state_declarations"] = {name: _digest(variables[name]) for name in sorted(names)}
         receipt["runtime_verified"] = False
     return replace(plan, request_scope=scope)
+
+
+def validate_native_interaction_owners(plan, *, package):
+    if not native_interactions(plan.structured_sections):
+        return
+    records = _records(plan)
+    native = {key: record for key, record in records.items() if is_native_interaction(record)}
+    plans, rows = _validate_plan_identity(plan.request_scope, records, package=package)
+    from .source_occurrence_integrity import inspected_event_matches_original
+    variables = _variables(plan.structured_sections)
+    for key, record in native.items():
+        receipt = plans[key]
+        row = rows[receipt["behavior_id"]]
+        names = set(row.get("state_reads", ())) | set(row.get("state_writes", ()))
+        if (row.get("trigger") != record["trigger"]
+                or row.get("source_status", "grounded") != "grounded"
+                or not names <= variables.keys()
+                or receipt.get("state_declarations") != {name: _digest(variables[name]) for name in sorted(names)}
+                or receipt.get("runtime_verified") is not False
+                or record["server_action"]["intent"] not in row.get("effects", "")
+                or "resolved" not in receipt
+                or receipt.get("resolved") != {field: list(row.get(field, ())) for field in _FIELDS}
+                or (row.get("event_binding") and
+                    not inspected_event_matches_original(record, row["event_binding"]))):
+            raise ValueError("NATIVE_INTERACTION_OWNER_DRIFT: " + key)
 
 
 def feature_ui_plan_bindings(plan, callbacks):

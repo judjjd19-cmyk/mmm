@@ -46,15 +46,23 @@ def _source_ui_records(plan, requirement_id):
     return records
 
 
+def _source_native_records(plan, requirement_id):
+    from .source_ui_actions import native_interactions
+    return [row for row in native_interactions(plan.structured_sections)
+            if row["source_requirement_id"] == requirement_id]
+
+
 def _content_owns_interface(plan, feature, content_modules):
     return (feature.get("implementation_role") == "interface"
             and not _source_ui_records(plan, feature["requirement_id"])
+            and not _source_native_records(plan, feature["requirement_id"])
             and any(module.kind == "gui" and feature["requirement_id"] in module.config.get("requirement_refs", ())
                     for module in content_modules))
 
 
 def _feature_needs_source(plan, feature, context_only):
-    return bool(_source_ui_records(plan, feature["requirement_id"])) or not context_only(feature)
+    return bool(_source_ui_records(plan, feature["requirement_id"])
+                or _source_native_records(plan, feature["requirement_id"])) or not context_only(feature)
 
 
 def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_ids=None):
@@ -132,6 +140,8 @@ def compile_request_feature_jobs(
 ):
     from .construction_owned_source_remainders import validate_owned_source_remainders
     validate_owned_source_remainders(plan, package=package_name)
+    from .source_ui_state_planning import validate_native_interaction_owners
+    validate_native_interaction_owners(plan, package=package_name)
     modules, jobs = [], []
     runtime_java_paths = _typed_runtime_java_paths(
         runtime_modules, package_name=package_name, mod_id=mod_id,
@@ -155,6 +165,7 @@ def compile_request_feature_jobs(
             feature.get("implementation_role") == "interface"
             and bool(platform_by_owner.get((rid, "CLIENT")))
             and not _source_ui_records(plan, rid)
+            and not _source_native_records(plan, rid)
         )
 
     # A broad request heading is not itself an observable gameplay callback.

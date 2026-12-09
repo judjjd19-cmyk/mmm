@@ -497,7 +497,6 @@ def test_anchored_wholly_unresolved_feature_is_not_a_legacy_heading():
 
 def _late_owner_fixture(monkeypatch):
     """A full shared raw quote can be retained after an approved owner appears."""
-    from types import SimpleNamespace
     from minecraft_mod_ai import construction_owned_source_remainders as late
     from minecraft_mod_ai.authored_plan import AuthoredPlan
     from minecraft_mod_ai.construction_task import BehaviorRequirement

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
-from .source_ui_actions import action_record_identity, is_presentation_only_interaction
+from .source_ui_actions import action_record_identity, is_presentation_only_interaction, is_native_interaction
 
 
 
@@ -23,6 +23,7 @@ def _mutating_ui_actions(sections: Mapping[str, Any]) -> tuple[str, ...]:
         action_record_identity(row)
         for row in rows
         if (isinstance(row, Mapping) and action_record_identity(row)
+            and not is_native_interaction(row)
             and not is_presentation_only_interaction(row, state))
     ))
 
