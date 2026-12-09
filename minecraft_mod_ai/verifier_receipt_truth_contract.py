@@ -8,7 +8,7 @@ checkable evidence tied to the ledger's exact input hash. Cached verified receip
 reusable only while verifier input, implementation, and configuration identities match.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 import hashlib
 import json
 import marshal

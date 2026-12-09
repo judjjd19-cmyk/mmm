@@ -20,7 +20,6 @@ def _helper_dependency_frame(builder):
         yield
     finally:
         builder._active_member_depth = previous
-from .incremental_java_model import initial_scope
 
 
 def _purpose(value):

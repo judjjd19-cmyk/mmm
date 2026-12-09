@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
-from pathlib import Path
 
 from .construction_coverage import _safe_source_evidence_path
 from .construction_direct_writer import _claim_checkpoint, _digest, _read_checkpoint, _save_checkpoint

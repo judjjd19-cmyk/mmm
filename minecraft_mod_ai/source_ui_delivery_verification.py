@@ -7,15 +7,12 @@ def verify_named_ui_consumers(raw, root, reachable, endpoints, *, enclosing_clas
     from .java_region_parser import _name, _text
     import re
     imports = {}
-    package = ""
     for node in root.named_children:
         if node.type == "import_declaration":
             match = re.fullmatch(r"import\s+([\w.$]+)\s*;", _text(raw, node).strip())
             if match:
                 name = match.group(1)
                 imports[name.rsplit(".", 1)[-1]] = name
-        elif node.type == "package_declaration":
-            package = _text(raw, node).removeprefix("package").strip().rstrip(";").strip()
     text_draws = {"text", "drawString", "drawText", "drawCenteredString", "centeredText", "drawTextWithShadow"}
     def reaches(node, endpoint, seen=frozenset()):
         if node is None or node.id in seen:

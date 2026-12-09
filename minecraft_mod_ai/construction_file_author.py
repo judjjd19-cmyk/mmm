@@ -7,12 +7,6 @@ from collections.abc import Mapping
 import re
 from pathlib import Path
 
-from .construction_direct_writer import (
-    _claim_checkpoint,
-    _digest,
-    _read_checkpoint,
-    _save_checkpoint,
-)
 
 
 class ConstructionFileError(ValueError):

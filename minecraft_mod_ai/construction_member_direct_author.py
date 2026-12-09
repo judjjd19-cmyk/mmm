@@ -1,10 +1,7 @@
 """Checked typed replacement for the historical independent member API."""
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-from pathlib import Path
 
 from .first_pass_java_declarations import declaration_frame
 

@@ -34,7 +34,7 @@ def completion_class_name(behavior_id):
 def read_completion_callback(project_root, entry):
     """Read the actual upstream compiled source ABI, never synthesize its inputs."""
     from pathlib import Path
-    from .java_region_parser import _parse, _name, _text, _modifiers
+    from .java_region_parser import _parse, _name, _text
     root = Path(project_root).resolve()
     path = (root / entry["path"]).resolve()
     if root not in path.parents or not path.is_file():
@@ -181,7 +181,7 @@ def materialize_completion_bridges(bridges, *, project_root, package):
 def bridge_argument(bridge, callback, api):
     """Project the actual callback receiver, never manufacture a player or world."""
     from .first_pass_java_declarations import callback_parameter_metadata
-    from .host_callback_state_context import _identity, _getter, _receivers, _PLAYERS, _LEVELS, _SOURCES
+    from .host_callback_state_context import _identity, _getter, _PLAYERS, _LEVELS, _SOURCES
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback)]
     scope = bridge["scope"]
     if scope in {"player", "world"}:
