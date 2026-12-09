@@ -66,13 +66,16 @@ def _approved_requirement(row):
 
 
 def _validated_action_owners(plan, package):
-    from .source_ui_state_planning import PLAN_KEY, _records, _validate_plan_identity
+    from .source_ui_state_planning import (
+        PLAN_KEY, _FIELDS, _records, _validate_plan_identity, _variables,
+    )
 
     scope = plan.request_scope
     if not scope.get(PLAN_KEY):
         return {}
     records = _records(plan)
     plans, rows = _validate_plan_identity(scope, records, package=package)
+    variables = _variables(plan.structured_sections)
     result = {}
     for key, receipt in plans.items():
         # This stage runs only after the action ABI/state access contract
@@ -84,6 +87,12 @@ def _validated_action_owners(plan, package):
                 or "resolved" not in receipt
                 or receipt.get("runtime_verified") is not False):
             continue
+        resolved = {field: list(row.get(field, ())) for field in _FIELDS}
+        names = set(resolved["state_reads"]) | set(resolved["state_writes"])
+        if (receipt["resolved"] != resolved or not names <= variables.keys()
+                or receipt.get("state_declarations") !=
+                    {name: _digest(variables[name]) for name in sorted(names)}):
+            raise ValueError("CONSTRUCTION_OWNED_REMAINDER_FINALIZED_OWNER_DRIFT: " + key)
         result.setdefault(row["requirement_id"], []).append({
             "behavior_id": bid,
             "behavior": deepcopy(row),
@@ -149,6 +158,9 @@ def _receipt(evidence):
 
 def reconcile_owned_source_remainders(router, plan, *, package):
     """Discharge a raw shared envelope only through exact same-parent owners."""
+    restored = restore_owned_source_remainders(plan.request_scope)
+    if restored is not plan.request_scope:
+        plan = replace(plan, request_scope=restored)
     scope = plan.request_scope
     rows = scope.get("behavior_requirements", ())
     prior = scope.get(KEY, {})
