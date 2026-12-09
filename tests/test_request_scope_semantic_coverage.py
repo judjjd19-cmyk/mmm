@@ -120,3 +120,13 @@ def test_source_anchor_cannot_be_fabricated(monkeypatch):
             return {**candidate(), "source_quote": "not in the original request"}
     with pytest.raises(ValueError, match="COVERAGE_NO_PROGRESS"):
         coverage.review_request_scope(Wrong(), PROMPT, scope_fixture())
+
+def test_late_unresolved_source_feedback_cannot_be_replayed_as_new_work():
+    scope = scope_fixture()
+    scope["behavior_requirements"] = [
+        {"behavior_id": "old", "requirement_id": "a", "source_quote": " 요리하는 ",
+         "source_status": "source_preserved_unresolved"},
+        {"behavior_id": "new", "requirement_id": "b", "source_quote": "요리하는",
+         "source_status": "source_preserved_unresolved"},
+    ]
+    assert coverage.unresolved_feedback_key(scope) == ("요리하는",)

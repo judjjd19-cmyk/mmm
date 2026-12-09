@@ -533,7 +533,10 @@ class CompleteGameDesignPlanner:
 
         if not isinstance(prompt, AuthoredPlan):
             raise TypeError("compile_for_production requires AuthoredPlan")
-        from .request_scope_coverage import recover_plan_request_scope
+        from .request_scope_coverage import (
+            recover_plan_request_scope, RequestScopeRepairRequired,
+            new_request_features, unresolved_feedback_key,
+        )
         from .planner_budget import PlannerBudget
 
         # Old proposals may have a fully quoted source but an omitted action.
@@ -595,18 +598,34 @@ class CompleteGameDesignPlanner:
                 # Only an exact host-owned receipt can reuse the old typed IR
                 # without another semantic model call on the same source.
                 assert_supported_transfer_coverage(plan.structured_sections)
-        if not plan.typed_plan_ir:
-            plan = self._author_for_production(plan)
         from .prepared_plan_snapshot import persist_prepared_plan
-        persist_prepared_plan(plan)
-        with trace_scope("production_preparation", trace_id=uuid.uuid4().hex):
-            emit_root_cause(
-                "production_preparation_start", stage="production", result="START",
-                details={**repository_revision(), "input": "saved_authored_design"},
-            )
-            proposal = compile_authored_design(
-                self.router, plan, existing_input_sha256=existing_input_sha256,
-            )
-            return proposal
+        attempted_feedback = set()
+        while True:
+            if not plan.typed_plan_ir:
+                plan = self._author_for_production(plan)
+            persist_prepared_plan(plan)
+            try:
+                with trace_scope("production_preparation", trace_id=uuid.uuid4().hex):
+                    emit_root_cause(
+                        "production_preparation_start", stage="production", result="START",
+                        details={**repository_revision(), "input": "saved_authored_design"},
+                    )
+                    return compile_authored_design(
+                        self.router, plan, existing_input_sha256=existing_input_sha256,
+                    )
+            except RequestScopeRepairRequired as exc:
+                feedback = unresolved_feedback_key(exc.plan.request_scope)
+                if not feedback or feedback in attempted_feedback:
+                    raise
+                attempted_feedback.add(feedback)
+                repaired = recover_plan_request_scope(self.router, exc.plan, budget=PlannerBudget())
+                if not new_request_features(exc.plan.request_scope, repaired.request_scope):
+                    # The remaining source is not an omitted top-level feature.
+                    # Preserve the review without claiming executable coverage.
+                    persist_prepared_plan(repaired)
+                    raise
+                if bound_adapter is not None:
+                    assert_resource_content_target_viable(repaired.structured_sections, bound_adapter)
+                plan = repaired
 
 __all__ = ["CompleteGameDesignPlanner"]

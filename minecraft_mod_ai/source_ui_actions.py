@@ -196,8 +196,8 @@ def is_native_interaction(record):
 def native_interactions(sections, *, requirement_ids=None):
     state = _section_records(sections, "state_model")
     rows = _section_records(sections, "resources_and_ui").get("interactions", ())
-    return [deepcopy(row) for row in _eligible_interactions(rows, state, requirement_ids)
-            if is_native_interaction(row)]
+    native = [row for row in rows if is_native_interaction(row)]
+    return [deepcopy(row) for row in _eligible_interactions(native, state, requirement_ids)]
 
 
 def native_action_contract(record):

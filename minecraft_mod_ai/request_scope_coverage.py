@@ -27,6 +27,21 @@ def _digest(value):
         separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
 
 
+class RequestScopeRepairRequired(ValueError):
+    """A late source gate carries its exact prepared plan for bounded repair."""
+
+    def __init__(self, message, plan):
+        super().__init__(message)
+        self.plan = plan
+
+
+def unresolved_feedback_key(scope):
+    # Repeated source fragments must not trigger a new whole-plan attempt
+    # merely because they received different behavior IDs.
+    return tuple(sorted({str(row.get("source_quote") or "").strip()
+                         for row in _unresolved_rows(scope)}))
+
+
 def _canonical_scope(scope, prompt):
     """Legacy unanchored plans retain their existing compatibility path."""
     if not isinstance(scope, dict) or scope.get("schema_version") != "mmm/request-scope-v1":
@@ -34,7 +49,7 @@ def _canonical_scope(scope, prompt):
     if scope.get("requested_prompt") != prompt:
         raise ValueError("REQUEST_SCOPE_ORIGINAL_SOURCE_MISMATCH")
     rows = scope.get("requirements")
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("REQUEST_SCOPE_REQUIREMENTS_INVALID")
     if rows and all("start" not in (r.get("source_span") or {})
                     and "end" not in (r.get("source_span") or {}) for r in rows):
