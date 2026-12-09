@@ -155,10 +155,13 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
     """
     if source_ref:
         return source_ref, False, None
+    if behavior.get("event_binding"):
+        raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
+                                    reason="pinned_occurrence_not_bound", inspected=0)
     from .source_owned_site_choice import (
         choose_verified_sampled_tick_site, choose_verified_source_site,
     )
-    if not behavior.get("event_binding") and select_original_player_action(behavior) is not None:
+    if select_original_player_action(behavior) is not None:
         target = (context or {}).get("target") or {}
         version = target.get("minecraft_version") or bindings.get("minecraft_version")
         from .source_owned_ui_event import _require_target
@@ -178,4 +181,18 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
     sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side)
     if sampled:
         return sampled, True, None
-    return choose_verified_source_site(router, behavior, symbols, side=side), False, None
+    try:
+        return choose_verified_source_site(router, behavior, symbols, side=side), False, None
+    except SourceHookUnavailable:
+        if occurrence_family(behavior) is not None:
+            raise
+        target = (context or {}).get("target") or {}
+        produced = author_project_player_occurrence(
+            router, behavior, project_root=(context or {}).get("project_root"),
+            symbols=symbols, package=package,
+            minecraft_version=target.get("minecraft_version") or bindings.get("minecraft_version"),
+            side=side,
+        )
+        if produced is not None:
+            return None, False, produced
+        raise

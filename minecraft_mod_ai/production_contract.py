@@ -590,13 +590,6 @@ def quality_contract_summary(contract: Mapping[str, Any]) -> str:
     dimensions = ', '.join(item['title'] for item in contract['quality_dimension_catalog'])
     return f"Tracks {stats['requirements']} request-derived requirements across {stats['implementations']} implementation entries and {stats['acceptance_tests']} observable checks. Required quality: {dimensions}. Completion requires fresh proposal-bound evidence from an independent verifier for every dimension."
 
-def _record_missing_implementation(correctness, reason):
-    if correctness["status"] == "MISSING":
-        # A malformed, stale or self-certified receipt remains diagnosable.
-        reason = correctness["reason"] + "; " + reason
-    correctness.update(status="MISSING", reason=reason)
-
-
 def evaluate_quality_contract(contract: Mapping[str, Any], evidence: Mapping[str, Any] | Sequence[Mapping[str, Any]], proposal_hash: str, previous: Mapping[str, Any] | None=None) -> dict[str, Any]:
     module_ids = [item['implementation_id'] for item in contract.get('implementation_catalog', []) if isinstance(item, Mapping) and item.get('source_kind') == 'module']
     acceptance = public_acceptance_values(contract.get('acceptance_catalog', []))
@@ -642,12 +635,13 @@ def evaluate_quality_contract(contract: Mapping[str, Any], evidence: Mapping[str
             if item['dimension_id'] == 'correctness'
         )
         if correctness['status'] != 'FAIL':
-            coverage_reason = (
-                f"{len(unbound_requirements)} original requirements lack "
+            correctness['status'] = 'MISSING'
+            correctness['reason'] = (
+                correctness['reason'] + "; "
+                + f"{len(unbound_requirements)} original requirements lack "
                 "direct implementation bindings; "
                 + ", ".join(unbound_requirements[:3])
             )
-            _record_missing_implementation(correctness, coverage_reason)
     unresolved = [item['dimension_id'] for item in dimension_results if item['status'] != 'PASS']
     overall_status = 'PASS' if not unresolved else 'FAIL' if any(item['status'] == 'FAIL' for item in dimension_results) else 'MISSING'
     report: dict[str, Any] = {'schema_version': REPORT_SCHEMA, 'proposal_hash': proposal_hash, 'contract_sha256': contract['contract_sha256'], 'iteration': iteration, 'overall_status': overall_status, 'dimensions': dimension_results, 'unresolved_dimension_ids': unresolved, 'plateau': {'detected': bool(plateau_dimensions), 'dimension_ids': plateau_dimensions, 'identical_failure_threshold': _PLATEAU_THRESHOLD}, 'report_sha256': ''}
