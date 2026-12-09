@@ -318,3 +318,114 @@ def test_short_source_can_author_many_distinct_actions_and_dependencies():
     assert router.calls == 41
     assert all(r.state_reads == tuple(names) and r.state_writes == tuple(names) for r in result)
     assert result[0].effects == "x" * 500
+
+
+def _overlapping_scope():
+    source = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
+    scope = _scope(source)
+    scope["requirements"] = [
+        {"requirement_id": "farming", "statement": "Grow different crops each season",
+         "source_span": {"text": source, "start": 0, "end": len(source)},
+         "implementation_role": "gameplay"},
+        {"requirement_id": "cooking", "statement": "Cook using seasonal crops",
+         "source_span": {"text": source, "start": 0, "end": len(source)},
+         "implementation_role": "gameplay"},
+    ]
+    return scope
+
+
+class RemainderRouter(PageRouter):
+    def __init__(self, pages, *, decline=False):
+        super().__init__(pages)
+        self.decline = decline
+        self.reviews = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        if data_name != "construction_source_remainder_disposition":
+            return super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+        payload = json.loads(messages[-1]["content"])
+        choices = parameters["properties"]["decision"]["enum"]
+        self.reviews.append((payload, choices))
+        return {"decision": choices[0] if self.decline else choices[1]}
+
+
+def test_compound_multilingual_remainders_have_owners_not_fake_callbacks(monkeypatch, tmp_path):
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    scope = _overlapping_scope()
+    router = RemainderRouter([
+        _page(intent="Grow crops", quote="계절마다 다른 작물을 재배하고"),
+        _page(status="complete"),
+        _page(intent="Cook", quote="계절마다 다른 작물을 재배하고 요리하는"),
+        _page(status="complete"),
+    ])
+    bound = bind_behavior_scope(scope, router)
+    assert len(router.reviews) == 2
+    assert len(bound["behavior_requirements"]) == 2
+    assert all(r["source_status"] == "grounded" for r in bound["behavior_requirements"])
+    audit = bound["behavior_source_remainders"]
+    assert [r["disposition"] for r in audit] == [
+        "covered_by_grounded_behavior", "non_executable_context"]
+    assert audit[0]["owner_requirement_id"] == "cooking"
+    for entry in audit:
+        raw = entry["source_behavior"]
+        assert raw["source_status"] == "source_preserved_unresolved"
+        assert scope["requested_prompt"][entry["source_start"]:entry["source_end"]] == raw["source_quote"].strip()
+        assert entry["semantic_status"] == "model_adjudicated_runtime_unverified"
+    task_ids = {task.behavior_id for task in plan_construction_tasks(bound, (), {}, None)}
+    assert task_ids == {r["behavior_id"] for r in bound["behavior_requirements"]}
+    assert not task_ids.intersection(r["source_behavior"]["behavior_id"] for r in audit)
+    assert bind_behavior_scope(deepcopy(bound), None) == bound
+
+
+def test_saved_unresolved_rows_are_reconciled_without_reauthoring_grounded_rows(monkeypatch, tmp_path):
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    scope = _overlapping_scope()
+    pages = [
+        _page(intent="Grow crops", quote="계절마다 다른 작물을 재배하고"),
+        _page(status="complete"),
+        _page(intent="Cook", quote="계절마다 다른 작물을 재배하고 요리하는"),
+        _page(status="complete"),
+    ]
+    raw = author_behavior_requirements(scope, PageRouter(pages))
+    scope["behavior_requirements"] = [r.to_dict() for r in raw]
+    router = RemainderRouter([])
+    result = bind_behavior_scope(scope, router)
+    assert router.calls == 0
+    assert len(router.reviews) == 2
+    assert {r["behavior_id"] for r in result["behavior_requirements"]} == {
+        r.behavior_id for r in raw if r.source_status == "grounded"}
+
+
+def test_new_unresolved_mechanic_is_not_waived_or_given_a_fake_event(monkeypatch, tmp_path):
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    source = "Collect ore; sell it for fuel"
+    router = RemainderRouter([
+        _page(intent="Collect ore", quote="Collect ore"),
+        _page(status="complete"),
+    ], decline=True)
+    bound = bind_behavior_scope(_scope(source), router)
+    assert len(router.reviews) == 1
+    assert len(bound["behavior_requirements"]) == 2
+    assert "behavior_source_remainders" not in bound
+    assert any("sell it for fuel" in r["source_quote"]
+               and r["source_status"] == "source_preserved_unresolved"
+               for r in bound["behavior_requirements"])
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
+        plan_construction_tasks(bound, (), {}, None)
+
+
+def test_wholly_unresolved_requirement_cannot_be_waived_by_overlapping_sibling(monkeypatch, tmp_path):
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    scope = _overlapping_scope()
+    router = RemainderRouter([
+        _page(intent="Grow crops", quote=scope["requested_prompt"]),
+        _page(status="complete"),
+        _page(status="complete"),
+    ])
+    bound = bind_behavior_scope(scope, router)
+    assert not router.reviews
+    assert len(bound["behavior_requirements"]) == 2
+    assert bound["behavior_requirements"][1]["source_status"] == "source_preserved_unresolved"
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
+        plan_construction_tasks(bound, (), {}, None)

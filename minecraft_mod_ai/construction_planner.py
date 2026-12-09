@@ -289,12 +289,20 @@ def bind_behavior_scope(scope, router):
     # records instead of independently inferring and racing to overwrite.
     with checkpoint.claim():
         behaviors = author_behavior_requirements(bounded, router, checkpoint=checkpoint)
+        from .construction_source_remainders import reconcile_source_remainders
+        behaviors = reconcile_source_remainders(bounded, behaviors, router)
     bounded["behavior_requirements"] = [row.to_dict() for row in behaviors]
     return bounded
 
 
 def plan_construction_tasks(scope, source_evidence, target_symbols, router):
     behaviors = author_behavior_requirements(scope, router)
+    unresolved = [row.behavior_id for row in behaviors
+                  if row.source_status == "source_preserved_unresolved"]
+    if unresolved:
+        # The source ledger is retained, but raw unresolved prose is not an
+        # executable event. Stop before source generation or hook selection.
+        raise ValueError("CONSTRUCTION_SOURCE_REVIEW_REQUIRED: " + ", ".join(unresolved))
     tasks = []
     for behavior in behaviors:
         parent = behavior.requirement_id
