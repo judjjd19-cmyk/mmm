@@ -3,6 +3,7 @@ from __future__ import annotations
 """Prevent a green CI Gate from bypassing executable production evidence."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -13,6 +14,22 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / ".github" / "workflows" / "main-ci.yml"
 E2E = ROOT / ".github" / "workflows" / "deterministic-debug-full-e2e.yml"
+
+
+def _bash():
+    if os.name == "nt":
+        # System32/bash.exe launches WSL and is not the CI shell.
+        # The checkout runner already has Git for Windows installed.
+        git = shutil.which("git")
+        roots = [Path(git).resolve().parent.parent] if git else []
+        roots.extend(Path(os.environ[name]) / "Git" for name in
+                     ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(name))
+        for root in roots:
+            candidate = root / "bin/bash.exe"
+            if candidate.is_file():
+                return str(candidate)
+        pytest.fail("Git for Windows Bash is required for CI shell contract tests")
+    return shutil.which("bash") or "bash"
 
 
 def _workflow(path: Path) -> dict:
@@ -87,7 +104,7 @@ def test_ci_gate_rejects_all_non_success_production_results(rejected):
         "WORKFLOW_LINT": "success",
     }
     result = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+        [_bash(), "-e", "-o", "pipefail", "-c", gate["run"]],
         env=env,
         capture_output=True,
         text=True,
@@ -114,7 +131,7 @@ def test_ci_gate_rejects_skipped_mandatory_dependency(dependency):
     }
     env[dependency] = "skipped"
     process = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+        [_bash(), "-e", "-o", "pipefail", "-c", gate["run"]],
         env=env, capture_output=True, text=True, timeout=10, check=False,
     )
     assert process.returncode != 0, dependency
@@ -128,7 +145,7 @@ def test_ci_gate_accepts_only_complete_success():
         "PRODUCTION_PROOF", "WORKFLOW_LINT",
     )})
     process = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+        [_bash(), "-e", "-o", "pipefail", "-c", gate["run"]],
         env=env, capture_output=True, text=True, timeout=10, check=False,
     )
     assert process.returncode == 0, process.stderr
@@ -150,7 +167,7 @@ def test_general_ci_is_not_blocked_by_missing_optional_gpu_runner(optional_gpu_s
         "REAL_T4_E2E": optional_gpu_status,
     }
     result = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+        [_bash(), "-e", "-o", "pipefail", "-c", gate["run"]],
         env=env, capture_output=True, text=True, timeout=10, check=False,
     )
     assert result.returncode == 0, (

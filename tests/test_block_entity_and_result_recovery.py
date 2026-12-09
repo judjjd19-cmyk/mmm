@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import zipfile
+from contextlib import closing
 from types import SimpleNamespace
 import pytest
 
@@ -46,7 +47,7 @@ def test_zip_restore_preserves_exact_ledger_and_compiled_plan(monkeypatch, tmp_p
     monkeypatch.setattr(CompleteProposal, "from_dict", staticmethod(
         lambda _: SimpleNamespace(calculate_hash=lambda: proposal_hash)))
     ledger = tmp_path / "ledger"
-    with sqlite3.connect(ledger) as db:
+    with closing(sqlite3.connect(ledger)) as db, db:
         db.execute("CREATE TABLE metadata(key TEXT, value TEXT)")
         db.executemany("INSERT INTO metadata VALUES (?,?)", [
             ("proposal_hash", proposal_hash), ("graph_hash", graph_hash)])
@@ -70,3 +71,21 @@ def test_zip_restore_preserves_exact_ledger_and_compiled_plan(monkeypatch, tmp_p
     assert (destination / ".minecraft_ai/work-ledger.sqlite3").read_bytes() == ledger.read_bytes()
     with pytest.raises(ValueError, match="RECOVERY_DESTINATION_EXISTS"):
         restore_production_result(zip_path, workspace_root=root, run_name="run", output_root=tmp_path / "output")
+
+
+def test_recovery_metadata_closes_connection_on_success_and_failure(tmp_path):
+    from minecraft_mod_ai.production_result_recovery import _metadata
+
+    ledger = tmp_path / "ledger.sqlite3"
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("CREATE TABLE metadata(key TEXT, value TEXT)")
+        db.execute("INSERT INTO metadata VALUES ('graph_hash', 'example')")
+    assert _metadata(ledger) == {"graph_hash": "example"}
+    relocated = ledger.with_name("renamed.sqlite3")
+    ledger.rename(relocated)
+    with closing(sqlite3.connect(relocated)) as db, db:
+        db.execute("DROP TABLE metadata")
+    with pytest.raises(sqlite3.OperationalError):
+        _metadata(relocated)
+    relocated.unlink()
+    assert not relocated.exists()

@@ -73,8 +73,10 @@ def test_prompt_preflight_blocks_before_router_planning_access() -> None:
 def test_binary_preflight_rejects_removed_texture_generation(tmp_path: Path) -> None:
     proposal = _Proposal("assets/example/textures/item/test.png", pack_format=None)
 
+    assert not hasattr(resource_module, "generate_assets")
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        resource_module.generate_assets(object(), proposal, tmp_path, tmp_path)
+        resource_module.attach_generation_plan(object(), proposal)
+    assert not list(tmp_path.iterdir())
 
 
 def test_live_orchestrator_uses_contract_owned_resource_preflight() -> None:
@@ -83,6 +85,8 @@ def test_live_orchestrator_uses_contract_owned_resource_preflight() -> None:
     assert resource_module._CONTRACT_OWNED_PREFLIGHT is True
     # Wrapping/resume optimizations may change the exported callable identity.
     # The orchestrator boundary must still block retired image production.
+    assert not hasattr(orchestrator, "generate_assets")
+    from minecraft_mod_ai.visual_generation_policy import reject_generated_assets
     proposal = _Proposal("assets/example/textures/item/test.png")
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        orchestrator.generate_assets(object(), proposal, Path("."), Path("."))
+        reject_generated_assets(proposal.assets)

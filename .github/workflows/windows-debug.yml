@@ -40,7 +40,12 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          # Install the actual target JDKs as well as the legacy test JDK.
+          # Keep 17 last so the existing Java 17 fixtures retain their default.
+          java-version: |
+            21
+            25
+            17
 
       - name: Install debug dependencies
         run: python -m pip install --prefer-binary "build>=1,<2" -e ".[dev,ui]"

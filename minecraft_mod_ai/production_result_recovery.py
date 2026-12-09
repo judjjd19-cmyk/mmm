@@ -16,6 +16,7 @@ import stat
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
+from contextlib import closing
 
 
 def rebuild_incompatible_java_graph(proposal):
@@ -110,7 +111,9 @@ def _allowed_relative(name):
 
 
 def _metadata(ledger):
-    with sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True) as db:
+    # sqlite3's transaction context manager does not close its connection.
+    # Release the handle before moving or deleting the staged tree (Windows).
+    with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError("RECOVERY_LEDGER_INTEGRITY_INVALID")
         return dict(db.execute("SELECT key, value FROM metadata"))
