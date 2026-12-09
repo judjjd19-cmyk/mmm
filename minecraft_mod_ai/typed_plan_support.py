@@ -67,6 +67,8 @@ def typed_plan_support_issues(
         for ref in externally_covered_refs
         if str(ref).strip()
     }
+    from .source_ui_actions import is_native_interaction, native_interaction_coverage_refs
+    external_coverage.update(native_interaction_coverage_refs(normalized, runtime_owners))
     unknown_external = external_coverage - active_refs
     if unknown_external:
         issues.extend(
@@ -202,7 +204,7 @@ def typed_plan_support_issues(
     ui_actions = tuple(dict.fromkeys(
         action_record_identity(row)
         for row in ui_rows
-        if isinstance(row, Mapping) and action_record_identity(row)
+        if isinstance(row, Mapping) and not is_native_interaction(row) and action_record_identity(row)
     )) if mutating_ui else ()
     functions_by_id = {
         str(fn.get("id") or ""): fn

@@ -181,6 +181,42 @@ def _eligible_interactions(rows, state, requirement_ids):
             yield row
 
 
+def is_native_interaction(record):
+    """Source-owned world events are never command-shaped UI actions."""
+    from .source_occurrence_integrity import occurrence_family
+    return (isinstance(record, Mapping)
+            and bool(record.get(SOURCE_REQUIREMENT))
+            and occurrence_family(record) is not None)
+
+
+def native_interactions(sections, *, requirement_ids=None):
+    state = _section_records(sections, "state_model")
+    rows = _section_records(sections, "resources_and_ui").get("interactions", ())
+    return [deepcopy(row) for row in _eligible_interactions(rows, state, requirement_ids)
+            if is_native_interaction(row)]
+
+
+def native_action_contract(record):
+    from .source_occurrence_integrity import occurrence_family
+    if not is_native_interaction(record):
+        raise ValueError("NATIVE_INTERACTION_SOURCE_REQUIRED")
+    return {"action_id": action_record_identity(record),
+            SOURCE_REQUIREMENT: record[SOURCE_REQUIREMENT],
+            "trigger": record["trigger"], "family": occurrence_family(record)}
+
+
+def native_interaction_coverage_refs(sections, runtime_owners):
+    """Planning ownership, never a runtime-success receipt."""
+    rows = _section_records(sections, "resources_and_ui").get("interactions", ())
+    owned = {ref: owner["feature_id"] for owner in runtime_owners
+             for ref in owner.get("worksheet_record_refs", ())}
+    if rows and all(is_native_interaction(row) and
+                    owned.get(f"resources_and_ui.interactions[{i}]") == row[SOURCE_REQUIREMENT]
+                    for i, row in enumerate(rows)):
+        return {"resources_and_ui.interactions"}
+    return set()
+
+
 def deferred_ui_interactions(sections, *, requirement_ids=None) -> list[dict]:
     """Find source operations with no effective canonical transaction of their own."""
     state = _section_records(sections, "state_model")
@@ -191,8 +227,9 @@ def deferred_ui_interactions(sections, *, requirement_ids=None) -> list[dict]:
               for row in state.get(concern, ()) if SOURCE_DRAFT in row]
     return [
         deepcopy(row) for row in _eligible_interactions(rows, state, requirement_ids)
-        if any(same_action_source(draft, row) for draft in drafts)
-        or not any(same_action_source(effect, row) for effect in effects)
+        if not is_native_interaction(row)
+        and (any(same_action_source(draft, row) for draft in drafts)
+             or not any(same_action_source(effect, row) for effect in effects))
     ]
 
 
@@ -232,9 +269,9 @@ def source_ui_body(record, sections, capabilities) -> list | None:
 def source_ui_preflight_sections(sections, *, enabled=True) -> dict:
     """Provide a legacy mutation-presence view without changing source obligations."""
     result = deepcopy(dict(sections or {}))
-    if not enabled:
-        return result
-    deferred = deferred_ui_interactions(sections)
+    deferred = native_interactions(sections)
+    if enabled:
+        deferred += deferred_ui_interactions(sections)
     specification = result.get("resources_and_ui", {}).get("specification", {})
     if "interactions" in specification:
         specification["interactions"] = [
@@ -261,6 +298,8 @@ def _source_ui_event_abi(action_id, inputs, package):
 
 def source_ui_callback(record, *, package) -> dict:
     """Return the exact registered Fabric Event ABI used by the Java renderer."""
+    if is_native_interaction(record):
+        raise ValueError("SOURCE_NATIVE_OCCURRENCE_UI_SUBSTITUTION: " + str(record.get(SOURCE_REQUIREMENT)))
     source = record.get(SOURCE_REQUIREMENT)
     if not isinstance(source, str) or not source.strip():
         raise ValueError("SOURCE_UI_SOURCE_UNKNOWN: " + str(source))

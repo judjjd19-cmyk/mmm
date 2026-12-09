@@ -381,11 +381,20 @@ def _production_proposal(
         if stale_remainders and not isinstance(authored, dict):
             raise ValueError("RECOVERY_SOURCE_REMAINDER_AUTHORED_PLAN_REQUIRED")
         stale_relations = isinstance(authored, dict) and needs_relation_audit(authored.get("content_design"))
-        if stale_relations or stale_remainders:
+        from .source_ui_actions import native_interactions, action_record_identity
+        native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
+        native_ids = {action_record_identity(record) for record in native_records}
+        saved_ui = (authored or {}).get("request_scope", {}).get("source_ui_behavior_plan", {}) if isinstance(authored, dict) else {}
+        stale_native = bool(native_ids and any(
+            "occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
+            for key in native_ids))
+        if stale_relations or stale_remainders or stale_native:
             if stale_relations:
                 print("RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state", flush=True)
             if stale_remainders:
                 print("RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan", flush=True)
+            if stale_native:
+                print("RECOVERY_RECOMPILE_NATIVE_INTERACTION_OWNERS", flush=True)
             saved = AuthoredPlan.from_dict(authored)
             if saved.requested_prompt != proposal.requested_prompt:
                 raise ValueError("RECOVERY_AUTHORED_PROMPT_MISMATCH")

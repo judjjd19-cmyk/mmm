@@ -21,7 +21,7 @@ from .ui_action_source_lowering import _expression, _host_lower_ui_action_body, 
 from .request_record_ownership import same_action_source
 from .source_ui_actions import action_identity as action_identity
 from .source_ui_actions import (
-    validate_action_metadata, _effective_state_mutation, action_display_label,
+    validate_action_metadata, _effective_state_mutation, action_display_label, is_native_interaction,
 )
 
 
@@ -170,7 +170,7 @@ def preflight_ui_action_effects(sections, *, strict_source=False):
         action = row.get("server_action")
         if not isinstance(action, (Mapping, str)):
             continue
-        if is_presentation_only_interaction(row, state):
+        if is_native_interaction(row) or is_presentation_only_interaction(row, state):
             # A pure screen-open event has no server mutation. It must not
             # be promoted to a synthetic command; its separately authored
             # gameplay controls still require executable state effects.
@@ -246,6 +246,7 @@ def preflight_ui_action_source_abi(sections, capabilities):
             continue
         action = row.get("server_action")
         if (not isinstance(action, Mapping)
+                or is_native_interaction(row)
                 or is_presentation_only_interaction(row, state)):
             continue
         metadata = validate_action_metadata(action)
@@ -790,6 +791,7 @@ def author_action_functions(
     functions, bindings = [], []
     for record in rows:
         if (not isinstance(record.get("server_action"), Mapping)
+                or is_native_interaction(record)
                 or is_presentation_only_interaction(record, state)):
             continue
         metadata = validate_action_metadata(record["server_action"])
@@ -966,9 +968,8 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     )
     from .typed_plan_ir import validate_typed_plan_ir
 
-    rows = active_concern_records(plan.structured_sections, "resources_and_ui").get(
-        "interactions", ()
-    )
+    rows = [row for row in active_concern_records(plan.structured_sections, "resources_and_ui").get(
+        "interactions", ()) if not is_native_interaction(row)]
     existing = {row["id"] for row in action_bindings(plan.typed_plan_ir)}
     legacy = any(b.get("function", "").startswith("uiAction")
                  and b.get("config", {}).get("literal", "").startswith("mmm_action_")
@@ -1009,6 +1010,8 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     target_rows = sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", [])
     identities = {}
     for row in target_rows:
+        if is_native_interaction(row):
+            continue
         old = action_record_identity(row)
         requirement = next((item for item in plan.request_scope.get("requirements", ())
             if item.get("requirement_id") == row.get("source_requirement_id")), None)
@@ -1024,6 +1027,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     owners = content.get("_request_runtime_owners", ())
     final_action_ids = {action_record_identity(row) for row in target_rows
                         if isinstance(row.get("server_action"), Mapping)
+                        and not is_native_interaction(row)
                         and not is_presentation_only_interaction(row, state)}
     # Reassign only records whose actual action disappeared. A surviving
     # action can inherit the exact record's ownership under its new ID.
@@ -1066,6 +1070,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     types = _extract_state_variable_types(sections)
     final_records = {action_record_identity(row): row for row in target_rows
                      if isinstance(row.get("server_action"), Mapping)
+                     and not is_native_interaction(row)
                      and not is_presentation_only_interaction(row, state)}
     functions_by_id = {fn["id"]: fn for fn in ir.get("functions", ())}
     unchanged_ids = {old for old, new in identities.items() if old == new}
@@ -1184,7 +1189,8 @@ def promote_action_sections(router, sections, *, budget=None, minecraft_version=
                 "ACTION_CLIENT_TARGET_UNSUPPORTED: typed action forms require checked Minecraft 26.2 GUI ABI"
             )
         return sections
-    if not _mutating_ui_actions(sections):
+    from .source_ui_actions import native_interactions
+    if not _mutating_ui_actions(sections) and not native_interactions(sections):
         return sections
     result = deepcopy(sections)
     state = (
@@ -1196,6 +1202,12 @@ def promote_action_sections(router, sections, *, budget=None, minecraft_version=
         .get("specification", {})
         .get("interactions", ())
     ):
+        if is_native_interaction(record):
+            # Keep the approved source action; no user-entered command ABI
+            # is inferred for data that must come from the native callback.
+            if isinstance(record.get("server_action"), str):
+                record["server_action"] = {"intent": record["server_action"], "inputs": []}
+            continue
         if is_presentation_only_interaction(record, state):
             continue
         record["server_action"] = author_action_metadata(

@@ -99,7 +99,7 @@ def _validated_action_owners(plan, package):
             "action_id": key,
             "source_action_record": deepcopy(record),
             "record_sha256": receipt["record_sha256"],
-            "event": deepcopy(receipt["event"]),
+            "event": deepcopy(receipt.get("event", receipt.get("occurrence"))),
             "resolved": deepcopy(receipt["resolved"]),
             "state_declarations": deepcopy(receipt.get("state_declarations", {})),
         })

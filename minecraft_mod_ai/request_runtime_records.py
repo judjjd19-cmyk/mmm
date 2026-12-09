@@ -33,6 +33,47 @@ def _runtime_records(sections):
                     yield f"{section}.{concern}[{index}]", deepcopy(dict(row))
 
 
+    from .source_ui_actions import is_native_interaction
+    interactions = (sections or {}).get("resources_and_ui", {}).get("specification", {}).get("interactions", ())
+    for index, row in enumerate(interactions):
+        if is_native_interaction(row):
+            yield f"resources_and_ui.interactions[{index}]", deepcopy(dict(row))
+
+
+def ensure_native_interaction_owners(plan):
+    """Migrate exact source-owned native worksheet records into old ledgers."""
+    from dataclasses import replace
+    scope = plan.request_scope
+    ids = {r["requirement_id"] for r in scope.get("requirements", ())}
+    existing = plan.content_design.get("_request_runtime_owners")
+    if existing is None:
+        return plan
+    owners = deepcopy(existing)
+    by_ref = {ref: owner for owner in owners for ref in owner.get("worksheet_record_refs", ())}
+    changed = False
+    for ref, record in _runtime_records(plan.structured_sections):
+        if not ref.startswith("resources_and_ui.interactions["):
+            continue
+        parent = record["source_requirement_id"]
+        if parent not in ids:
+            raise ValueError("NATIVE_INTERACTION_REQUIREMENT_UNKNOWN: " + ref)
+        if ref in by_ref:
+            if by_ref[ref]["feature_id"] != parent:
+                raise ValueError("NATIVE_INTERACTION_OWNER_DRIFT: " + ref)
+            continue
+        owner = next((r for r in owners if r["feature_id"] == parent), None)
+        if owner is None:
+            owner = {"feature_id": parent, "owner_module": feature_module_id(parent),
+                     "worksheet_record_refs": []}
+            owners.append(owner)
+        owner["worksheet_record_refs"].append(ref)
+        changed = True
+    if not changed:
+        return plan
+    owned_record_refs(plan.structured_sections, owners, include_typed_ui=True)
+    return replace(plan, content_design={**plan.content_design, "_request_runtime_owners": owners})
+
+
 def owned_record_refs(sections, owners, *, include_typed_ui=False):
     known = dict(_runtime_records(sections))
     result, seen = set(), set()

@@ -2569,9 +2569,10 @@ def author_typed_plan_ir(
     logic_sections = runtime_sections(structured_sections, runtime_owners)
     logic_coverage = set(_active_concern_refs(logic_sections))
     from .authored_ui_action_bindings import _mutating_ui_actions
+    from .source_ui_actions import is_native_interaction, native_interaction_coverage_refs
     from .authored_structured_design import active_concern_records
     typed_ui_rows = [row for row in active_concern_records(structured_sections, "resources_and_ui").get("interactions", ())
-                     if isinstance(row.get("server_action"), Mapping)]
+                     if isinstance(row.get("server_action"), Mapping) and not is_native_interaction(row)]
     typed_ids = set()
     if typed_ui_rows:
         from .authored_ui_action_bindings import action_record_identity
@@ -2887,6 +2888,7 @@ def author_typed_plan_ir(
         for ref in externally_covered_refs
         if str(ref).strip()
     }
+    external_coverage.update(native_interaction_coverage_refs(structured_sections, runtime_owners))
     unknown_external = external_coverage - set(coverage_refs)
     if unknown_external:
         raise ValueError(

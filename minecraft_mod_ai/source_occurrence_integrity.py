@@ -13,6 +13,19 @@ from collections.abc import Mapping, Sequence
 # The categories describe Minecraft observable events, not feature-specific
 # prompts.  Unknown occurrences remain unclassified rather than silently
 # becoming a command.
+# Right-clicking an in-world target is use, not destruction. In particular
+# a past participle describing an input item ("harvested crops") is not
+# an event. Keep these modality patterns independent of any mod theme.
+_BLOCK_USE = re.compile(
+    r"\b(?:right[\s-]*click(?:s|ed|ing)?|interact(?:s|ed|ing)?\s+with|"
+    r"use(?:s|d|ing)?\s+(?:on|against))\s+"
+    r"(?:(?:on|the|a|an|any|fully|grown|tilled|targeted|registered)\s+)*"
+    r"[^.;,]{0,100}\b(?:blocks?|farmland|tiles?|stations?|crops?)\b"
+    r"|(?:블록|농지|작물|타일|작업대).{0,30}(?:우클릭|우\s*클릭|상호작용)"
+    r"|(?:우클릭|우\s*클릭).{0,30}(?:블록|농지|작물|타일|작업대)", re.I)
+_UI_TARGET = re.compile(
+    r"\b(?:button|menu option|screen control|gui control|inventory slot)\b"
+    r"|(?:버튼|메뉴 항목|화면 버튼)", re.I)
 _OCCURRENCE_PATTERNS = (
     ("block_break", re.compile(
         r"\b(?:min(?:e|es|ed|ing)|break(?:s|ing)?|broke|broken|harvest(?:s|ed|ing)?)\b"
@@ -43,6 +56,7 @@ _OCCURRENCE_PATTERNS = (
 )
 # Only matching inspected listener categories may claim a native occurrence.
 _EVENT_MARKERS = {
+    "block_use": ("useblockcallback#event", "useblockevent", "playerinteractevent#rightclickblock"),
     "block_break": ("playerblockbreakevents#after", "playerblockbreakevents#before", "blockbreakevent", "afterblockbreak"),
     "entity_death": ("entitydeathevent", "livingentityevents#afterdeath", "serverlivingentityevents#afterdeath", "afterentitydeath"),
     "entity_damage": ("entitydamageevent", "livingentityevents#afterdamage", "serverlivingentityevents#afterdamage", "afterentitydamage"),
@@ -61,6 +75,9 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
         text = str(behavior.get("trigger") or "")
     else:
         text = str(behavior or "")
+    primary = re.split(r"[;\n]", text, maxsplit=1)[0]
+    if _BLOCK_USE.search(primary) and not _UI_TARGET.search(primary):
+        return "block_use"
     for name, pattern in _OCCURRENCE_PATTERNS:
         if pattern.search(text):
             return name
@@ -77,7 +94,7 @@ def inspected_event_matches_original(behavior: Mapping, event: Mapping | str) ->
     if family is None:
         return False
     if isinstance(event, Mapping):
-        if event.get("provenance") == "host_typed_ui_action":
+        if event.get("provenance") in {"host_typed_ui_action", "host_source_ui_action"}:
             return False
         event_id = str(event.get("event_id") or "")
     else:

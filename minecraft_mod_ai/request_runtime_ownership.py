@@ -146,8 +146,9 @@ def _partition_source_owners(records, features, sections):
 
 
 def _runtime_features(scope, sections):
-    from .source_ui_actions import deferred_ui_interactions
-    source_ui = {row[SOURCE_REQUIREMENT] for row in deferred_ui_interactions(sections)}
+    from .source_ui_actions import deferred_ui_interactions, native_interactions
+    source_ui = {row[SOURCE_REQUIREMENT] for row in
+                 (*deferred_ui_interactions(sections), *native_interactions(sections))}
     return [row for row in scope.get("requirements", ())
             if row.get("implementation_role", "gameplay") != "interface" or row["requirement_id"] in source_ui]
 
