@@ -1,8 +1,6 @@
 """Native world actions never become synthetic UI commands."""
 from copy import deepcopy
 from dataclasses import dataclass
-import json
-
 import pytest
 
 from minecraft_mod_ai.construction_planner import author_behavior_requirements
@@ -125,7 +123,7 @@ def test_native_record_keeps_original_quote_and_one_native_behavior_owner():
         validate_native_interaction_owners(stale, package="demo")
 
 
-def test_old_source_ui_receipt_recovers_as_native_action_without_losing_original_behavior(monkeypatch):
+def test_old_source_ui_receipt_recovers_as_native_action_without_losing_original_behavior():
     from minecraft_mod_ai import source_ui_actions
     from minecraft_mod_ai.construction_direct_writer import _digest
     plan, record = fixture()
@@ -148,3 +146,45 @@ def test_old_source_ui_receipt_recovers_as_native_action_without_losing_original
     assert [row["behavior_id"] for row in bound.request_scope["behavior_requirements"]] == ["cook"]
     assert "event" not in bound.request_scope[PLAN_KEY][key]
     assert planned_ui_events(bound.request_scope) == {}
+
+def test_saved_command_binding_is_removed_but_unrelated_host_function_survives():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.typed_action_authoring import migrate_ui_action_plan
+    from minecraft_mod_ai.source_ui_actions import _source_ui_delegate_body
+
+    plan, record = fixture()
+    key = action_record_identity(record)
+    command = {"id": "ui_" + key, "parameters": [{"name": "source", "type": "object"}],
+               "return_type": "int", "covers": ["resources_and_ui.interactions"],
+               "body": _source_ui_delegate_body(key, [])}
+    unrelated = {"id": "unrelated", "parameters": [], "return_type": "void",
+                 "body": [], "covers": []}
+    binding = {"event": "command", "function": command["id"], "entry_point_index": 0,
+               "config": {"literal": "mmm_ui_" + key.removeprefix("action_"),
+                          "permission_level": 0, "action": {
+                              "id": key, "label": record["server_action"]["intent"], "inputs": []}}}
+    ir = {"schema_version": "mmm/typed-plan-ir-v1", "source_sha256": "b" * 64,
+          "functions": [unrelated, command], "event_bindings": [binding],
+          "initialize": [], "platform_modules": []}
+    saved = AuthoredPlan(plan.request_scope["requested_prompt"], "Approved",
+                         structured_sections=plan.structured_sections,
+                         request_scope=plan.request_scope, content_design=plan.content_design,
+                         typed_plan_ir=ir)
+    migrated = migrate_ui_action_plan(None, saved, minecraft_version="26.2")
+    assert migrated.typed_plan_ir["event_bindings"] == []
+    assert migrated.typed_plan_ir["functions"] == [unrelated]
+    assert saved.typed_plan_ir["event_bindings"] == [binding]
+    assert migrated.structured_sections == saved.structured_sections
+    assert migrate_ui_action_plan(None, migrated, minecraft_version="26.2") is migrated
+
+
+def test_old_native_prose_and_promoted_metadata_have_same_identity():
+    from minecraft_mod_ai.typed_action_authoring import promote_action_sections
+
+    plan, record = fixture()
+    original = action_record_identity(record)
+    record["server_action"] = record["server_action"]["intent"]
+    assert action_record_identity(record) == original
+    promoted = promote_action_sections(None, plan.structured_sections, minecraft_version="26.2")
+    assert native_interactions(promoted)[0]["server_action"]["inputs"] == []
+    assert action_record_identity(native_interactions(promoted)[0]) == original
