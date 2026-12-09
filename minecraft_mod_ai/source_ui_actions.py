@@ -193,6 +193,12 @@ def is_native_interaction(record):
             and occurrence_family(record) is not None)
 
 
+def has_typed_client_actions(rows):
+    """Native interaction metadata does not require the GUI command ABI."""
+    return any(isinstance(row.get("server_action"), Mapping)
+               and not is_native_interaction(row) for row in rows)
+
+
 def native_interactions(sections, *, requirement_ids=None):
     state = _section_records(sections, "state_model")
     rows = _section_records(sections, "resources_and_ui").get("interactions", ())

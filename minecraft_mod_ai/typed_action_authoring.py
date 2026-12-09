@@ -21,7 +21,7 @@ from .ui_action_source_lowering import _expression, _host_lower_ui_action_body, 
 from .request_record_ownership import same_action_source
 from .source_ui_actions import action_identity as action_identity
 from .source_ui_actions import (
-    validate_action_metadata, _effective_state_mutation, action_display_label, is_native_interaction,
+    validate_action_metadata, _effective_state_mutation, action_display_label, is_native_interaction, has_typed_client_actions,
 )
 
 
@@ -977,7 +977,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     if not rows and not existing and not legacy:
         return plan
     if not _checked_action_target(router, minecraft_version):
-        if _has_typed_client_actions(rows):
+        if has_typed_client_actions(rows):
             raise ValueError(
                 "ACTION_CLIENT_TARGET_UNSUPPORTED: typed action forms require checked Minecraft 26.2 GUI ABI"
             )
@@ -1171,12 +1171,6 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     )
 
 
-def _has_typed_client_actions(rows):
-    """Native interaction metadata does not require the GUI command ABI."""
-    return any(isinstance(row.get("server_action"), Mapping)
-               and not is_native_interaction(row) for row in rows)
-
-
 def promote_action_sections(router, sections, *, budget=None, minecraft_version="",
                             requested_prompt=""):
     """Resolve concrete inputs before runtime ownership and function authoring."""
@@ -1190,7 +1184,7 @@ def promote_action_sections(router, sections, *, budget=None, minecraft_version=
             .get("specification", {})
             .get("interactions", ())
         )
-        if any(isinstance(row.get("server_action"), Mapping) for row in rows):
+        if has_typed_client_actions(rows):
             raise ValueError(
                 "ACTION_CLIENT_TARGET_UNSUPPORTED: typed action forms require checked Minecraft 26.2 GUI ABI"
             )

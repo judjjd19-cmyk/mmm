@@ -396,6 +396,11 @@ def _artifact_worker_pools(job_count, generation_workers, validation_workers):
     return generation, validation
 
 
+def _shutdown_artifact_pools(generation, validation):
+    for pool in dict.fromkeys((generation, validation)):
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def execute_artifact_graph(
     jobs: Iterable[ArtifactJob],
     *,
@@ -669,8 +674,7 @@ def execute_artifact_graph(
         # Cancellation is cooperative. A running worker can still own a
         # target transaction; do not release the graph to the orchestrator
         # (or a replacement producer) until all its workers have exited.
-        for pool in dict.fromkeys((generation_pool, validation_pool)):
-            pool.shutdown(wait=True, cancel_futures=True)
+        _shutdown_artifact_pools(generation_pool, validation_pool)
 
     completed_jobs = [job.job_id for job in ordered_jobs]
     receipts = [results[job.job_id] for job in ordered_jobs]

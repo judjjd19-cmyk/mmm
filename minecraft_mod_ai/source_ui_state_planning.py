@@ -626,6 +626,10 @@ def _native_behavior_candidates(router, rows, claimed, record, event):
     # Reuse a single original occurrence only when the exact record
     # includes its complete semantic transaction. Never replace an
     # unrelated tick, precondition, or separate operation.
+    return _select_native_behavior(router, candidates, record)
+
+
+def _select_native_behavior(router, candidates, record):
     matching = {r["behavior_id"]: r for r in candidates}
     exact = [r["behavior_id"] for r in candidates
              if r.get("trigger") == record["trigger"]
