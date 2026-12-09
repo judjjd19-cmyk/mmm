@@ -1187,7 +1187,16 @@ def compile_authored_design(
     if plan.request_scope.get("requirements"):
         from dataclasses import replace
         from .construction_planner import bind_behavior_scope
+        from .construction_owned_source_remainders import (
+            restore_owned_source_remainders, reconcile_owned_source_remainders,
+        )
 
+        # A late ownership proof is tied to a specific action contract.
+        # Restore its source evidence before any stale UI recovery removes
+        # the old owner; do not lose the requirement on a resumed plan.
+        restored_scope = restore_owned_source_remainders(plan.request_scope)
+        if restored_scope is not plan.request_scope:
+            plan = replace(plan, request_scope=restored_scope)
         from .source_ui_state_planning import recover_source_ui_behavior_scope
         plan = recover_source_ui_behavior_scope(router, plan, package=base.spec.package_name)
         plan = replace(plan, request_scope=bind_behavior_scope(plan.request_scope, router))
@@ -1233,6 +1242,10 @@ def compile_authored_design(
         plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
         plan = finalize_source_ui_behavior_scope(plan, package=base.spec.package_name)
+        # The finalized, same-requirement owner is now available. It can
+        # account for a shared source envelope without treating its raw
+        # text as an extra callback. Never do this before the owner exists.
+        plan = reconcile_owned_source_remainders(router, plan, package=base.spec.package_name)
         new_state = (
             plan.structured_sections.get("state_model", {})
             .get("specification", {}).get("variables", ())

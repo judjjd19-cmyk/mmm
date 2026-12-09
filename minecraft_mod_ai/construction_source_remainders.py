@@ -68,7 +68,10 @@ def reconcile_source_remainders(scope, behaviors, router):
     audit = list(scope.get(AUDIT_KEY, ()))
     result = []
     for row in behaviors:
-        if not _eligible_remainder(row) or row.requirement_id not in requirements:
+        # A previously delegated complete envelope is restored before replay
+        # and must be decided against the finalized owner, not an early quote.
+        if (row.behavior_id in scope.get("behavior_owned_source_remainders", {})
+                or not _eligible_remainder(row) or row.requirement_id not in requirements):
             result.append(row)
             continue
         parent = requirements[row.requirement_id]
