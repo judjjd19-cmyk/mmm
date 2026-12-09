@@ -1,5 +1,5 @@
 """Domain transition names must bind actual state ownership, not native events."""
-from minecraft_mod_ai.source_sync_change import bind_work, change_registration, select_change_event
+from minecraft_mod_ai.source_sync_change import bind_work, select_change_event
 from minecraft_mod_ai.source_sync_callback import sync_registration
 
 WORK = {"trigger": "phase_changed", "state": "phase_changed", "state_names": ["phase_changed"]}

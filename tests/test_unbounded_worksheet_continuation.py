@@ -518,7 +518,6 @@ def test_reconciled_total_survives_checkpoint_resume(monkeypatch):
 
 def test_reconciled_source_gap_authors_new_entry_event_even_if_standard_model_repeats(monkeypatch):
     """Regression for a small model stuck on an unrelated menu-open trigger."""
-    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema
     from minecraft_mod_ai import fixed_template_generation
 
     monkeypatch.setattr(
