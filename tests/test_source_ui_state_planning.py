@@ -439,3 +439,68 @@ def test_semantic_dependency_list_uses_token_budget_not_span_caps():
     decisions = _plan_action(SemanticRouter(), plan, record, plan.request_scope["behavior_requirements"], row)
     assert row["state_reads"] == names
     assert all(d["source_quote"] == record["server_action"]["intent"] for d in decisions)
+
+
+def test_finalized_ui_action_is_real_owner_of_shared_source_envelope():
+    """Exercise the actual action receipt ABI, not a mocked owner catalogue."""
+    from minecraft_mod_ai.construction_owned_source_remainders import (
+        KEY, reconcile_owned_source_remainders, validate_owned_source_remainders,
+    )
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    from minecraft_mod_ai.construction_planner import plan_construction_tasks
+
+    plan, record = fixture()
+    source = "Maintain a flag and let players check the delivery quota and position."
+    span = {"text": source, "start": 0, "end": len(source)}
+    scope = plan.request_scope
+    scope["requested_prompt"] = source
+    for requirement in scope["requirements"]:
+        requirement["source_span"] = deepcopy(span)
+    scope["requirements"][0]["statement"] = "Read the delivery quota and current position"
+    scope["requirements"][1]["statement"] = "Update unrelated flag"
+    scope["behavior_requirements"][0] = BehaviorRequirement(
+        "raw", "feature", source, source, "", source,
+        source_status="source_preserved_unresolved").to_dict()
+    scope["behavior_requirements"][1]["source_quote"] = source
+    bound = bind_source_ui_behavior_scope(Router(), plan, package="demo")
+    key = action_record_identity(record)
+    receipt = bound.request_scope[PLAN_KEY][key]
+    action = next(row for row in bound.request_scope["behavior_requirements"]
+                  if row["behavior_id"] == receipt["behavior_id"])
+    assert action["behavior_id"] == "source_ui." + key
+    action["state_reads"] = ["quota"]
+    action["runtime_state_reads"] = ["current position"]
+    bound.request_scope["behavior_state_bindings"] = {
+        "current position": {"binding": "world_state"}}
+    bound = finalize_source_ui_behavior_scope(bound, package="demo")
+
+    class Review:
+        calls = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "construction_owned_source_remainder"
+            evidence = json.loads(messages[-1]["content"])
+            assert evidence["approved_requirement"]["requirement_id"] == "feature"
+            owners = evidence["finalized_requirement_owners"]
+            assert len(owners) == 1
+            assert owners[0]["record_sha256"] == receipt["record_sha256"]
+            assert owners[0]["event"] == receipt["event"]
+            self.calls += 1
+            return {"decision": "OWNED"}
+
+    router = Review()
+    reconciled = reconcile_owned_source_remainders(router, bound, package="demo")
+    assert router.calls == 1
+    assert set(reconciled.request_scope[KEY]) == {"raw"}
+    assert reconciled.request_scope[KEY]["raw"]["owner_behavior_ids"] == [action["behavior_id"]]
+    validate_owned_source_remainders(reconciled, package="demo")
+    assert {task.behavior_id for task in plan_construction_tasks(
+        reconciled.request_scope, (), {}, None)} == {"other", action["behavior_id"]}
+    again = reconcile_owned_source_remainders(router, reconciled, package="demo")
+    assert again == reconciled
+    assert router.calls == 1
+    stale = deepcopy(reconciled)
+    action_row = next(row for row in stale.request_scope["behavior_requirements"]
+                      if row["behavior_id"] == action["behavior_id"])
+    action_row["state_reads"] = []
+    with pytest.raises(ValueError, match="FINALIZED_OWNER_DRIFT"):
+        validate_owned_source_remainders(stale, package="demo")

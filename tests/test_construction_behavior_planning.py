@@ -493,3 +493,150 @@ def test_anchored_wholly_unresolved_feature_is_not_a_legacy_heading():
         compile_request_feature_jobs(plan, adapter=object(), mod_id="test",
                                      package_name="test.mod", content_modules=(),
                                      content_jobs=(), platform_work=())
+
+
+def _late_owner_fixture(monkeypatch):
+    """A full shared raw quote can be retained after an approved owner appears."""
+    from types import SimpleNamespace
+    from minecraft_mod_ai import construction_owned_source_remainders as late
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+
+    source = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
+    span = {"text": source, "start": 0, "end": len(source)}
+    scope = {"schema_version": "mmm/request-scope-v1", "requested_prompt": source,
+             "requirements": [
+                 {"requirement_id": "grow", "statement": "Grow seasonal crops",
+                  "implementation_role": "gameplay", "source_span": deepcopy(span)},
+                 {"requirement_id": "harvest", "statement": "Harvest mature seasonal crops",
+                  "implementation_role": "gameplay", "source_span": deepcopy(span)},
+                 {"requirement_id": "guide", "statement": "Read the seasonal crop guide",
+                  "implementation_role": "gameplay", "source_span": deepcopy(span)},
+                 {"requirement_id": "cook", "statement": "Cook seasonal crops",
+                  "implementation_role": "gameplay", "source_span": deepcopy(span)},
+             ]}
+    def grounded(bid, rid, intent, trigger, effects, quote=source):
+        return BehaviorRequirement(bid, rid, intent, quote, trigger, effects).to_dict()
+    def raw(bid, rid):
+        return BehaviorRequirement(bid, rid, source, source, "", source,
+                                   source_status="source_preserved_unresolved").to_dict()
+    scope["behavior_requirements"] = [
+        grounded("grow-real", "grow", "Grow crops", "Crop growth", "Season-dependent growth"),
+        raw("harvest-raw", "harvest"), raw("guide-raw", "guide"),
+        grounded("cook-real", "cook", "Cook crops", "Cooking", "Make a dish"),
+        grounded("source_ui.harvest", "harvest", "Harvest crops", "Use mature crop",
+                 "Collect the mature crop and reset the plot", "Use mature crop"),
+        grounded("source_ui.guide", "guide", "Read guide", "Open guide",
+                 "Show crop list for each season", "Open guide"),
+    ]
+    def owners(plan, package):
+        result = {}
+        for row in plan.request_scope["behavior_requirements"]:
+            if row["behavior_id"].startswith("source_ui."):
+                result.setdefault(row["requirement_id"], []).append({
+                    "behavior_id": row["behavior_id"], "behavior": deepcopy(row),
+                    "action_id": row["requirement_id"],
+                    "source_action_record": {"trigger": row["trigger"],
+                                             "intent": row["effects"]},
+                    "record_sha256": "fixture:" + row["behavior_id"],
+                    "event": {"event_id": row["behavior_id"]},
+                    "resolved": {}, "state_declarations": {},
+                })
+        return result
+    monkeypatch.setattr(late, "_validated_action_owners", owners)
+    class Router:
+        def __init__(self, decision="OWNED"):
+            self.decision = decision
+            self.calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "construction_owned_source_remainder"
+            payload = json.loads(messages[-1]["content"])
+            assert all(o["behavior"]["requirement_id"] == payload["approved_requirement"]["requirement_id"]
+                       for o in payload["finalized_requirement_owners"])
+            self.calls.append(payload)
+            return {"decision": self.decision}
+    return late, AuthoredPlan(source, "Approved", request_scope=scope), Router
+
+
+def test_late_shared_source_owner_reconciliation_keeps_actual_work_and_exact_proof(monkeypatch):
+    late, original, Router = _late_owner_fixture(monkeypatch)
+    router = Router()
+    bound = late.reconcile_owned_source_remainders(router, original, package="demo")
+    assert len(router.calls) == 2
+    assert set(bound.request_scope[late.KEY]) == {"harvest-raw", "guide-raw"}
+    assert {row["behavior_id"] for row in bound.request_scope["behavior_requirements"]} == {
+        "grow-real", "cook-real", "source_ui.harvest", "source_ui.guide"}
+    for entry in bound.request_scope[late.KEY].values():
+        assert entry["source_behavior"]["source_status"] == "source_preserved_unresolved"
+        assert entry["semantic_status"] == "model_adjudicated_runtime_unverified"
+    late.validate_owned_source_remainders(bound, package="demo")
+    tasks = plan_construction_tasks(bound.request_scope, (), {}, None)
+    assert {task.behavior_id for task in tasks} == {
+        "grow-real", "cook-real", "source_ui.harvest", "source_ui.guide"}
+    assert len(original.request_scope["behavior_requirements"]) == 6
+
+
+def test_late_owner_replay_reuses_only_identical_evidence(monkeypatch):
+    from dataclasses import replace
+    late, original, Router = _late_owner_fixture(monkeypatch)
+    first = late.reconcile_owned_source_remainders(Router(), original, package="demo")
+    restored = late.restore_owned_source_remainders(first.request_scope)
+    router = Router()
+    replay = late.reconcile_owned_source_remainders(
+        router, replace(first, request_scope=restored), package="demo")
+    assert router.calls == []
+    assert replay.request_scope == first.request_scope
+    late.validate_owned_source_remainders(replay, package="demo")
+    changed = deepcopy(restored)
+    for row in changed["behavior_requirements"]:
+        if row["behavior_id"] == "source_ui.harvest":
+            row["effects"] = "Only show a preview; never collect a crop"
+    declining = Router("SOURCE_REQUIRED")
+    repaired = late.reconcile_owned_source_remainders(
+        declining, replace(first, request_scope=changed), package="demo")
+    assert len(declining.calls) == 1
+    assert "harvest-raw" not in repaired.request_scope[late.KEY]
+    assert any(r["behavior_id"] == "harvest-raw"
+               for r in repaired.request_scope["behavior_requirements"])
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
+        plan_construction_tasks(repaired.request_scope, (), {}, None)
+
+
+def test_late_owner_removal_restores_unresolved_requirement_instead_of_waiving_it(monkeypatch):
+    from dataclasses import replace
+    late, original, Router = _late_owner_fixture(monkeypatch)
+    first = late.reconcile_owned_source_remainders(Router(), original, package="demo")
+    stale = deepcopy(first.request_scope)
+    stale["behavior_requirements"] = [r for r in stale["behavior_requirements"]
+                                      if r["behavior_id"] != "source_ui.harvest"]
+    with pytest.raises(ValueError, match="CONSTRUCTION_OWNED_REMAINDER_OWNER_DRIFT"):
+        late.validate_owned_source_remainders(replace(first, request_scope=stale), package="demo")
+    restored = late.restore_owned_source_remainders(stale)
+    router = Router()
+    repaired = late.reconcile_owned_source_remainders(
+        router, replace(first, request_scope=restored), package="demo")
+    assert router.calls == []
+    assert any(r["behavior_id"] == "harvest-raw"
+               for r in repaired.request_scope["behavior_requirements"])
+    assert "harvest-raw" not in repaired.request_scope[late.KEY]
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
+        plan_construction_tasks(repaired.request_scope, (), {}, None)
+
+
+def test_late_owner_cannot_waive_raw_source_recovery_or_partial_residue(monkeypatch):
+    from dataclasses import replace
+    late, original, Router = _late_owner_fixture(monkeypatch)
+    scope = deepcopy(original.request_scope)
+    for requirement in scope["requirements"]:
+        if requirement["requirement_id"] == "harvest":
+            requirement["source_recovery"] = True
+    for row in scope["behavior_requirements"]:
+        if row["behavior_id"] == "guide-raw":
+            row["source_quote"] = row["intent"] = row["effects"] = "요리하는 모드를 만들어줘."
+    router = Router()
+    bound = late.reconcile_owned_source_remainders(
+        router, replace(original, request_scope=scope), package="demo")
+    assert router.calls == []
+    assert late.KEY not in bound.request_scope
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
+        plan_construction_tasks(bound.request_scope, (), {}, None)

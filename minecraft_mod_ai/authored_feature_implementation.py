@@ -130,6 +130,8 @@ def compile_request_feature_jobs(
     runtime_modules: Sequence[Any] = (),
     platform_work=None, runtime_source_paths=None,
 ):
+    from .construction_owned_source_remainders import validate_owned_source_remainders
+    validate_owned_source_remainders(plan, package=package_name)
     modules, jobs = [], []
     runtime_java_paths = _typed_runtime_java_paths(
         runtime_modules, package_name=package_name, mod_id=mod_id,

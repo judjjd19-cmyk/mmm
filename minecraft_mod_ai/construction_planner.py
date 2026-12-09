@@ -134,14 +134,20 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
         while True:
             remaining = list(_unclaimed_source(source_text, anchored))
             messages = [{"role": "system", "content": (
-                "Break the provided ORIGINAL source text into requested, independently "
-                "observable Minecraft behaviors in source order. Output one behavior "
-                "at a time, or status=complete when no further independent behavior "
-                "exists. Never paraphrase previously output behavior as new work. "
+                "Implement the CURRENT approved canonical requirement (statement) as "
+                "independently observable Minecraft behaviors. The original source_text "
+                "is the provenance anchor; several requirements may share the same quote. "
+                "Do not re-plan sibling requirements merely because their words occur in "
+                "source_text. An approved requirement may specify a necessary behavior "
+                "not named literally in the original language; quote its actual supporting "
+                "source span and do not invent any further mechanics. Output one behavior "
+                "at a time, or status=complete when the CURRENT requirement has no further "
+                "independent behavior. Never paraphrase previously output behavior as new work. "
                 "Keep atomic transactions together, and do not invent mechanics. "
                 "Use a contiguous quote from source_text, allowing different "
                 "whitespace. Shared quotes are permitted for distinct actions. "
-                "Use remaining_source_text and previous behaviors for coverage. "
+                "Use the approved statement and previous behaviors for semantic coverage; "
+                "remaining_source_text is original provenance, not a new assigned feature. "
                 "If there is no new action, return status=complete, not a duplicate. "
                 "Do not write code.")},
                 {"role": "user", "content": json.dumps({
