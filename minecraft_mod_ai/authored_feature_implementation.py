@@ -168,6 +168,12 @@ def compile_request_feature_jobs(
     }
 
     def _context_only(feature):
+        # A real anchored user requirement is not a heading merely because
+        # the planner failed to interpret all of it. Only preserve the
+        # legacy unanchored heading compatibility here; anchored unresolved
+        # obligations must be reconciled or explicitly stopped in planning.
+        if feature.get("source_span"):
+            return False
         rid = feature["requirement_id"]
         if rid in transaction_owners:
             return False
