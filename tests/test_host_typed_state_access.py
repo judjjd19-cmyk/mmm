@@ -187,12 +187,67 @@ def test_host_state_contract_reaches_generated_members_lifecycle_and_repair(tmp_
             else:
                 body = "return missing;"
             return {"implementation": body}
-    compose_host_java_source(StateFrameRouter(), {**SPEC, "side": side}, _context(tmp_path),
-                             package="example", name="Bridge", owner="example.Bridge",
-                             source_context=[{"path": state_path}])
+    context = _context(tmp_path)
+    spec = {**SPEC, "side": side}
+    prerequisites = [{"path": state_path}]
+    java_sources = [state_file]
+    if side == "CLIENT":
+        # This isolated fixture supplies an actual, compilable interface ABI,
+        # not a fabricated production Minecraft classpath.
+        from minecraft_mod_ai import construction_author
+        from minecraft_mod_ai.host_prerequisite_api import inspected_prerequisite_symbols
+        interface_path = "src/client/java/net/fabricmc/api/ClientModInitializer.java"
+        interface = tmp_path / interface_path
+        interface.parent.mkdir(parents=True)
+        interface.write_text(
+            "package net.fabricmc.api; public interface ClientModInitializer {"
+            " public void onInitializeClient(); }", encoding="utf-8")
+        context["symbols"].update(inspected_prerequisite_symbols([
+            java_api_declarations(interface.read_text(encoding="utf-8"), path=interface_path)
+        ]))
+        spec["target_path"] = "src/client/java/example/Bridge.java"
+        java_sources.append(interface)
+
+        def lifecycle_graph(_router, task, graph_context):
+            assert task.owner_symbol == "example.Bridge#onInitializeClient()"
+            writer = next(
+                key for key, row in graph_context["symbols"].items()
+                if row.get("owner") == "proof.AuthoredStateModel"
+                and row.get("name") == "writeState_credits"
+                and row.get("parameters") == ["long"]
+            )
+            calls.append("submit_java_entrypoint_source_typed_graph")
+            nodes = [
+                {"node_id": "credit", "op": "literal", "typed_result": "long",
+                 "input_refs": [], "attributes": {"value": 25}},
+                {"node_id": "write", "op": "call", "typed_result": "void",
+                 "input_refs": ["credit"], "attributes": {"symbol_ref": writer}},
+            ]
+            graph_context["completion_validator"](nodes)
+            return nodes
+
+        # Replace only model graph decisions. Host scope, state binding,
+        # rendering, validation and the final javac check remain active.
+        monkeypatch.setattr(construction_author, "author_task_operations", lifecycle_graph)
+
+    generated = compose_host_java_source(StateFrameRouter(), spec, context,
+                                         package="example", name="Bridge", owner="example.Bridge",
+                                         source_context=prerequisites)
     assert any(name.startswith("repair_") for name in calls)
     if side == "CLIENT":
-        assert any(name.startswith("submit_java_entrypoint_source") for name in calls)
+        assert "submit_java_entrypoint_source_typed_graph" in calls
+        assert "proof.AuthoredStateModel.writeState_credits(" in generated
+    bridge = tmp_path / spec["target_path"]
+    bridge.parent.mkdir(parents=True, exist_ok=True)
+    bridge.write_text(generated, encoding="utf-8")
+    javac = shutil.which("javac")
+    assert javac, "This regression requires javac"
+    compiled = subprocess.run(
+        [javac, "-proc:none", "-d", str(tmp_path / "classes"),
+         *(str(path) for path in java_sources), str(bridge)],
+        capture_output=True, text=True, timeout=40, check=False,
+    )
+    assert compiled.returncode == 0, compiled.stderr
 
 
 
