@@ -146,11 +146,14 @@ class CompleteGameDesignPlanner:
         self.planning_recovery_archive = None
         from .request_scope import author_request_scope, request_scope_context
 
-        request_scope = checkpoint.load_request_scope()
-        if request_scope is None:
-            request_scope = author_request_scope(self.router, prompt, budget=budget)
-            checkpoint.save_request_scope(request_scope)
-        structured_sections = checkpoint.load_sections()
+        from .request_scope_coverage import review_request_scope, new_request_features
+
+        cached_scope = checkpoint.load_request_scope()
+        extracted = (cached_scope if cached_scope is not None else
+                     author_request_scope(self.router, prompt, budget=budget))
+        request_scope = review_request_scope(self.router, prompt, extracted, budget=budget)
+        added_features = new_request_features(extracted, request_scope)
+        structured_sections = checkpoint.load_sections() if cached_scope is not None else None
         if structured_sections is not None:
             try:
                 structured_sections = normalize_structured_sections(structured_sections)
@@ -169,6 +172,7 @@ class CompleteGameDesignPlanner:
                 structured_sections = None
         restored_sections = structured_sections is not None
         if structured_sections is None:
+            checkpoint.save_request_scope(request_scope)
             with planner_operation("author_structured_execution_contract"):
                 from .request_structured_design import author_request_structured_sections
 
@@ -178,6 +182,18 @@ class CompleteGameDesignPlanner:
                 )
             structured_sections = normalize_structured_sections(structured_sections)
             checkpoint.save_sections(structured_sections)
+        elif added_features:
+            with planner_operation("recover_missing_request_features"):
+                from .request_structured_design import author_request_structured_sections
+
+                structured_sections = author_request_structured_sections(
+                    self.router, prompt, {**request_scope, "requirements": added_features},
+                    media_paths=media_paths, budget=budget, checkpoint=checkpoint,
+                    initial_sections=structured_sections,
+                )
+            checkpoint.save_scope_and_sections(request_scope, structured_sections)
+        elif request_scope is not extracted:
+            checkpoint.save_request_scope(request_scope)
 
         print("PLANNER_STAGE_COST: " + json.dumps({
             "stage": "author_design",
@@ -517,7 +533,13 @@ class CompleteGameDesignPlanner:
 
         if not isinstance(prompt, AuthoredPlan):
             raise TypeError("compile_for_production requires AuthoredPlan")
-        plan = prompt
+        from .request_scope_coverage import recover_plan_request_scope
+        from .planner_budget import PlannerBudget
+
+        # Old proposals may have a fully quoted source but an omitted action.
+        # Recover before target-dependent content/typed authoring, not after
+        # many model calls and a terminal construction-source error.
+        plan = recover_plan_request_scope(self.router, prompt, budget=PlannerBudget())
         # API.build performs this preflight before Gradle/bootstrap. Callers
         # compiling an AuthoredPlan directly must satisfy the same immutable
         # target feasibility gate before spending model tokens on typed

@@ -75,10 +75,10 @@ def _feature_prompt(original, feature, shared_variables):
 
 def author_request_structured_sections(
     router, prompt, request_scope, *, media_paths=(), budget=None,
-    checkpoint=None,
+    checkpoint=None, initial_sections=None,
 ):
     """The host iterates source requirements; the model cannot omit a neighbor."""
-    completed = {}
+    completed = design.normalize_structured_sections(initial_sections or {})
     requirements = request_scope.get("requirements", ())
     if not requirements:
         # An unscoped original request must have exactly the same restart

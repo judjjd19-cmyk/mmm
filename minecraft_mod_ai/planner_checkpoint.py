@@ -28,6 +28,7 @@ _SCHEMA = "mmm/planner-checkpoint-v2"
 # contract owners instead of invalidating every expensive planner result.
 _PLANNER_OWNER_FILES = (
     "request_scope.py",
+    "request_scope_coverage.py",
     "request_structured_design.py",
     "request_record_ownership.py",
     "authored_structured_design.py",
@@ -397,6 +398,26 @@ class PlannerCheckpoint:
                 self._write()
             except BaseException:
                 self._data["request_scope"] = previous
+                raise
+
+    def save_scope_and_sections(self, scope, sections):
+        """Publish an expanded scope and its merged design in one transaction."""
+        with self._lock:
+            keys = ("request_scope", "structured_sections", "request_designs",
+                    "request_design_sections", "request_design_stages",
+                    "catalog_sha256", "content_progress", "content_design")
+            original = {key: deepcopy(self._data.get(key)) for key in keys}
+            try:
+                self._data.update({
+                    "request_scope": deepcopy(dict(scope)),
+                    "structured_sections": deepcopy(dict(sections)),
+                    "request_designs": {}, "request_design_sections": {},
+                    "request_design_stages": {}, "catalog_sha256": None,
+                    "content_progress": {}, "content_design": None,
+                })
+                self._write()
+            except BaseException:
+                self._data.update(original)
                 raise
 
     def load_request_design(self, feature, shared_variables):
