@@ -194,6 +194,9 @@ class BehaviorPlanningCheckpoint:
             result.append(record)
         return tuple(result)
 
+    def _has_legacy_checkpoint(self):
+        return self.legacy_path is not None and self.legacy_path.is_file()
+
     def load(self, requirement):
         if not self.enabled:
             return None
@@ -213,7 +216,7 @@ class BehaviorPlanningCheckpoint:
 
         # Transparently salvage completed requirements from the v2 shared-map
         # cache. The old key is reconstructed exactly, and is NEVER rewritten.
-        if self.legacy_path is not None and self.legacy_path.is_file():
+        if self._has_legacy_checkpoint():
             data = self._read_envelope(
                 self.legacy_path, schema=_LEGACY_SCHEMA,
                 identity=_digest({
