@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 import shutil
 import subprocess
 
@@ -64,10 +63,13 @@ class SourceCoder:
                     "type_parameters": "", "parameters": (
                         [{"type": "String", "name": "location"}] if index == 2 else []),
                     "throws": [], "annotations": []}
+        if "implementation" in parameters.get("properties", {}):
+            return self.scoped_body(messages)
         raise AssertionError("Direct coding entered an existence/proof decision: " + data_name)
 
-    def generate_java_source(self, role, messages, *, data_name, source_frame):
-        task = json.loads(messages[-1]["content"])
+    def scoped_body(self, messages):
+        task = next(json.loads(row["content"]) for row in messages if row["role"] == "user"
+                    and "host_signature" in json.loads(row["content"]))
         self.body_tasks.append(task)
         signature = task["host_signature"]
         if " claimed" in signature:
@@ -80,7 +82,7 @@ class SourceCoder:
             body = "example.GameEvents.register(location -> this.claim(location));"
         else:
             raise AssertionError(signature)
-        return source_frame["prefix"] + body + source_frame["suffix"]
+        return {"implementation": body}
 
 
 def _run_java(tmp_path, source):
@@ -283,15 +285,10 @@ def test_direct_compile_includes_existing_qualified_ui_source_without_proof_rece
 def test_production_direct_compiler_stages_qualified_dependency_without_receipts(tmp_path, monkeypatch):
     from minecraft_mod_ai.construction_project_compile import verify_java_source_with_dependencies
 
-    java = shutil.which("java")
-    if java is None:
-        pytest.skip("Java runtime is required for the compiler harness")
-    jdk = tmp_path / "jdk"
-    compiler = jdk / "bin/javac"
-    compiler.parent.mkdir(parents=True)
-    compiler.write_text("#!/bin/sh\nexec " + shlex.quote(java) + " -m jdk.compiler/com.sun.tools.javac.Main \"$@\"\n")
-    compiler.chmod(0o755)
-    monkeypatch.setattr("minecraft_mod_ai.java_lsp._resolve_project_java_home", lambda *a, **kw: str(jdk))
+    from minecraft_mod_ai.java_lsp import _resolve_project_java_home
+    # Exercise the actual target JDK, not a Unix shell named javac on Windows.
+    jdk = _resolve_project_java_home(17, require_compiler=True)
+    assert jdk.is_dir()
     dependency = tmp_path / "src/main/java/example/actions/Occurrence.java"
     dependency.parent.mkdir(parents=True)
     dependency.write_text("package example.actions; public class Occurrence {public static void claim() {}}")
