@@ -7,7 +7,6 @@ Other rows retain their source-owned producer obligations.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -22,9 +21,7 @@ _RESERVED_RECIPIENTS = {"owner", "all", "player"}
 _NO_UI = {"common", "unresolved"}
 
 
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+from .json_stream import canonical_json_hex_digest as _digest
 
 
 def _ui_candidates(sections, partitions):

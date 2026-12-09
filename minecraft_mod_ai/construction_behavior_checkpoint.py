@@ -44,6 +44,11 @@ def _scope_mutex(key):
         return _THREAD_LOCKS[key]
 
 
+def _worksheet_cache_identity(scope):
+    value = scope.get("approved_worksheet_occurrences")
+    return {"approved_worksheet_occurrences": value} if value else {}
+
+
 class BehaviorPlanningCheckpoint:
     def __init__(self, scope, router):
         configured = os.environ.get("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", "").strip()
@@ -62,8 +67,7 @@ class BehaviorPlanningCheckpoint:
             "requirements": scope.get("requirements"),
             "model_id": model_id,
         }
-        if scope.get("approved_worksheet_occurrences"):
-            context["approved_worksheet_occurrences"] = scope["approved_worksheet_occurrences"]
+        context.update(_worksheet_cache_identity(scope))
         self._prompt = context["prompt"]
         self._requirements = context["requirements"]
         self._model_id = context["model_id"]

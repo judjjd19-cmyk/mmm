@@ -4,7 +4,9 @@ from copy import deepcopy
 import pytest
 
 from minecraft_mod_ai.authored_plan import AuthoredPlan
-from minecraft_mod_ai import request_scope_coverage as coverage
+from minecraft_mod_ai import request_scope as coverage
+from minecraft_mod_ai import request_scope_coverage as contract
+from minecraft_mod_ai.request_structured_design import recover_plan_request_scope
 
 
 PROMPT = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
@@ -68,11 +70,11 @@ def test_full_quote_and_produce_noun_do_not_establish_cooking_coverage(monkeypat
     assert router.calls == ["request_scope_semantic_coverage",
                             "request_scope_missing_feature_verification",
                             "request_scope_semantic_coverage"]
-    assert not coverage.needs_request_scope_review(reviewed, PROMPT)
+    assert not contract.needs_request_scope_review(reviewed, PROMPT)
     assert coverage.review_request_scope(router, PROMPT, reviewed) is reviewed
     changed = deepcopy(reviewed)
     changed["requirements"].pop()
-    assert coverage.needs_request_scope_review(changed, PROMPT)
+    assert contract.needs_request_scope_review(changed, PROMPT)
 
 
 def test_rejected_new_mechanic_is_not_published(monkeypatch):
@@ -102,7 +104,7 @@ def test_saved_plan_recovery_authors_only_missing_feature_and_invalidates_derive
 
     monkeypatch.setattr("minecraft_mod_ai.request_structured_design.author_request_structured_sections", author)
     monkeypatch.setattr("minecraft_mod_ai.authored_structured_design.render_structured_sections", lambda sections: str(sections))
-    repaired = coverage.recover_plan_request_scope(Router(), saved)
+    repaired = recover_plan_request_scope(Router(), saved)
     assert len(received) == 1
     assert received[0]["statement"] == candidate()["statement"]
     assert repaired.structured_sections["old_approved_worksheet"] == saved_sections["old_approved_worksheet"]
@@ -129,7 +131,7 @@ def test_late_unresolved_source_feedback_cannot_be_replayed_as_new_work():
         {"behavior_id": "new", "requirement_id": "b", "source_quote": "요리하는",
          "source_status": "source_preserved_unresolved"},
     ]
-    assert coverage.unresolved_feedback_key(scope) == ("요리하는",)
+    assert contract.unresolved_feedback_key(scope) == ("요리하는",)
 
 def test_behavior_checkpoint_contract_changes_with_approved_activation():
     from minecraft_mod_ai.construction_planner import bind_worksheet_occurrence_contracts, WORKSHEET_OCCURRENCES

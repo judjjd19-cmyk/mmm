@@ -73,6 +73,20 @@ def _feature_prompt(original, feature, shared_variables):
     )
 
 
+def _restore_feature_design(checkpoint, feature, variables):
+    if checkpoint is None:
+        return None
+    sections = checkpoint.load_request_design(feature, variables)
+    if sections is None:
+        return None
+    try:
+        sections = design.normalize_structured_sections(sections)
+    except ValueError:
+        return None
+    from .task_template_catalog import has_unevidenced_design_bindings
+    return None if has_unevidenced_design_bindings(sections) else sections
+
+
 def author_request_structured_sections(
     router, prompt, request_scope, *, media_paths=(), budget=None,
     checkpoint=None, initial_sections=None,
@@ -103,17 +117,7 @@ def author_request_structured_sections(
             completed.get("state_model", {}).get("specification", {})
             .get("variables", [])
         )
-        sections = checkpoint.load_request_design(feature, variables) if checkpoint else None
-        if sections is not None:
-            try:
-                sections = design.normalize_structured_sections(sections)
-            except ValueError:
-                sections = None
-            else:
-                # A model-authored external fact cannot certify its own source.
-                from .task_template_catalog import has_unevidenced_design_bindings
-                if has_unevidenced_design_bindings(sections):
-                    sections = None
+        sections = _restore_feature_design(checkpoint, feature, variables)
         if sections is None:
             focused = _feature_prompt(original, feature, variables)
             sections = design.author_structured_sections(
@@ -316,3 +320,75 @@ def repair_request_action_effects(
         + ",".join(unresolved), flush=True,
     )
     return current
+
+
+def recover_plan_request_scope(router, plan, *, budget=None):
+    """Repair old authored proposals before expensive production derivation."""
+    from .request_scope import review_request_scope, request_scope_context
+    from .request_scope_coverage import new_request_features
+    from dataclasses import replace
+    scope = review_request_scope(router, plan.requested_prompt, plan.request_scope, budget=budget)
+    if scope is plan.request_scope:
+        return plan
+    additions = new_request_features(plan.request_scope, scope)
+    if not additions:
+        return replace(plan, request_scope=scope)
+
+    # Keep every existing approved worksheet row. The newly discovered
+    # requirement sees the previously accepted shared state declarations.
+    # Content, TypedIR and behavior jobs are derived from the expanded scope
+    # and must not be reused from a different source ownership graph.
+    sections = author_request_structured_sections(
+        router, plan.requested_prompt, {**scope, "requirements": additions},
+        media_paths=plan.media_paths, budget=budget,
+        initial_sections=plan.structured_sections)
+    return replace(plan, request_scope=scope, structured_sections=sections,
+                   text=request_scope_context(scope).strip() + "\n\n" + design.render_structured_sections(sections),
+                   content_design={}, typed_plan_ir={})
+
+
+def _restore_reviewed_sections(checkpoint, cached_scope):
+    if cached_scope is None:
+        return None
+    sections = checkpoint.load_sections()
+    if sections is None:
+        return None
+    try:
+        sections = design.normalize_structured_sections(sections)
+        from .task_template_catalog import has_unevidenced_design_bindings
+        if has_unevidenced_design_bindings(sections):
+            raise ValueError("PLAN_CHECKPOINT_UNVERIFIED_EXTERNAL_BINDINGS")
+    except ValueError:
+        checkpoint.clear_sections()
+        return None
+    print("PLAN_CHECKPOINT: restored structured design", flush=True)
+    return sections
+
+
+def load_or_author_reviewed_design(router, prompt, *, media_paths, budget, checkpoint):
+    """Restore a valid scope/worksheet pair or publish its complete replacement."""
+    from .planner_operation import planner_operation
+    from .request_scope import author_request_scope, review_request_scope
+    from .request_scope_coverage import new_request_features
+    cached = checkpoint.load_request_scope()
+    extracted = cached if cached is not None else author_request_scope(router, prompt, budget=budget)
+    scope = review_request_scope(router, prompt, extracted, budget=budget)
+    additions = new_request_features(extracted, scope)
+    sections = _restore_reviewed_sections(checkpoint, cached)
+    restored = sections is not None
+    if sections is None:
+        checkpoint.save_request_scope(scope)
+        with planner_operation("author_structured_execution_contract"):
+            sections = author_request_structured_sections(
+                router, prompt, scope, media_paths=media_paths, budget=budget, checkpoint=checkpoint)
+        sections = design.normalize_structured_sections(sections)
+        checkpoint.save_sections(sections)
+    elif additions:
+        with planner_operation("recover_missing_request_features"):
+            sections = author_request_structured_sections(
+                router, prompt, {**scope, "requirements": additions},
+                media_paths=media_paths, budget=budget, checkpoint=checkpoint, initial_sections=sections)
+        checkpoint.save_scope_and_sections(scope, sections)
+    elif scope is not extracted:
+        checkpoint.save_request_scope(scope)
+    return scope, sections, restored

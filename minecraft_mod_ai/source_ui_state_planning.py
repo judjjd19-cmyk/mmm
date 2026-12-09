@@ -608,6 +608,31 @@ def _retain_original_action_dependencies(row, baseline, variables, bindings, *, 
         row[field] = list(dict.fromkeys([*row.get(field, ()), *inherited]))
 
 
+def _native_behavior_candidates(router, rows, claimed, record, event):
+    from .source_occurrence_integrity import occurrence_family, inspected_event_matches_original
+    candidates = [row for row in rows if row["behavior_id"] not in claimed
+                  and row["requirement_id"] == record["source_requirement_id"]
+                  and row.get("source_status", "grounded") == "grounded"
+                  and occurrence_family(row) in (None, event["family"])
+                  and (not row.get("event_binding") or
+                       inspected_event_matches_original(record, row["event_binding"]))]
+    # Reuse a single original occurrence only when the exact record
+    # includes its complete semantic transaction. Never replace an
+    # unrelated tick, precondition, or separate operation.
+    matching = {r["behavior_id"]: r for r in candidates}
+    exact = [r["behavior_id"] for r in candidates
+             if r.get("trigger") == record["trigger"]
+             and r.get("effects") == record["server_action"]["intent"]]
+    chosen = exact[0] if len(exact) == 1 else _select(router, {"native_occurrence": record, "original_behaviors": matching},
+        ["separate_action", *matching], name="native_interaction_occurrence_owner",
+        instruction=("Select the existing same-requirement behavior only if this exact "
+                     "native trigger and server effect cover its entire operation, including "
+                     "guards and effects. They must be the same physical activation, not "
+                     "merely the same gameplay feature. If separate, select separate_action. "
+                     "No UI command or unrelated tick may replace a physical interaction.")) if matching else "separate_action"
+    return [matching[chosen]] if chosen != "separate_action" else []
+
+
 def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
     """Insert missing UI behaviors BEFORE canonical reconciliation and jobs."""
     from .source_ui_callback_authoring import _independent_occurrence
@@ -644,28 +669,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         native = is_native_interaction(record)
         event = native_action_contract(record) if native else source_ui_callback(record, package=package)
         if native:
-            from .source_occurrence_integrity import occurrence_family, inspected_event_matches_original
-            candidates = [row for row in rows if row["behavior_id"] not in claimed
-                          and row["requirement_id"] == record["source_requirement_id"]
-                          and row.get("source_status", "grounded") == "grounded"
-                          and occurrence_family(row) in (None, event["family"])
-                          and (not row.get("event_binding") or
-                               inspected_event_matches_original(record, row["event_binding"]))]
-            # Reuse a single original occurrence only when the exact record
-            # includes its complete semantic transaction. Never replace an
-            # unrelated tick, precondition, or separate operation.
-            matching = {r["behavior_id"]: r for r in candidates}
-            exact = [r["behavior_id"] for r in candidates
-                     if r.get("trigger") == record["trigger"]
-                     and r.get("effects") == record["server_action"]["intent"]]
-            chosen = exact[0] if len(exact) == 1 else _select(router, {"native_occurrence": record, "original_behaviors": matching},
-                ["separate_action", *matching], name="native_interaction_occurrence_owner",
-                instruction=("Select the existing same-requirement behavior only if this exact "
-                             "native trigger and server effect cover its entire operation, including "
-                             "guards and effects. They must be the same physical activation, not "
-                             "merely the same gameplay feature. If separate, select separate_action. "
-                             "No UI command or unrelated tick may replace a physical interaction.")) if matching else "separate_action"
-            candidates = [matching[chosen]] if chosen != "separate_action" else []
+            candidates = _native_behavior_candidates(router, rows, claimed, record, event)
         else:
             candidates = [row for row in rows if row["behavior_id"] not in claimed
                 and not _independent_occurrence(row, {**event, "source_ui_record": record})

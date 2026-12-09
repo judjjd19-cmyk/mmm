@@ -43,6 +43,11 @@ def canonical_json_sha256(value: Any) -> str:
     return "sha256:" + digest.hexdigest()
 
 
+def canonical_json_hex_digest(value: Any) -> str:
+    """The historical unprefixed digest of the same canonical JSON bytes."""
+    return canonical_json_sha256(value).removeprefix("sha256:")
+
+
 def validate_canonical_json(value: Any) -> None:
     for _ in iter_canonical_json(value):
         pass

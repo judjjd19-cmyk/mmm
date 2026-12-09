@@ -130,6 +130,46 @@ def bind_worksheet_occurrence_contracts(plan):
     return replace(plan, request_scope=updated)
 
 
+def _behavior_messages(scope, requirement, source_text, remaining, prior):
+    parent, statement = requirement['requirement_id'], requirement['statement']
+    return [{"role": "system", "content": (
+        "Implement the CURRENT approved canonical requirement (statement) as "
+        "independently observable Minecraft behaviors. The original source_text "
+        "is the provenance anchor; several requirements may share the same quote. "
+        "Do not re-plan sibling requirements merely because their words occur in "
+        "source_text. An approved requirement may specify a necessary behavior "
+        "not named literally in the original language; quote its actual supporting "
+        "source span and do not invent any further mechanics. Output one behavior "
+        "at a time, or status=complete when the CURRENT requirement has no further "
+        "independent behavior. Never paraphrase previously output behavior as new work. "
+        "Keep atomic transactions together, and do not invent mechanics. "
+        "Use a contiguous quote from source_text, allowing different "
+        "whitespace. Shared quotes are permitted for distinct actions. "
+        "Use the approved statement and previous behaviors for semantic coverage; "
+        "remaining_source_text is original provenance, not a new assigned feature. "
+        "If there is no new action, return status=complete, not a duplicate. "
+        "Use approved_worksheet_occurrences as the actual approved activation "
+        "and effect contract. Do not change a player-activated operation into "
+        "an automatic one, or a recurring lifecycle operation into a one-time "
+        "interaction. Emit different physical activations as distinct behaviors. "
+        "The concrete interaction trigger and effect or lifecycle boundary "
+        "determine semantics; a coarse integration event label is not authority "
+        "to introduce an unrelated event. Retain complete guards and effects. "
+        "Do not write code.")},
+        {"role": "user", "content": json.dumps({
+            "requirement_id": parent,
+            "statement": statement,
+            "source_text": source_text,
+            "source_recovery": bool(requirement.get("source_recovery")),
+            "approved_worksheet_occurrences": scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, []),
+            "remaining_source_text": [item[2] for item in remaining],
+            # The host keeps the entire accepted requirement ledger.
+            # Dropping entries after 16 made later decisions forget
+            # already claimed source spans and rediscover old actions.
+            "previous_behaviors": prior,
+        }, ensure_ascii=False)}]
+
+
 def author_behavior_requirements(scope, router, *, checkpoint=None):
     result = []
     saved = scope.get("behavior_requirements")
@@ -195,42 +235,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
         # context and execution budget, not a source-word formula, bound work.
         while True:
             remaining = list(_unclaimed_source(source_text, anchored))
-            messages = [{"role": "system", "content": (
-                "Implement the CURRENT approved canonical requirement (statement) as "
-                "independently observable Minecraft behaviors. The original source_text "
-                "is the provenance anchor; several requirements may share the same quote. "
-                "Do not re-plan sibling requirements merely because their words occur in "
-                "source_text. An approved requirement may specify a necessary behavior "
-                "not named literally in the original language; quote its actual supporting "
-                "source span and do not invent any further mechanics. Output one behavior "
-                "at a time, or status=complete when the CURRENT requirement has no further "
-                "independent behavior. Never paraphrase previously output behavior as new work. "
-                "Keep atomic transactions together, and do not invent mechanics. "
-                "Use a contiguous quote from source_text, allowing different "
-                "whitespace. Shared quotes are permitted for distinct actions. "
-                "Use the approved statement and previous behaviors for semantic coverage; "
-                "remaining_source_text is original provenance, not a new assigned feature. "
-                "If there is no new action, return status=complete, not a duplicate. "
-                "Use approved_worksheet_occurrences as the actual approved activation "
-                "and effect contract. Do not change a player-activated operation into "
-                "an automatic one, or a recurring lifecycle operation into a one-time "
-                "interaction. Emit different physical activations as distinct behaviors. "
-                "The concrete interaction trigger and effect or lifecycle boundary "
-                "determine semantics; a coarse integration event label is not authority "
-                "to introduce an unrelated event. Retain complete guards and effects. "
-                "Do not write code.")},
-                {"role": "user", "content": json.dumps({
-                    "requirement_id": parent,
-                    "statement": statement,
-                    "source_text": source_text,
-                    "source_recovery": bool(requirement.get("source_recovery")),
-                    "approved_worksheet_occurrences": scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, []),
-                    "remaining_source_text": [item[2] for item in remaining],
-                    # The host keeps the entire accepted requirement ledger.
-                    # Dropping entries after 16 made later decisions forget
-                    # already claimed source spans and rediscover old actions.
-                    "previous_behaviors": prior,
-                }, ensure_ascii=False)}]
+            messages = _behavior_messages(scope, requirement, source_text, remaining, prior)
             def validate_source_before_publication(candidate):
                 row = _validate_native_arguments(candidate, _BEHAVIOR_SCHEMA)
                 if row["status"] != "behavior":

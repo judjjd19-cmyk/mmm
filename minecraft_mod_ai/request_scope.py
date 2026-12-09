@@ -543,3 +543,76 @@ def request_scope_context(scope: Mapping[str, Any]) -> str:
         + "\nA worksheet concern is a bounded supporting view. It cannot exclude "
         "features that belong to another subsystem. Use complete compact sentences.\n"
     )
+
+
+def _coverage_call(router, budget, stage, payload, instructions, schema):
+    if budget is not None:
+        budget.consume("request_scope." + stage)
+    from .fixed_template_generation import _validate_native_arguments
+    result = router.generate_structured_data(
+        "planner", [{"role": "system", "content": instructions},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False,
+                                                             separators=(",", ":"))}],
+        data_name=stage, parameters=schema)
+    return _validate_native_arguments(result, schema)
+
+
+def _propose_coverage_feature(router, budget, payload):
+    return _coverage_call(router, budget, "request_scope_semantic_coverage", payload,
+        "Independently compare ALL requested actions, conditions and outcomes "
+        "in the original source page against the actual MEANING of the approved "
+        "feature statements. A broad quote, a matching word, a resource noun, "
+        "or a related prerequisite is NOT proof that an action is implemented. "
+        "Do not count a planned input or result as a distinct requested operation. "
+        "Return status=feature for ONE genuinely missing independently actionable "
+        "user requirement, with a compact faithful statement, search_query, role "
+        "and the narrowest verbatim contiguous source_quote in this page. Preserve "
+        "shared constraints from the original source. Never invent a mechanic, "
+        "replace an approved feature, or repeat a rejected candidate. "
+        "Return status=complete with empty statement, search_query and source_quote "
+        "only if every requested operation is represented and remaining words "
+        "are context or constraints rather than missing independent work.",
+        _FEATURE_SCHEMA)
+
+
+def _verify_coverage_feature(router, budget, payload, candidate):
+    verification_schema = {"type": "object", "properties": {
+        "decision": {"type": "string", "enum": ["missing_required", "already_covered_or_unsupported"]}},
+        "required": ["decision"], "additionalProperties": False}
+    verification = _coverage_call(router, budget, "request_scope_missing_feature_verification",
+        {**payload, "candidate": dict(candidate)},
+        "Verify this proposed addition independently from the extraction. "
+        "Approve only if the original source expressly requests this operation "
+        "and none of the approved statements already implement its meaning. "
+        "Do not approve an optional enhancement, paraphrase, condition alone, "
+        "or a new mechanic. The quote alone is insufficient evidence.",
+        verification_schema)
+    return verification["decision"] == "missing_required"
+
+
+def review_request_scope(router, prompt, scope, *, budget=None):
+    """Bind the pure coverage frontier to the existing request-authoring services."""
+    from functools import partial
+    from .request_scope_coverage import CoverageServices, needs_request_scope_review
+    from .request_scope_coverage import review_request_scope as reconcile
+    if not needs_request_scope_review(scope, prompt):
+        return scope
+    index = None
+    attempted = False
+
+    def create_record(start, chunk, row):
+        nonlocal index, attempted
+        if not attempted:
+            attempted = True
+            try:
+                index = _template_rag()
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                index = None
+        return _feature_record(prompt, start, chunk, row, index)
+
+    return reconcile(prompt, scope, services=CoverageServices(
+        pages=_request_chunks,
+        propose=partial(_propose_coverage_feature, router, budget),
+        verify=partial(_verify_coverage_feature, router, budget),
+        valid_candidate=_new_feature, create_record=create_record,
+    ))

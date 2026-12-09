@@ -105,12 +105,7 @@ class CompleteGameDesignPlanner:
         deterministic_module_kinds: Sequence[str] | frozenset[str] | None = None,
     ) -> AuthoredPlan:
         """Write the design itself; no schema, critic, evidence or production gate."""
-        from .planner_operation import planner_operation
-
-        from .authored_structured_design import (
-            normalize_structured_sections,
-            render_structured_sections,
-        )
+        from .authored_structured_design import render_structured_sections
         from .planner_budget import PlannerBudget
 
         # Every planner loop is host-bounded at its own structural boundary.
@@ -144,56 +139,10 @@ class CompleteGameDesignPlanner:
         )
         self.active_planning_checkpoint = checkpoint.path if checkpoint.enabled else None
         self.planning_recovery_archive = None
-        from .request_scope import author_request_scope, request_scope_context
-
-        from .request_scope_coverage import review_request_scope, new_request_features
-
-        cached_scope = checkpoint.load_request_scope()
-        extracted = (cached_scope if cached_scope is not None else
-                     author_request_scope(self.router, prompt, budget=budget))
-        request_scope = review_request_scope(self.router, prompt, extracted, budget=budget)
-        added_features = new_request_features(extracted, request_scope)
-        structured_sections = checkpoint.load_sections() if cached_scope is not None else None
-        if structured_sections is not None:
-            try:
-                structured_sections = normalize_structured_sections(structured_sections)
-                # A full-plan checkpoint can bypass feature/section
-                # validation. Recheck every evidence-bound concern against
-                # host policy, not a one-off hard-coded external API field.
-                from .task_template_catalog import has_unevidenced_design_bindings
-                if has_unevidenced_design_bindings(structured_sections):
-                    raise ValueError(
-                        "PLAN_CHECKPOINT_UNVERIFIED_EXTERNAL_BINDINGS"
-                    )
-                print("PLAN_CHECKPOINT: restored structured design", flush=True)
-            except ValueError:
-                # Never resume from a stale or invalid authored design record.
-                checkpoint.clear_sections()
-                structured_sections = None
-        restored_sections = structured_sections is not None
-        if structured_sections is None:
-            checkpoint.save_request_scope(request_scope)
-            with planner_operation("author_structured_execution_contract"):
-                from .request_structured_design import author_request_structured_sections
-
-                structured_sections = author_request_structured_sections(
-                    self.router, prompt, request_scope,
-                    media_paths=media_paths, budget=budget, checkpoint=checkpoint,
-                )
-            structured_sections = normalize_structured_sections(structured_sections)
-            checkpoint.save_sections(structured_sections)
-        elif added_features:
-            with planner_operation("recover_missing_request_features"):
-                from .request_structured_design import author_request_structured_sections
-
-                structured_sections = author_request_structured_sections(
-                    self.router, prompt, {**request_scope, "requirements": added_features},
-                    media_paths=media_paths, budget=budget, checkpoint=checkpoint,
-                    initial_sections=structured_sections,
-                )
-            checkpoint.save_scope_and_sections(request_scope, structured_sections)
-        elif request_scope is not extracted:
-            checkpoint.save_request_scope(request_scope)
+        from .request_scope import request_scope_context
+        from .request_structured_design import load_or_author_reviewed_design
+        request_scope, structured_sections, restored_sections = load_or_author_reviewed_design(
+            self.router, prompt, media_paths=media_paths, budget=budget, checkpoint=checkpoint)
 
         print("PLANNER_STAGE_COST: " + json.dumps({
             "stage": "author_design",
@@ -529,14 +478,9 @@ class CompleteGameDesignPlanner:
         media_paths: Sequence[str | Path] = (),
         existing_input_sha256: str = "",
     ) -> CompleteProposal:
-        from .authored_production import compile_authored_design
-
         if not isinstance(prompt, AuthoredPlan):
             raise TypeError("compile_for_production requires AuthoredPlan")
-        from .request_scope_coverage import (
-            recover_plan_request_scope, RequestScopeRepairRequired,
-            new_request_features, unresolved_feedback_key,
-        )
+        from .request_structured_design import recover_plan_request_scope
         from .planner_budget import PlannerBudget
 
         # Old proposals may have a fully quoted source but an omitted action.
@@ -598,7 +542,18 @@ class CompleteGameDesignPlanner:
                 # Only an exact host-owned receipt can reuse the old typed IR
                 # without another semantic model call on the same source.
                 assert_supported_transfer_coverage(plan.structured_sections)
+        return self._compile_reviewed_plan(plan, bound_adapter, existing_input_sha256)
+
+    def _compile_reviewed_plan(self, plan, bound_adapter, existing_input_sha256):
+        from .authored_production import compile_authored_design
         from .prepared_plan_snapshot import persist_prepared_plan
+        from .request_scope_coverage import (
+            RequestScopeRepairRequired, new_request_features, unresolved_feedback_key,
+        )
+        from .request_structured_design import recover_plan_request_scope
+        from .planner_budget import PlannerBudget
+        from .production_backend_preflight import assert_resource_content_target_viable
+
         attempted_feedback = set()
         while True:
             if not plan.typed_plan_ir:
