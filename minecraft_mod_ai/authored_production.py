@@ -1190,7 +1190,8 @@ def compile_authored_design(
     # resolved, and carry the same immutable scope into downstream receipts.
     if plan.request_scope.get("requirements"):
         from dataclasses import replace
-        from .construction_planner import bind_behavior_scope
+        from .construction_planner import bind_behavior_scope, bind_worksheet_occurrence_contracts
+        plan = bind_worksheet_occurrence_contracts(plan)
         from .construction_owned_source_remainders import (
             restore_owned_source_remainders, reconcile_owned_source_remainders,
         )

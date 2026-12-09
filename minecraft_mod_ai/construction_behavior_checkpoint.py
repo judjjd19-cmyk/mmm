@@ -62,6 +62,8 @@ class BehaviorPlanningCheckpoint:
             "requirements": scope.get("requirements"),
             "model_id": model_id,
         }
+        if scope.get("approved_worksheet_occurrences"):
+            context["approved_worksheet_occurrences"] = scope["approved_worksheet_occurrences"]
         self._prompt = context["prompt"]
         self._requirements = context["requirements"]
         self._model_id = context["model_id"]

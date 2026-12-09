@@ -130,3 +130,20 @@ def test_late_unresolved_source_feedback_cannot_be_replayed_as_new_work():
          "source_status": "source_preserved_unresolved"},
     ]
     assert coverage.unresolved_feedback_key(scope) == ("요리하는",)
+
+def test_behavior_checkpoint_contract_changes_with_approved_activation():
+    from minecraft_mod_ai.construction_planner import bind_worksheet_occurrence_contracts, WORKSHEET_OCCURRENCES
+    scope = scope_fixture()
+    scope["behavior_requirements"] = [{"behavior_id": "wrong-auto"}]
+    owner = scope["requirements"][1]["requirement_id"]
+    record = {"source_requirement_id": owner, "trigger": "Player right-clicks the mature block",
+              "server_action": {"intent": "Remove crop and deliver harvested item", "inputs": []}}
+    plan = AuthoredPlan(PROMPT, "Approved worksheet", request_scope=scope,
+                        structured_sections={"resources_and_ui": {"specification": {"interactions": [record]}}})
+    bound = bind_worksheet_occurrence_contracts(plan)
+    assert "behavior_requirements" not in bound.request_scope
+    assert bound.request_scope[WORKSHEET_OCCURRENCES][owner] == [
+        {"concern": "resources_and_ui.interactions", "record": {
+            "trigger": record["trigger"], "server_action": record["server_action"]["intent"]}}]
+    assert bind_worksheet_occurrence_contracts(bound) is bound
+    assert plan.request_scope["behavior_requirements"] == [{"behavior_id": "wrong-auto"}]

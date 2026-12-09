@@ -83,6 +83,53 @@ class _InvalidGroundedBehaviorDecision(ValueError):
         self.result = dict(result)
 
 
+WORKSHEET_OCCURRENCES = "approved_worksheet_occurrences"
+
+
+def bind_worksheet_occurrence_contracts(plan):
+    """Pin approved activation/effect records before deriving behavior owners.
+
+    A scope-only checkpoint cannot establish that an automatic operation was
+    approved when the worksheet actually requires a player's action.
+    """
+    from copy import deepcopy
+    from dataclasses import replace
+
+    scope = plan.request_scope
+    owners = {r["requirement_id"] for r in scope.get("requirements", ())}
+    contracts = {}
+    fields = {
+        ("resources_and_ui", "interactions"): ("trigger", "server_action"),
+        ("integration", "entry_points"): ("trigger", "boundary"),
+        ("behavior_contract", "entry_conditions"): (),
+        ("behavior_contract", "ordering_and_timing"): (),
+        ("behavior_contract", "outputs"): ("name", "side_effect"),
+        ("state_model", "updates"): ("trigger",),
+        ("state_model", "transitions"): ("trigger",),
+    }
+    for (section, concern), selected in fields.items():
+        rows = plan.structured_sections.get(section, {}).get("specification", {}).get(concern, ())
+        for row in rows:
+            if not isinstance(row, dict) or row.get("source_requirement_id") not in owners:
+                continue
+            owner = row["source_requirement_id"]
+            record = {key: deepcopy(value) for key, value in row.items()
+                      if key != "source_requirement_id" and (not selected or key in selected)}
+            if isinstance(record.get("server_action"), dict):
+                record["server_action"] = record["server_action"].get("intent", "")
+            contracts.setdefault(owner, []).append({
+                "concern": section + "." + concern, "record": record})
+    if not contracts or scope.get(WORKSHEET_OCCURRENCES) == contracts:
+        return plan
+    updated = deepcopy(scope)
+    for key in ("behavior_requirements", "behavior_state_bindings",
+                "source_ui_behavior_plan", "behavior_source_remainders",
+                "behavior_owned_source_remainders", "behavior_state_scope_joins"):
+        updated.pop(key, None)
+    updated[WORKSHEET_OCCURRENCES] = contracts
+    return replace(plan, request_scope=updated)
+
+
 def author_behavior_requirements(scope, router, *, checkpoint=None):
     result = []
     saved = scope.get("behavior_requirements")
@@ -164,12 +211,20 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
                 "Use the approved statement and previous behaviors for semantic coverage; "
                 "remaining_source_text is original provenance, not a new assigned feature. "
                 "If there is no new action, return status=complete, not a duplicate. "
+                "Use approved_worksheet_occurrences as the actual approved activation "
+                "and effect contract. Do not change a player-activated operation into "
+                "an automatic one, or a recurring lifecycle operation into a one-time "
+                "interaction. Emit different physical activations as distinct behaviors. "
+                "The concrete interaction trigger and effect or lifecycle boundary "
+                "determine semantics; a coarse integration event label is not authority "
+                "to introduce an unrelated event. Retain complete guards and effects. "
                 "Do not write code.")},
                 {"role": "user", "content": json.dumps({
                     "requirement_id": parent,
                     "statement": statement,
                     "source_text": source_text,
                     "source_recovery": bool(requirement.get("source_recovery")),
+                    "approved_worksheet_occurrences": scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, []),
                     "remaining_source_text": [item[2] for item in remaining],
                     # The host keeps the entire accepted requirement ledger.
                     # Dropping entries after 16 made later decisions forget
@@ -255,6 +310,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
             seen.add(identity)
             anchored.append((left, right))
             prior.append({"intent": intent, "source_quote": quote,
+                          "trigger": row["trigger"], "effects": row["effects"],
                           "source_start": left, "source_end": right})
             grounded_trigger, diagnostic = preserve_grounded_trigger(
                 row["trigger"], source_quote=quote, source_text=source_text)
