@@ -429,3 +429,67 @@ def test_wholly_unresolved_requirement_cannot_be_waived_by_overlapping_sibling(m
     assert bound["behavior_requirements"][1]["source_status"] == "source_preserved_unresolved"
     with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
         plan_construction_tasks(bound, (), {}, None)
+
+
+def _archived_behavior_graph(rows):
+    return {"_artifact_jobs": [{
+        "deterministic_inputs": {"_canonical_inputs": {
+            "event_callback_input": {"bindings": {
+                "construction_behaviors_json": json.dumps(rows),
+            }},
+        }},
+    }]}
+
+
+def test_archived_execution_graph_detects_only_actual_unresolved_callback_bindings():
+    from minecraft_mod_ai.construction_source_remainders import needs_source_remainder_recompile
+    unresolved = {"behavior_id": "raw", "source_status": "source_preserved_unresolved"}
+    grounded = {"behavior_id": "real", "source_status": "grounded"}
+    assert needs_source_remainder_recompile(_archived_behavior_graph([grounded, unresolved]))
+    good = _archived_behavior_graph([grounded])
+    good["authored_plan"] = {"request_scope": {"behavior_source_remainders": [
+        {"source_behavior": unresolved}]}}
+    assert not needs_source_remainder_recompile(good)
+
+
+def test_archived_unresolved_callback_graph_reenters_authored_planning(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import api
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+
+    raw = {"behavior_id": "raw", "source_status": "source_preserved_unresolved"}
+    design = _archived_behavior_graph([raw])
+    design["authored_plan"] = {"request_scope": {"behavior_requirements": [raw]}}
+    original = SimpleNamespace(game_design=design, requested_prompt="seasonal mod",
+                               existing_input_sha256="original-input")
+    authored = SimpleNamespace(requested_prompt=original.requested_prompt,
+                               media_paths=("original.png",))
+    monkeypatch.setattr(AuthoredPlan, "from_dict", staticmethod(lambda data: authored))
+    compiled = object()
+    calls = []
+
+    def compile_for_production(plan, **kwargs):
+        calls.append((plan, kwargs))
+        return compiled
+
+    session = SimpleNamespace(planner=SimpleNamespace(
+        compile_for_production=compile_for_production))
+    assert api._production_proposal(session, original) is compiled
+    assert calls == [(authored, {"media_paths": authored.media_paths,
+                                 "existing_input_sha256": "original-input"})]
+
+
+def test_anchored_wholly_unresolved_feature_is_not_a_legacy_heading():
+    from minecraft_mod_ai.authored_feature_implementation import compile_request_feature_jobs
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+
+    scope = _scope("Collect minerals")
+    parent = scope["requirements"][0]
+    parent["statement"] = scope["requested_prompt"]
+    rows = author_behavior_requirements(scope, PageRouter([_page(status="complete")]))
+    scope["behavior_requirements"] = [row.to_dict() for row in rows]
+    plan = AuthoredPlan(scope["requested_prompt"], "Saved", request_scope=scope)
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
+        compile_request_feature_jobs(plan, adapter=object(), mod_id="test",
+                                     package_name="test.mod", content_modules=(),
+                                     content_jobs=(), platform_work=())

@@ -143,3 +143,26 @@ def reconcile_source_remainders(scope, behaviors, router):
     if audit:
         scope[AUDIT_KEY] = audit
     return tuple(result)
+
+def needs_source_remainder_recompile(design):
+    """Detect stale executable bindings in an archived CompleteProposal.
+
+    Inspect canonical input bindings, not arbitrary occurrences of the status
+    string in documentation or the preserved source audit. A saved execution
+    graph bypasses behavior planning unless the API explicitly re-lowers it.
+    """
+    for job in design.get("_artifact_jobs") or ():
+        canonical = (job.get("deterministic_inputs") or {}).get("_canonical_inputs") or {}
+        for item in canonical.values():
+            if not isinstance(item, dict):
+                continue
+            bindings = item.get("bindings") or {}
+            raw = bindings.get("construction_behaviors_json")
+            if raw is None:
+                continue
+            rows = json.loads(raw)
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("CONSTRUCTION_BEHAVIOR_LEDGER_INVALID")
+            if any(row.get("source_status") == "source_preserved_unresolved" for row in rows):
+                return True
+    return False

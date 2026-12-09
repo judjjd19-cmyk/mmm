@@ -375,10 +375,20 @@ def _production_proposal(
         # reuse its unchecked derived loot/relations as an approved graph.
         # Recompile the saved authored design, not the user's original prompt.
         from .content_relation_adjudication import needs_relation_audit
+        from .construction_source_remainders import needs_source_remainder_recompile
         authored = proposal.game_design.get("authored_plan")
-        if isinstance(authored, dict) and needs_relation_audit(authored.get("content_design")):
-            print("RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state", flush=True)
+        stale_remainders = needs_source_remainder_recompile(proposal.game_design)
+        if stale_remainders and not isinstance(authored, dict):
+            raise ValueError("RECOVERY_SOURCE_REMAINDER_AUTHORED_PLAN_REQUIRED")
+        stale_relations = isinstance(authored, dict) and needs_relation_audit(authored.get("content_design"))
+        if stale_relations or stale_remainders:
+            if stale_relations:
+                print("RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state", flush=True)
+            if stale_remainders:
+                print("RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan", flush=True)
             saved = AuthoredPlan.from_dict(authored)
+            if saved.requested_prompt != proposal.requested_prompt:
+                raise ValueError("RECOVERY_AUTHORED_PROMPT_MISMATCH")
             compiled = session.planner.compile_for_production(
                 saved, media_paths=saved.media_paths,
                 existing_input_sha256=proposal.existing_input_sha256,
