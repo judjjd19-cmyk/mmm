@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 
-from minecraft_mod_ai import llama_exact_context
+from minecraft_mod_ai import llama_exact_context, llama_stream_efficiency_contract
 from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
 from minecraft_mod_ai.model_adapters import llama_cpp_adapter
 from minecraft_mod_ai.model_adapters.base import AdapterConfig
@@ -20,7 +21,13 @@ def native_transport(monkeypatch):
         role="coder", adapter="llama_cpp", model_id="MiMo", max_new_tokens=8192,
         max_context=32768, extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
     ))
-    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    # With native tuning installed, the managed adapter can use strict SSE
+    # instead of the completion helper. Both transports use this exact fixture
+    # endpoint, so neither can bootstrap or download a real model.
+    endpoint = "http://127.0.0.1:18912/v1"
+    monkeypatch.setenv("LLAMA_SERVER_URL", endpoint)
+    monkeypatch.delenv("MMM_LLAMA_AUXILIARY_TELEMETRY", raising=False)
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: endpoint)
     monkeypatch.setattr(llama_exact_context, "capacity_safe_payload",
                         lambda _url, payload, **_kwargs: dict(payload))
 
@@ -33,6 +40,24 @@ def native_transport(monkeypatch):
                 raise failure
             return {"content": json.dumps({"implementation": body})}
 
+        class StreamResponse:
+            status_code = 200
+
+            def __init__(self, response):
+                self.response = response
+
+            def iter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"delta": self.response}]})
+                yield "data: [DONE]"
+
+        class Client:
+            @contextmanager
+            def stream(self, method, url, *, json, timeout):
+                assert method == "POST" and url == endpoint + "/chat/completions"
+                assert json["stream"] is True
+                yield StreamResponse(native_completion(endpoint, json))
+
+        monkeypatch.setattr(llama_stream_efficiency_contract, "_client", lambda _url: Client())
         monkeypatch.setattr(llama_cpp_adapter, "_completion_message", native_completion)
         return DataRouter(adapter), requests
 
