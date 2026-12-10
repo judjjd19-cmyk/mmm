@@ -223,92 +223,105 @@ def _raise_context_pressure():
         raise RuntimeError('backend rejected exact context') from exc
 
 
-def test_context_pressure_recovers_without_spending_compiler_repair(monkeypatch, tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, '_evidence', lambda *a, **k: _large_api_context())
-    context['feature_work_order'] = {'acceptance': {'max_compiler_repair_attempts': 0}}
-    class PressureRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            if len(self.calls) == 1:
-                _raise_context_pressure()
-            return GOOD
-    router = PressureRouter([])
-    assert create(module, context, spec, router) == GOOD
-    assert len(router.calls) == 2
-    first = json.loads(router.calls[0][1][1]['content'])
-    retried = json.loads(router.calls[1][1][1]['content'])
-    assert first['requirement'] == retried['requirement'] == spec['requirement']
-    assert retried['target'] == context['target']
-    assert retried['feature_work_order'] == context['feature_work_order']
-    assert len(json.dumps(router.calls[1][1])) < len(json.dumps(router.calls[0][1]))
-    assert [row[0] for row in observations] == ['parsed', 'compiled', 'coverage']
+def _declaration_schema(fields=("name", "visibility")):
+    return {"type": "object", "properties": {
+        "name": {"type": "string", "maxLength": 32},
+        **({"visibility": {"type": "string", "enum": ["public", "private"]}}
+           if "visibility" in fields else {}),
+    }, "required": list(fields), "additionalProperties": False}
 
+
+def _declaration_task():
+    task = {"requirement": "Register the provider", "target": {"java_version": 21},
+            "feature_work_order": {"acceptance": {"max_compiler_repair_attempts": 0}}}
+    return [{"role": "user", "content": json.dumps(task)}]
+
+
+def _raise_declaration_boundary(kind, *, exhausted=False):
+    from minecraft_mod_ai.llama_finish_reason_contract import (
+        LlamaCompletionBoundaryError,
+        mark_context_recovery_exhausted,
+    )
+    cause = LlamaCompletionBoundaryError(
+        "structured declaration transport hit its limit", kind=kind,
+        partial_message={"content": '{"name":"unfinished'})
+    if exhausted:
+        mark_context_recovery_exhausted(cause)
+    raise RuntimeError("model backend rejected declaration") from cause
+
+
+class DeclarationBoundaryRouter:
+    def __init__(self, stop, *, fail_pages=False):
+        self.stop = stop
+        self.fail_pages = fail_pages
+        self.calls = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        assert role == "coder"
+        fields = tuple(parameters["properties"])
+        self.calls.append((data_name, messages, fields))
+        if len(self.calls) == 1 or self.fail_pages:
+            self.stop()
+        assert len(fields) == 1, "a retry must narrow the actual schema"
+        assert all("unfinished" not in row["content"] for row in messages)
+        return {field: {"name": "provider", "visibility": "public"}[field] for field in fields}
+
+
+def test_context_pressure_recovers_without_spending_compiler_repair(monkeypatch, tmp_path):
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
+    from minecraft_mod_ai.llama_finish_reason_contract import CONTEXT_PRESSURE
+
+    # Exercise the grouped progressive branch, where sending the full scalar
+    # group again would repeat the exact schema that ran out of context.
+    monkeypatch.setattr("minecraft_mod_ai.progressive_builds.progressive_builds_enabled", lambda: True)
+    task = _declaration_task()
+    router = DeclarationBoundaryRouter(lambda: _raise_declaration_boundary(CONTEXT_PRESSURE))
+    assert _one_structured_action(router, task, name="declare", schema=_declaration_schema()) == {
+        "name": "provider", "visibility": "public"}
+    assert [fields for _, _, fields in router.calls] == [("name", "visibility"), ("name",), ("visibility",)]
+    assert all(json.loads(task[0]["content"]) in [
+        json.loads(row["content"]) for row in messages
+        if row["role"] == "user" and row["content"].startswith("{")]
+        for _, messages, _ in router.calls)
+    assert not list(tmp_path.rglob("*.java"))
 
 
 def _raise_output_exhaustion():
-    from minecraft_mod_ai.llama_finish_reason_contract import (
-        LlamaCompletionBoundaryError, OUTPUT_EXHAUSTED)
-    try:
-        raise LlamaCompletionBoundaryError(
-            'native llama-server exhausted bounded output allowance',
-            kind=OUTPUT_EXHAUSTED,
-            partial_message={'content': 'package demo; public class ModUnit { /* unfinished'},
-            prompt_tokens=23824, completion_tokens=8944, max_tokens=8944)
-    except LlamaCompletionBoundaryError as exc:
-        raise RuntimeError('backend stopped before the Java source completed') from exc
+    from minecraft_mod_ai.llama_finish_reason_contract import OUTPUT_EXHAUSTED
+
+    _raise_declaration_boundary(OUTPUT_EXHAUSTED)
 
 
-def test_output_exhaustion_compacts_optional_api_once_without_accepting_partial(monkeypatch, tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, '_evidence', lambda *a, **k: _large_api_context())
-    context['feature_work_order'] = {'acceptance': {'max_compiler_repair_attempts': 0}}
+def test_output_exhaustion_compacts_optional_api_once_without_accepting_partial(monkeypatch):
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
 
-    class ExhaustingRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            if len(self.calls) == 1:
-                _raise_output_exhaustion()
-            return GOOD
-
-    router = ExhaustingRouter([])
-    assert create(module, context, spec, router) == GOOD
-    assert len(router.calls) == 2
-    assert len(json.dumps(router.calls[1][1])) < len(json.dumps(router.calls[0][1]))
-    assert all('unfinished' not in row['content'] for row in router.calls[1][1])
-    assert [row[0] for row in observations] == ['parsed', 'compiled', 'coverage']
+    monkeypatch.setattr("minecraft_mod_ai.progressive_builds.progressive_builds_enabled", lambda: False)
+    router = DeclarationBoundaryRouter(_raise_output_exhaustion)
+    assert _one_structured_action(router, _declaration_task(),
+                                  name="declare", schema=_declaration_schema()) == {
+        "name": "provider", "visibility": "public"}
+    assert [fields for _, _, fields in router.calls] == [("name", "visibility"), ("name",), ("visibility",)]
+    assert [name for name, _, _ in router.calls] == ["declare", "declare_name", "declare_visibility"]
 
 
-def test_output_exhaustion_is_not_retried_without_reducible_api(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
+def test_output_exhaustion_is_not_retried_without_reducible_api():
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
 
-    class ExhaustingRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            _raise_output_exhaustion()
-
-    router = ExhaustingRouter([])
-    with pytest.raises(RuntimeError, match='backend stopped before'):
-        create(module, context, spec, router)
+    router = DeclarationBoundaryRouter(_raise_output_exhaustion, fail_pages=True)
+    with pytest.raises(RuntimeError, match="model backend rejected declaration"):
+        _one_structured_action(router, _declaration_task(),
+                               name="declare", schema=_declaration_schema(("name",)))
     assert len(router.calls) == 1
-    assert not list((tmp_path / '.mmm' / 'construction_files').glob('*.json'))
 
 
-def test_output_exhaustion_has_only_one_recovery_even_if_api_can_shrink_again(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, '_evidence', lambda *a, **k: _large_api_context())
+def test_output_exhaustion_has_only_one_recovery_even_if_api_can_shrink_again(monkeypatch):
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
 
-    class ExhaustingRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            _raise_output_exhaustion()
-
-    router = ExhaustingRouter([])
-    with pytest.raises(RuntimeError, match='backend stopped before'):
-        create(module, context, spec, router)
-    assert len(router.calls) == 2
-    assert len(json.dumps(router.calls[1][1])) < len(json.dumps(router.calls[0][1]))
-    assert not list((tmp_path / '.mmm' / 'construction_files').glob('*.json'))
+    monkeypatch.setattr("minecraft_mod_ai.progressive_builds.progressive_builds_enabled", lambda: True)
+    router = DeclarationBoundaryRouter(_raise_output_exhaustion, fail_pages=True)
+    with pytest.raises(RuntimeError, match="model backend rejected declaration"):
+        _one_structured_action(router, _declaration_task(), name="declare", schema=_declaration_schema())
+    assert [fields for _, _, fields in router.calls] == [("name", "visibility"), ("name",)]
 
 
 def test_compiler_repairs_do_not_accumulate_old_source_and_api_history(monkeypatch, tmp_path):
@@ -384,45 +397,42 @@ def test_second_repair_retains_discovery_and_prior_verified_contracts(monkeypatc
     assert {'initialFactory', 'repairOne', 'repairTwo'} <= {row['name'] for row in matching[0]['members']}
 
 
-def test_context_recovery_never_retries_an_unchanged_mandatory_prompt(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-    class NoRoomRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            _raise_context_pressure()
-    router = NoRoomRouter([])
-    with pytest.raises(RuntimeError, match='backend rejected exact context'):
-        create(module, context, spec, router)
+def test_context_recovery_never_retries_an_unchanged_mandatory_prompt():
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
+    from minecraft_mod_ai.llama_finish_reason_contract import CONTEXT_PRESSURE
+
+    router = DeclarationBoundaryRouter(lambda: _raise_declaration_boundary(CONTEXT_PRESSURE),
+                                       fail_pages=True)
+    with pytest.raises(RuntimeError, match="model backend rejected declaration"):
+        _one_structured_action(router, _declaration_task(),
+                               name="declare", schema=_declaration_schema(("name",)))
     assert len(router.calls) == 1
-    assert not list((tmp_path / '.mmm' / 'construction_files').glob('*.json'))
 
 
-def test_exhausted_canonical_context_recovery_is_not_started_again(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, '_evidence', lambda *a, **k: _large_api_context())
+def test_exhausted_canonical_context_recovery_is_not_started_again():
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
     from minecraft_mod_ai.llama_finish_reason_contract import (
-        LlamaCompletionBoundaryError, CONTEXT_PRESSURE, mark_context_recovery_exhausted)
-    error = LlamaCompletionBoundaryError('already handled', kind=CONTEXT_PRESSURE)
-    mark_context_recovery_exhausted(error)
-    class ExhaustedRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            raise error
-    router = ExhaustedRouter([])
-    with pytest.raises(LlamaCompletionBoundaryError, match='already handled'):
-        create(module, context, spec, router)
+        CONTEXT_PRESSURE,
+        context_recovery_exhausted,
+    )
+
+    router = DeclarationBoundaryRouter(lambda: _raise_declaration_boundary(
+        CONTEXT_PRESSURE, exhausted=True))
+    with pytest.raises(RuntimeError, match="model backend rejected declaration") as error:
+        _one_structured_action(router, _declaration_task(), name="declare", schema=_declaration_schema())
+    assert context_recovery_exhausted(error.value)
     assert len(router.calls) == 1
 
 
-def test_non_context_backend_error_is_not_retried(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-    class UnavailableRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            raise RuntimeError('server unavailable')
-    router = UnavailableRouter([])
-    with pytest.raises(RuntimeError, match='server unavailable'):
-        create(module, context, spec, router)
+def test_non_context_backend_error_is_not_retried():
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
+
+    def unavailable():
+        raise RuntimeError("server unavailable")
+
+    router = DeclarationBoundaryRouter(unavailable)
+    with pytest.raises(RuntimeError, match="server unavailable"):
+        _one_structured_action(router, _declaration_task(), name="declare", schema=_declaration_schema())
     assert len(router.calls) == 1
 
 
@@ -495,60 +505,89 @@ def test_feature_entrypoint_keeps_gameplay_api_intent(monkeypatch, tmp_path):
 
 def _raise_repeated_stream_output():
     from minecraft_mod_ai.llama_completion_liveness_contract import LlamaDegenerateOutputError
-    try:
-        raise LlamaDegenerateOutputError(
-            "LLAMA_DEGENERATE_REPEATED_OUTPUT: repeated 87-character pattern")
-    except LlamaDegenerateOutputError as exc:
-        raise RuntimeError("wrapped model stream failed") from exc
+    from minecraft_mod_ai.model_adapters.base import ModelBackendError
+
+    cause = LlamaDegenerateOutputError(
+        "LLAMA_DEGENERATE_REPEATED_OUTPUT: repeated 87-character pattern")
+    raise ModelBackendError(role="coder", model_id="test", cause=cause) from cause
 
 
-def test_repeated_stream_decoding_retries_only_with_reduced_evidence(monkeypatch, tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, '_evidence', lambda *a, **k: _large_api_context())
+class ScopedMemberStreamRouter:
+    supports_java_source_frame = True
 
-    class RepeatingRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            if len(self.calls) == 1:
-                _raise_repeated_stream_output()
-            return GOOD
+    def __init__(self, replies):
+        self.replies = iter(replies)
+        self.calls = []
 
-    router = RepeatingRouter([])
-    assert create(module, context, spec, router) == GOOD
+    def generate_structured_data(self, role, messages, *, data_name, parameters, java_source_frame):
+        self.calls.append((data_name, messages, parameters, java_source_frame))
+        assert role == "coder"
+        assert parameters["required"] == ["implementation"]
+        assert parameters["additionalProperties"] is False
+        reply = next(self.replies)
+        if callable(reply):
+            reply()
+        return {"implementation": reply}
+
+    def generate_text(self, *args, **kwargs):
+        pytest.fail("Raw file text must never be requested for this member")
+
+
+def _author_streamed_member(tmp_path, router):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+
+    spec = {"language": "java", "target_path": "src/main/java/demo/ModUnit.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    frame = {"kind": "method", "prefix": "private int value() {\n", "suffix": "\n}"}
+    messages = [{"role": "user", "content": json.dumps({
+        "requirement": "Return the saved code", "response_source_frame": frame})}]
+    journaled = JournaledConstructionRouter(router, tmp_path, spec, context)
+    return author_scoped_source_body(
+        journaled, messages, data_name="streamed_value", frame=frame, require_effect=False)
+
+
+def test_repeated_stream_decoding_switches_to_bounded_recovery_with_immutable_frame(tmp_path):
+    router = ScopedMemberStreamRouter([_raise_repeated_stream_output, "return 7;"])
+    result = _author_streamed_member(tmp_path, router)
+    assert result == "private int value() {\nreturn 7;\n}"
+    first, recovery = router.calls
+    assert first[3].get("decode_recovery") is not True
+    assert recovery[3]["decode_recovery"] is True
+    assert recovery[3]["prefix"] == first[3]["prefix"]
+    diagnostic = json.loads(recovery[1][-1]["content"])
+    assert "MEMBER_DECODE_REPEATED" in diagnostic["diagnostic"]
+    assert diagnostic["previous_implementation"] is None
+    replay = ScopedMemberStreamRouter([])
+    assert _author_streamed_member(tmp_path, replay) == result
+    assert replay.calls == []
+
+
+def test_repeated_stream_followed_by_invalid_member_fails_atomically(tmp_path):
+    invalid = "public int value() { return 13; }"
+    router = ScopedMemberStreamRouter([_raise_repeated_stream_output, invalid, invalid])
+    with pytest.raises(ValueError):
+        _author_streamed_member(tmp_path, router)
+    assert len(router.calls) == 3
+    assert router.calls[1][3]["decode_recovery"] is True
+    assert router.calls[2][3].get("decode_recovery") is not True
+    # The rejected field/method cannot be replayed as a published answer.
+    success = ScopedMemberStreamRouter(["return 7;"])
+    assert _author_streamed_member(tmp_path, success) == "private int value() {\nreturn 7;\n}"
+    assert len(success.calls) == 1
+
+
+def test_repeated_stream_recovery_never_replays_unbounded(tmp_path):
+    from minecraft_mod_ai.model_adapters.base import ModelBackendError
+
+    router = ScopedMemberStreamRouter([_raise_repeated_stream_output] * 2)
+    with pytest.raises(ModelBackendError, match="LLAMA_DEGENERATE_REPEATED_OUTPUT"):
+        _author_streamed_member(tmp_path, router)
     assert len(router.calls) == 2
-    assert len(json.dumps(router.calls[1][1])) < len(json.dumps(router.calls[0][1]))
-    assert [entry[0] for entry in observations] == ['parsed', 'compiled', 'coverage']
-
-
-def test_repeated_stream_without_reducible_api_fails_atomically(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-
-    class RepeatingRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            _raise_repeated_stream_output()
-
-    router = RepeatingRouter([])
-    with pytest.raises(RuntimeError, match="wrapped model stream failed"):
-        create(module, context, spec, router)
-    assert len(router.calls) == 1
-    assert not list((tmp_path / '.mmm' / 'construction_files').glob('*.json'))
-
-
-def test_repeated_stream_recovery_never_replays_unbounded(monkeypatch, tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, '_evidence', lambda *a, **k: _large_api_context())
-
-    class RepeatingRouter(Router):
-        def generate_text(self, role, messages, **kwargs):
-            self.calls.append((role, list(messages), kwargs))
-            _raise_repeated_stream_output()
-
-    router = RepeatingRouter([])
-    with pytest.raises(RuntimeError, match="wrapped model stream failed"):
-        create(module, context, spec, router)
-    assert len(router.calls) == 2
-    assert not list((tmp_path / '.mmm' / 'construction_files').glob('*.json'))
+    assert router.calls[1][3]["decode_recovery"] is True
+    later = ScopedMemberStreamRouter(["return 3;"])
+    assert _author_streamed_member(tmp_path, later) == "private int value() {\nreturn 3;\n}"
+    assert len(later.calls) == 1
 
 
 def test_registry_leaf_queries_true_action_not_generic_implement(monkeypatch, tmp_path):

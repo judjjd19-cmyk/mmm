@@ -129,22 +129,37 @@ def _one_structured_action(
                 )
     # Give the model the entire coherent declaration first. Split only when
     # the real context/output boundary says this particular request cannot fit.
-    if page_structure:
+    pageable = len(properties) > 1 or any(
+        isinstance(field, Mapping) and field.get("type") in {"object", "array"}
+        for field in properties.values()
+    )
+    if page_structure and pageable:
         from .llama_finish_reason_contract import (
-            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+            CONTEXT_PRESSURE,
+            OUTPUT_EXHAUSTED,
+            completion_boundary_kind,
         )
         try:
             return _one_structured_action(router, messages, name=name, schema=schema,
                                           page_structure=False)
         except Exception as exc:
-            boundary = completion_boundary_error(exc)
-            if boundary is None or boundary.kind not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}:
+            # A lower-level transport may already have exhausted the one
+            # allowed context recovery. Never restart it at this boundary.
+            if completion_boundary_kind(exc) not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}:
                 raise
     # Legacy paging remains a transport fallback for genuinely oversized
     # declarations; it is not the normal authoring protocol.
     if page_structure and len(properties) > 1:
         from .progressive_builds import progressive_builds_enabled
-        if progressive_builds_enabled():
+        def scalar_property(child):
+            return (isinstance(child, Mapping)
+                    and (child.get("type") in {"string", "integer", "number", "boolean"}
+                         or "const" in child))
+
+        scalar_group_size = 4
+        grouped = progressive_builds_enabled()
+        if grouped and not (len(properties) <= scalar_group_size
+                            and all(scalar_property(child) for child in properties.values())):
             # A nested Java declaration has multiple tiny scalar attributes.
             # Calling the 9B coder once per boolean/name/type causes excessive
             # prompt replay. Fill a few bounded scalar slots per closed page;
@@ -169,10 +184,8 @@ def _one_structured_action(
                 merged.update(result)
 
             for field, child in properties.items():
-                if (isinstance(child, Mapping)
-                        and (child.get("type") in {"string", "integer", "number", "boolean"}
-                             or "const" in child)):
-                    if len(scalar_page) == 4:
+                if scalar_property(child):
+                    if len(scalar_page) == scalar_group_size:
                         flush_scalars()
                     scalar_page[field] = child
                     continue
