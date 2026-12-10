@@ -361,8 +361,25 @@ jobs:
       - name: Reproduce Colab EULA and actual Gradle pipeline
         timeout-minutes: 20
         run: |
-          python -m pytest -q tests/test_gametest_eula_consent_forwarding.py
-          python -m pytest -q tests/test_deterministic_debug_full_pipeline_e2e.py
+          mkdir -p audit
+          python -m pytest -q tests/test_gametest_eula_consent_forwarding.py --junitxml=audit/gametest-eula.xml
+          python -m pytest -q tests/test_deterministic_debug_full_pipeline_e2e.py \
+            --basetemp="$RUNNER_TEMP/mmm-production-e2e" --junitxml=audit/production-e2e.xml
+      - name: Collect real Gradle diagnostics
+        if: always()
+        run: |
+          python - <<'PYCODE'
+          from pathlib import Path
+          import os
+          import shutil
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "mmm-production-e2e"
+          for log in root.glob("**/.minecraft_ai/logs/gradle-*.log"):
+              relative = log.relative_to(root)
+              target = Path("audit/gradle") / relative.parts[0] / log.name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(log, target)
+          PYCODE
       - name: Upload production verification diagnostics
         if: always()
         uses: actions/upload-artifact@v4

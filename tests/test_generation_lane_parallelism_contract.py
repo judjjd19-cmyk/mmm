@@ -16,7 +16,7 @@ safety.install(
 )
 
 
-def _module_node(stage: str, members: list[dict]):
+def _module_node(stage: str, members: list[dict], *, routes=None):
     return work_graph_module._node(
         f"generate-{stage}-test",
         f"generate:{stage}",
@@ -25,6 +25,7 @@ def _module_node(stage: str, members: list[dict]):
             "kind": "module-shard",
             "generation_stage": stage,
             "members": members,
+            **({"production_routes": routes} if routes is not None else {}),
         },
     )
 
@@ -33,6 +34,7 @@ def test_deterministic_generation_domains_use_cpu_lane() -> None:
     content = _module_node(
         "content",
         [{"module_id": "ore", "kind": "block", "config": {}}],
+        routes=[{"module_id": "ore", "owner": "native_host"}],
     )
     system = _module_node(
         "system",
@@ -46,6 +48,16 @@ def test_deterministic_generation_domains_use_cpu_lane() -> None:
     assert content.resource_class == "cpu_io"
     assert system.resource_class == "cpu_io"
     assert entity.resource_class == "cpu_io"
+
+
+@pytest.mark.parametrize("routes", [
+    None,
+    [{"module_id": "ore", "owner": "artifact_graph"}],
+    [{"module_id": "wrong_module", "owner": "native_host"}],
+])
+def test_content_without_exact_native_owner_stays_on_llm_lane(routes) -> None:
+    content = _module_node("content", [{"module_id": "ore", "kind": "block", "config": {}}], routes=routes)
+    assert content.resource_class == "llm"
 
 
 def test_unknown_integration_is_rejected_before_generation() -> None:
@@ -74,6 +86,7 @@ def test_builtin_sidecar_integration_is_deterministic_cpu_work() -> None:
                 "config": {"integration_type": "mmm_local_ai_sidecar"},
             }
         ],
+        routes=[{"module_id": "local_ai", "owner": "native_host"}],
     )
     assert node.resource_class == "cpu_io"
 
@@ -142,6 +155,8 @@ def test_artifact_graph_feature_dependencies_are_not_coalesced_without_progressi
     )
     shards = list(work_graph_module._module_shards(
         features, policy=SimpleNamespace(java_shard_size=48, entity_shard_size=24),
+        routes={feature.module_id: SimpleNamespace(stage="content", owner="artifact_graph")
+                for feature in features},
     ))
     assert [stage for stage, _members in shards] == ["content"] * 3
     assert [[m.module_id for m in members] for _, members in shards] == [
