@@ -302,7 +302,7 @@ def preflight_source_runtime_producers(
             source_ref = ([owned["record_ref"]] if owned is not None else [])
             readonly = owned is not None
             from .runtime_data_record_views import data_record_view
-            view = data_record_view(name, owned["record"]) if readonly else None
+            view = data_record_view(name, owned["record"], owned["record_ref"]) if readonly else None
             if readonly:
                 key = (owner, source_ref[0])
                 previous = resource_names.setdefault(key, {})

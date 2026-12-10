@@ -137,7 +137,7 @@ def _host_pointer(parts):
 
 def _collect_source_data_pages(
     delegate, messages, data_name, *, fixed_root_kind=None,
-    transaction_retry_budget=None,
+    transaction_retry_budget=None, require_nonempty_root=False,
 ):
     """Author values, not addressing instructions.
 
@@ -256,7 +256,11 @@ def _collect_source_data_pages(
                                       "kind": row["kind"], "text": row["text"]})
                         if row["kind"] in {"map", "list"}:
                             children.append((parts, row["kind"]))
-                    # Empty containers are valid at any depth, including the root.
+                    # General data trees can contain empty containers. A caller
+                    # that needs a concrete collection value must reject an empty
+                    # first root page before accepting or journaling any result.
+                    if require_nonempty_root and not parent and not siblings and not fresh:
+                        raise ValueError("SOURCE_DATA_ROOT_COLLECTION_EMPTY")
                     if not fresh and page["has_more"]:
                         raise ValueError("SOURCE_DATA_PAGE_NO_NEW_KEY")
                     # An explicit terminal map page containing only identical
@@ -285,7 +289,8 @@ def _collect_source_data_pages(
     return response
 
 
-def _validated_source_data_inference(delegate, messages, data_name, validate):
+def _validated_source_data_inference(delegate, messages, data_name, validate, *,
+                                     require_nonempty_root=False):
     """One correction budget shared by page repair and whole-tree recovery.
 
     Valid continuation pages do not consume the budget. An invalid root
@@ -305,7 +310,8 @@ def _validated_source_data_inference(delegate, messages, data_name, validate):
                 }, ensure_ascii=False)}]
             combined = _collect_source_data_pages(
                 delegate, scoped, data_name + "_attempt_" + str(attempt),
-                transaction_retry_budget=retry_budget)
+                transaction_retry_budget=retry_budget,
+                require_nonempty_root=require_nonempty_root)
             return combined, validate(combined)
         except (ValueError, StructuredOutputValidationError) as error:
             if retry_budget[0] <= 0:

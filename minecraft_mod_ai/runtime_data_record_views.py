@@ -114,7 +114,33 @@ def declared_literal_table(source_name, record):
     return None
 
 
-def data_record_view(source_name, record):
+_DIRECT_RECORD = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_]*\.)?(resources_and_ui\.data_resources\[(?:0|[1-9][0-9]*)\])$")
+
+
+def record_reference_from_name(source_name):
+    match = _DIRECT_RECORD.fullmatch(str(source_name))
+    return match[1] if match else None
+
+
+def direct_record_view(source_name, record, record_ref=None):
+    """Bind only the exact approved worksheet path, optionally owner-qualified.
+
+    An ordinal in prose or the only record in a requirement is not authority.
+    """
+    if record_ref is None or record_reference_from_name(source_name) != record_ref:
+        return None
+    owner = record.get("owner")
+    if source_name != record_ref and (
+            not isinstance(owner, str) or source_name != owner + "." + record_ref):
+        return None
+    return "record:" + record_ref
+
+
+def data_record_view(source_name, record, record_ref=None):
+    direct = direct_record_view(source_name, record, record_ref)
+    if direct is not None:
+        return direct
     registry = qualified_registry_view(source_name, record)
     if registry is not None:
         return registry
@@ -124,29 +150,40 @@ def data_record_view(source_name, record):
     return None
 
 
-def view_mutation_is_possible(behavior, name, record):
+def view_mutation_is_possible(behavior, name, record, record_ref=None):
     """A mention of a read-only registry is not itself a write.
 
     Keep the check conservative around explicit source writes or clauses that
     address this same named table. Read references in other effect clauses
     cannot transform an independently declared table into mutable world state.
     """
-    view = data_record_view(name, record)
+    view = data_record_view(name, record, record_ref)
     if view is None:
         return True
+    direct = view.startswith("record:")
+    kind_words = _words(record.get("kind", ""))
     for write in behavior.get("runtime_state_writes") or ():
-        if (write == name or data_record_view(write, record) == view
+        write_view = data_record_view(write, record, record_ref)
+        if (write == name or write_view == view
+                or (direct and (write_view is not None
+                                or write == record.get("source_value_name")
+                                or (kind_words and _contains_words(kind_words, _words(write)))))
                 or (view.startswith("registry:") and
                     "registry" in _words(write) and _MUTATION.search(write)
                     and _contains_words(set(view[9:].split()), _words(write)))):
             return True
     # A clause mentioning the data domain and a mutation is suspicious even
     # if a broken planner omitted its write edge. Split at clause boundaries.
-    for clause in re.split(r"[.;!?\n,]", str(behavior.get("effects") or "")):
+    # A dot inside a canonical record path or qualified Java identifier
+    # does not end a clause; splitting it would hide explicit mutations.
+    for clause in re.split(r"[;!?\n,]|\.(?=\s|$)", str(behavior.get("effects") or "")):
         if not _MUTATION.search(clause):
             continue
         words = _words(clause)
-        if view.startswith("registry:"):
+        if direct:
+            if (record_ref in clause or (kind_words and _contains_words(kind_words, words))):
+                return True
+        elif view.startswith("registry:"):
             if words & _REGISTRY_WORDS and _contains_words(set(view[9:].split()), words):
                 return True
         elif "table" in words and _contains_words(

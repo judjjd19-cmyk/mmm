@@ -110,12 +110,12 @@ def _materialize_paged_runtime_configuration(
     if isinstance(router, JournaledConstructionRouter):
         def infer(delegate):
             return _validated_source_data_inference(
-                delegate, messages, name, validate)
+                delegate, messages, name, validate, require_nonempty_root=True)
         return router.generate_validated_structured_data(
             "coder", messages, data_name=name,
             parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate, infer=infer)
     return _validated_source_data_inference(
-        router, messages, name, validate)[1]
+        router, messages, name, validate, require_nonempty_root=True)[1]
 
 
 
@@ -508,6 +508,15 @@ def _preexisting_source_value(
     do not authorize a static replacement for gameplay data.
     """
     owner = str(behavior.get("requirement_id") or "")
+    from .runtime_data_record_views import record_reference_from_name
+    direct = record_reference_from_name(source_name) is not None
+    direct_owner = None
+    if direct:
+        from .runtime_source_authority import resolve_owned_design_data_resource
+        direct_owner = resolve_owned_design_data_resource(
+            behavior, source_name, None, source_records)
+        if direct_owner is None:
+            return None
     matches = []
     for entry in source_records:
         if not isinstance(entry, Mapping):
@@ -521,8 +530,9 @@ def _preexisting_source_value(
             "resources_and_ui.assets[",
         )):
             continue
-        if (record.get("source_value_name") != source_name
-                or "source_value" not in record):
+        if ("source_value" not in record
+                or (entry != direct_owner if direct
+                    else record.get("source_value_name") != source_name)):
             continue
         if (not owner or record.get("source_requirement_id") != owner):
             raise ValueError("SOURCE_RUNTIME_DATA_OWNER_MISMATCH: " + source_name)

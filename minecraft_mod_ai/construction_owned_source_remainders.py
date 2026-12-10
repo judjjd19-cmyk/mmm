@@ -106,11 +106,35 @@ def _validated_action_owners(plan, package):
     return result
 
 
-def _evidence(scope, raw, owners):
-    """Only a complete shared source envelope can be delegated here.
+def _grounded_current_rows(scope, parent, raw):
+    """Only genuinely anchored, independent active work can cover this parent.
 
-    An actual raw-source recovery requirement, unique span, partial residual
-    clause or independent state/trigger obligation must not be discarded.
+    Late UI records have their own validated action provenance; a raw
+    placeholder, or another requirement's owner, is not sufficient.
+    """
+    result = []
+    for behavior in scope.get("behavior_requirements", ()):
+        if (behavior.get("behavior_id") == raw["behavior_id"]
+                or behavior.get("requirement_id") != parent["requirement_id"]
+                or behavior.get("source_status") != "grounded"
+                or not str(behavior.get("trigger") or "").strip()
+                or not str(behavior.get("effects") or "").strip()):
+            continue
+        bounds = _anchor(scope, parent, behavior.get("source_quote", ""))
+        if bounds is not None:
+            result.append({"behavior": deepcopy(behavior),
+                           "source_start": bounds[0], "source_end": bounds[1]})
+    return sorted(result, key=lambda item: item["behavior"]["behavior_id"])
+
+
+def _evidence(scope, raw, owners):
+    """Recheck unresolved shared provenance after finalizing action owners.
+
+    Whole envelopes require a same-parent finalized owner. A partial
+    remainder may contain a different approved sibling's operations, but
+    only if the current parent still has genuine anchored work and the
+    overlapping sibling has an independently validated late action owner.
+    Semantic adjudication, not character overlap, decides coverage.
     """
     row = BehaviorRequirement(**raw)
     if not _eligible_remainder(row):
@@ -121,17 +145,37 @@ def _evidence(scope, raw, owners):
         return None
     span = parent.get("source_span") or {}
     anchor = _anchor(scope, parent, row.source_quote)
-    if (anchor is None or row.source_quote.strip() != str(span.get("text") or "").strip()
-            or not owners.get(row.requirement_id)):
+    if anchor is None:
         return None
+    complete_envelope = row.source_quote.strip() == str(span.get("text") or "").strip()
     siblings = [r for r in requirements.values()
                 if r["requirement_id"] != row.requirement_id
                 and not r.get("source_recovery")
                 and r.get("source_span") == span]
     if not siblings:
         return None
-    own = owners[row.requirement_id]
+    own = owners.get(row.requirement_id, [])
+    if complete_envelope and not own:
+        return None
+    extra = {}
+    if not complete_envelope:
+        grounded = _grounded_current_rows(scope, parent, raw)
+        # Re-run this decision only after a sibling's late action has been
+        # finalized. Earlier reconciliation could not see these real owners.
+        sibling_owners = [
+            {"approved_requirement": _approved_requirement(sibling),
+             "finalized_owners": sorted(owners[sibling["requirement_id"]],
+                                        key=lambda item: item["behavior_id"])}
+            for sibling in sorted(siblings, key=lambda item: item["requirement_id"])
+            if owners.get(sibling["requirement_id"])
+        ]
+        if not grounded or not sibling_owners:
+            return None
+        extra = {"coverage_kind": "partial_shared_source_v1",
+                 "grounded_current_behaviors": grounded,
+                 "finalized_sibling_owners": sibling_owners}
     return {
+        **extra,
         "source_behavior": deepcopy(raw),
         "original_request": scope["requested_prompt"],
         "source_start": anchor[0],
@@ -151,13 +195,20 @@ def _receipt(evidence):
         "source_end": evidence["source_end"],
         "owner_requirement_id": evidence["approved_requirement"]["requirement_id"],
         "owner_behavior_ids": [row["behavior_id"] for row in evidence["finalized_requirement_owners"]],
+        **({"coverage_kind": evidence["coverage_kind"],
+            "grounded_current_behavior_ids": [
+                item["behavior"]["behavior_id"] for item in evidence["grounded_current_behaviors"]],
+            "sibling_owner_behavior_ids": [
+                owner["behavior_id"] for item in evidence["finalized_sibling_owners"]
+                for owner in item["finalized_owners"]]}
+           if evidence.get("coverage_kind") else {}),
         "evidence_sha256": _digest(evidence),
         "semantic_status": _STATUS,
     }
 
 
 def reconcile_owned_source_remainders(router, plan, *, package):
-    """Discharge a raw shared envelope only through exact same-parent owners."""
+    """Adjudicate original source against real, finalized requirement owners."""
     restored = restore_owned_source_remainders(plan.request_scope)
     if restored is not plan.request_scope:
         plan = replace(plan, request_scope=restored)
@@ -189,8 +240,21 @@ def reconcile_owned_source_remainders(router, plan, *, package):
             if router is None:
                 remaining.append(raw)
                 continue
+            partial = evidence.get("coverage_kind") == "partial_shared_source_v1"
             response = router.generate_structured_data("planner", [
                 {"role": "system", "content": (
+                    "Reconcile a partial original-language residual after actual action owners "
+                    "were finalized. The same original source span anchors separate approved "
+                    "requirements. OWNED requires BOTH: the current requirement's grounded "
+                    "behaviors and finalized owners collectively cover its full operations, "
+                    "conditions, and results; AND every obligation in the exact residual is "
+                    "either covered by those current behaviors, covered by a listed finalized "
+                    "sibling owner belonging to its own approved requirement, or non-executable "
+                    "request framing. A sibling cannot substitute for missing current work. "
+                    "An overlapping source span, similar intent, or interface display is not "
+                    "coverage by itself. Any new obligation, missing behavior, or uncertainty "
+                    "means SOURCE_REQUIRED. Do not invent code, events or runtime success."
+                    if partial else
                     "The original user quote is shared provenance for distinct approved "
                     "requirements. Judge the CURRENT approved requirement, not whether "
                     "one action implements the entire user prompt. The listed finalized "
@@ -205,7 +269,8 @@ def reconcile_owned_source_remainders(router, plan, *, package):
                     "event, claim runtime success, or waive an incomplete requirement."
                 )},
                 {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
-            ], data_name="construction_owned_source_remainder", parameters=schema)
+            ], data_name=("construction_late_source_remainder_coverage" if partial else
+                          "construction_owned_source_remainder"), parameters=schema)
             if _validate_native_arguments(response, schema)["decision"] != "OWNED":
                 remaining.append(raw)
                 continue

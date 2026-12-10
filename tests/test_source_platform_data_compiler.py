@@ -229,7 +229,9 @@ def test_duplicate_map_key_repairs_only_current_page():
                 return _page("map", [_node("saved", "string", "changed")])
             assert data_name == "data_repair_1_page_1"
             context = json.loads(messages[-1]["content"])
-            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_SCHEMA_INVALID"
+            # The wire permits idempotent duplicates; the host rejects
+            # conflicting accepted-key values before publication.
+            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_CONFLICTING_KEY"
             assert context["recent_siblings"] == [_node("saved", "string", "original")]
             assert context["accepted_map_keys"] == ["saved"]
             return _page("map", [_node("new", "integer", "7")])
@@ -325,31 +327,33 @@ def test_nested_empty_collections_are_valid_authored_data():
     assert "java.util.Map.ofEntries()" in _java_literal(value)
 
 
-def test_map_continuations_allocate_new_keys_in_native_schema():
-    from minecraft_mod_ai.model_output_atomicity_contract import effective_model_transport_schema
-    import re
+@pytest.mark.parametrize("repeat_terminal", [False, True])
+def test_map_continuations_preserve_host_owned_keys_and_bounded_transport(repeat_terminal):
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_model_transport_schema, effective_structured_output_token_ceiling)
     from jsonschema import Draft202012Validator
+
     class Pages:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             context = json.loads(messages[-1]["content"])
             seen = context["accepted_map_keys"]
-            assert parameters["properties"]["nodes"]["maxItems"] == 1
-            if seen:
-                wire = effective_model_transport_schema(parameters)
-                branches = wire["properties"]["nodes"]["items"]["anyOf"]
-                for branch in branches:
-                    key = branch["properties"]["key"]
-                    assert all(re.fullmatch(key["pattern"], old) is None for old in seen)
-                    assert re.fullmatch(key["pattern"], "new_key") is not None
-                assert not Draft202012Validator(parameters).is_valid(
-                    _page("map", [_node(seen[0], "integer", "999")]))
+            wire = effective_model_transport_schema(parameters)
+            assert effective_structured_output_token_ceiling(parameters) <= 4096
+            assert parameters["properties"]["nodes"]["minItems"] == 0
             names = ["one", "two", "three"]
             if len(seen) < len(names):
-                return _page("map", [_node(names[len(seen)], "integer", str(len(seen)+1))], True)
-            assert parameters["properties"]["nodes"]["minItems"] == 0
-            return _page("map", [])
-    assert _source_data_from_nodes(_collect_source_data_pages(
-        Pages(), [], "root", fixed_root_kind="map")) == {"one":1,"two":2,"three":3}
+                page = _page("map", [_node(names[len(seen)], "integer", str(len(seen)+1))], True)
+            else:
+                # No grammar proportional to the number of accepted keys.
+                # A terminal repeat may close without inserting or changing
+                # anything. Changed duplicates are tested separately.
+                page = _page("map", [_node("one", "integer", "1")] if repeat_terminal else [])
+            assert Draft202012Validator(wire).is_valid(page)
+            return page
+
+    wire = _collect_source_data_pages(Pages(), [], "root", fixed_root_kind="map")
+    assert _source_data_from_nodes(wire) == {"one":1,"two":2,"three":3}
+    assert [node["path"] for node in wire["nodes"]] == ["/one", "/two", "/three"]
 
 
 def test_container_children_have_no_independent_nonempty_text_choice_in_decoder():
