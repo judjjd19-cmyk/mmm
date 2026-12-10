@@ -265,7 +265,33 @@ def bind_source_draft_accesses(plan, router):
             "record_ref": ref, "record": row})
     by_id = {row["behavior_id"]: row for row in behaviors}
     for owner, items in grouped.items():
-        candidates = [row for row in behaviors if row.get("requirement_id") == owner]
+        # A previously saved raw remainder may contain precisely the
+        # state accesses that this function used to attach too early.
+        # Recover the original envelope only when those accesses can
+        # all be accounted for by the immutable deferred draft records.
+        required_by_field = {
+            field: {name for item in items for name in item["record"][SOURCE_DRAFT][required]}
+            for field, required in (("state_reads", "required_state_reads"),
+                                    ("state_writes", "required_state_writes"))
+        }
+        owned = [row for row in behaviors if row.get("requirement_id") == owner]
+        for row in owned:
+            if (row.get("source_status") == "source_preserved_unresolved"
+                    and not row.get("trigger") and not row.get("event_binding")
+                    and not row.get("runtime_state_reads") and not row.get("runtime_state_writes")
+                    and str(row.get("intent") or "").strip() == str(row.get("source_quote") or "").strip()
+                    and str(row.get("effects") or "").strip() == str(row.get("source_quote") or "").strip()
+                    and all(set(row.get(field) or ()) <= names
+                            for field, names in required_by_field.items())):
+                for field in required_by_field:
+                    row[field] = []
+        candidates = [row for row in owned
+                      if row.get("source_status", "grounded") == "grounded"]
+        if not candidates:
+            # No executable producer exists yet. Keep the raw source and
+            # deferred worksheet record intact; a source review can
+            # recover the missing behavior without granting fake access.
+            continue
         assignments = assign_behavior_records(router, candidates, items)
         for item in items:
             behavior = by_id[assignments[item["record_ref"]]]

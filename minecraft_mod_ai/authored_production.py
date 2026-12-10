@@ -1208,7 +1208,6 @@ def compile_authored_design(
         from .state_source_draft_repair import assert_source_draft_owners, bind_source_draft_accesses
         assert_source_draft_owners(plan.structured_sections, plan.request_scope,
                                    plan.content_design.get("_request_runtime_owners", ()))
-        plan = bind_source_draft_accesses(plan, router)
         # Behavior planning occurs after the saved state model. Resolve its
         # state names NOW, before either the state owner or callback jobs are
         # frozen; Java body authoring cannot invent missing canonical storage.
@@ -1225,6 +1224,10 @@ def compile_authored_design(
             bind_source_ui_behavior_scope, finalize_source_ui_behavior_scope,
         )
         with_ui = bind_source_ui_behavior_scope(router, plan, package=base.spec.package_name, prepared=True)
+        # A raw source remainder is provenance, not a callback. Assign
+        # deferred worksheet state obligations only after the approved
+        # native/UI occurrence owners have been materialized.
+        with_ui = bind_source_draft_accesses(with_ui, router)
         if with_ui is not plan:
             plan = reconcile_behavior_state(router, with_ui)
         # Reconciliation changes the canonical ABI after conversational

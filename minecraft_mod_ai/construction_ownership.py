@@ -77,7 +77,9 @@ def assign_behavior_records(router, behaviors, records):
         schema = obj({'behavior_id': {'type': 'string', 'enum': sorted(by_id)}})
         payload = {'record_ref': ref, 'record': record['record'],
                    'behaviors': [{'behavior_id': row['behavior_id'],
-                                 'intent': row['intent'], 'effects': row['effects']}
+                                 'intent': row['intent'], 'effects': row['effects'],
+                                 'trigger': row.get('trigger', ''),
+                                 'source_quote': row.get('source_quote', '')}
                                 for row in behaviors]}
         reply = ask(router, 'construction_record_owner', payload, schema,
                     'Select exactly one child behavior to implement this entire '

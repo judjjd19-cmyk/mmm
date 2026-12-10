@@ -639,3 +639,57 @@ def test_late_owner_cannot_waive_raw_source_recovery_or_partial_residue(monkeypa
     assert late.KEY not in bound.request_scope
     with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
         plan_construction_tasks(bound.request_scope, (), {}, None)
+
+def test_approved_worksheet_quote_inherits_exact_original_anchor():
+    source = "장비를 조립하고 작동시키는 모드를 만들어줘."
+    scope = _scope(source)
+    scope["requirements"][0]["source_recovery"] = False
+    clause = "On activation, assemble the component and record its serial number."
+    scope["approved_worksheet_occurrences"] = {"req-one": [
+        {"concern": "resources_and_ui.interactions",
+         "record": {"trigger": "Player interacts with an assembly block",
+                    "server_action": clause + " On a later tick, run diagnostics."}},
+    ]}
+    raw = _page(intent="Assemble component", quote=clause)
+    raw["state_writes"] = ["block.serial_number"]
+    router = PageRouter([raw, _page(status="complete")])
+    rows = author_behavior_requirements(scope, router)
+    assert len(rows) == 1
+    assert rows[0].source_status == "grounded"
+    assert rows[0].source_quote == source
+    assert rows[0].effects == raw["effects"]
+    assert rows[0].state_writes == ("block.serial_number",)
+    assert router.calls == 2
+
+
+@pytest.mark.parametrize("bad_evidence", ["sibling", "invented", "anchor_drift"])
+def test_worksheet_quote_never_uses_unapproved_provenance(bad_evidence):
+    source = "장비를 조립한다"
+    scope = _scope(source)
+    scope["requirements"][0]["source_recovery"] = False
+    clause = "On activation, assemble the component."
+    owner = "another-req" if bad_evidence == "sibling" else "req-one"
+    scope["approved_worksheet_occurrences"] = {owner: [
+        {"concern": "resources_and_ui.interactions", "record": {
+            "server_action": "On activation, dismantle the component." if
+            bad_evidence == "invented" else clause}},
+    ]}
+    if bad_evidence == "anchor_drift":
+        scope["requested_prompt"] = "X" + source
+    rows = author_behavior_requirements(scope, PageRouter([
+        _page(intent="Assemble", quote=clause)]))
+    assert len(rows) == 1 and rows[0].source_status == "source_preserved_unresolved"
+    assert rows[0].source_quote == source
+
+
+def test_exact_original_partial_span_is_not_widened_by_worksheet_evidence():
+    source = "Assemble the frame; paint the frame"
+    scope = _scope(source)
+    scope["approved_worksheet_occurrences"] = {"req-one": [
+        {"concern": "behavior_contract.outputs", "record": {
+            "side_effect": "Assemble the frame"}}]}
+    rows = author_behavior_requirements(scope, PageRouter([
+        _page(intent="Assemble", quote="Assemble the frame"), _page(status="complete")]))
+    assert rows[0].source_quote == "Assemble the frame"
+    assert rows[1].source_status == "source_preserved_unresolved"
+    assert "paint the frame" in rows[1].source_quote
