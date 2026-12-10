@@ -99,3 +99,90 @@ def test_native_clock_is_never_detached_configuration():
         assert _runtime_owned_state_reference(name), name
     for name in ("season_start_times", "configured_schedule", "custom_clock_table"):
         assert not _runtime_owned_state_reference(name), name
+
+@pytest.mark.parametrize("owner,field", [
+    ("world", "current_phase"),
+    ("world", "active_work_order"),
+    ("world", "resource_quota"),
+    ("player", "health_bonus"),
+    ("server", "tick_budget"),
+    ("block", "position_offset"),
+    ("team", "damage_multiplier"),
+])
+def test_declared_scoped_fields_are_not_classified_by_keyword(owner, field):
+    ref = owner + "." + field
+    declared = variable(field, "int") | {"owner": owner}
+    original = plan(reads=[ref, field], writes=[ref], variables=[declared])
+    router = BindingRouter()
+    resolved = reconcile_behavior_state(router, original)
+    b = resolved.request_scope["behavior_requirements"][0]
+    assert b["state_reads"] == b["state_writes"] == [field]
+    assert not b.get("runtime_state_reads")
+    assert not b.get("runtime_state_writes")
+    assert resolved.structured_sections == original.structured_sections
+    assert resolved.request_scope["behavior_state_bindings"][ref]["state_name"] == field
+    assert router.calls == []
+    assert reconcile_behavior_state(BindingRouter(), resolved).to_dict() == resolved.to_dict()
+
+
+def test_historical_false_native_classification_recovers_declared_field():
+    reference = "world.current_phase"
+    declared = variable("current_phase", "string", "idle") | {"owner": "world"}
+    original = plan(variables=[declared])
+    b = original.request_scope["behavior_requirements"][0]
+    b["runtime_state_reads"] = [reference]
+    original.request_scope["behavior_state_bindings"] = {reference: {
+        "original_name": reference, "binding": "world_state", "observation": reference,
+        "semantic_status": "host_native_runtime_owner",
+    }}
+    before = original.to_dict()
+    router = BindingRouter()
+    fixed = reconcile_behavior_state(router, original)
+    b = fixed.request_scope["behavior_requirements"][0]
+    assert b["state_reads"] == ["current_phase"]
+    assert b["runtime_state_reads"] == []
+    assert fixed.request_scope["behavior_state_bindings"][reference]["binding"] == "canonical_state"
+    assert original.to_dict() == before
+    assert not router.calls
+
+
+def test_explicitly_pinned_native_observation_keeps_its_owner():
+    reference = "world.current_phase"
+    declared = variable("current_phase", "string", "idle") | {"owner": "world"}
+    original = plan(variables=[declared])
+    original.request_scope["behavior_requirements"][0]["runtime_state_reads"] = [reference]
+    original.request_scope["behavior_state_bindings"] = {reference: {
+        "original_name": reference, "binding": "world_state", "observation": reference,
+        "semantic_status": "host_native_runtime_owner", "verified_symbol_ref": "inspected:phase",
+    }}
+    resolved = reconcile_behavior_state(BindingRouter(), original)
+    b = resolved.request_scope["behavior_requirements"][0]
+    assert b["state_reads"] == []
+    assert b["runtime_state_reads"] == [reference]
+
+
+@pytest.mark.parametrize("reference", [
+    "world.game_time", "world.current_game_time", "server.tick_count",
+    "player.health", "player.inventory", "entity.position", "item.durability",
+    "block.position", "game.mode", "player.inventory.currency",
+])
+def test_native_paths_do_not_author_disconnected_state(reference):
+    assert _runtime_owned_state_reference(reference)
+    router = BindingRouter()
+    result = reconcile_behavior_state(router, plan(reads=[reference], writes=[reference]))
+    b = result.request_scope["behavior_requirements"][0]
+    assert b["state_reads"] == b["state_writes"] == []
+    assert b["runtime_state_reads"] == b["runtime_state_writes"] == [reference]
+    assert router.calls == []
+
+
+def test_declared_writer_and_qualified_reader_share_new_field():
+    ref = "world.current_phase"
+    router = BindingRouter([{"binding": "new_scalar_state"}, {"type": "string"},
+                            {"unit": "unitless"}, {"default": "idle"}, {"domain": "idle|active"}])
+    result = reconcile_behavior_state(router, plan(reads=["CurrentPhase"], writes=[ref]))
+    b = result.request_scope["behavior_requirements"][0]
+    assert b["state_reads"] == b["state_writes"] == ["current_phase"]
+    state = result.structured_sections["state_model"]["specification"]["variables"]
+    assert state[-1]["name"] == "current_phase" and state[-1]["owner"] == "world"
+    assert reconcile_behavior_state(BindingRouter(), result).to_dict() == result.to_dict()
