@@ -1,0 +1,243 @@
+"""Typed projections of actual native callback operands.
+
+The host composes a finite, inspected JVM recipe for a known observation.
+A model label alone cannot create a native receiver, a registry ID, or a
+default block/hand. These producers are read-only and require javac and
+gameplay validation like every other source plan.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+
+from .host_rule_provenance import observation_words
+from .java_operation_ir import parameter_types
+
+_PLAYER = "net.minecraft.world.entity.player.Player"
+_INVENTORY = "net.minecraft.world.entity.player.Inventory"
+_LEVEL = "net.minecraft.world.level.Level"
+_HIT = "net.minecraft.world.phys.BlockHitResult"
+_POS = "net.minecraft.core.BlockPos"
+_STATE = "net.minecraft.world.level.block.state.BlockState"
+_BLOCK = "net.minecraft.world.level.block.Block"
+_BLOCKS = "net.minecraft.world.level.block.Blocks"
+_KEY = "net.minecraft.resources.ResourceKey"
+_STACK = "net.minecraft.world.item.ItemStack"
+_ITEM = "net.minecraft.world.item.Item"
+_REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
+_IDS = {"net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceLocation"}
+_ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
+_JAVA_IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_TARGET = re.compile(
+    r"^target\s+tile\s+id\s+and\s+whether\s+it\s+is\s+an?\s+([a-z _-]+)$",
+    re.IGNORECASE,
+)
+# Platform vocabulary, not an authored game's identifier. All selected
+# constants must actually occur in the target version's Blocks ABI.
+_VANILLA_BLOCK_TERMS = {"tilled soil": "farmland"}
+_METHOD_NAMES = {
+    "getBlockPos", "getBlockState", "getBlock", "dimension", "identifier",
+    "location", "asLong", "getInventory", "getContainerSize", "getItem",
+    "getKey", "getCount", "isEmpty",
+}
+
+
+class _NativeProjectionAbi:
+    def __init__(self, params, symbols, planner=None):
+        from .host_rule_source_plan import RuntimeSourcePlanner
+        self.planner = (planner if isinstance(planner, RuntimeSourcePlanner)
+                        and planner.symbols is symbols else RuntimeSourcePlanner(symbols))
+        self.params = [p for p in params if isinstance(p, Mapping)
+                       and isinstance(p.get("type"), str)
+                       and isinstance(p.get("name"), str)
+                       and _JAVA_IDENT.fullmatch(p["name"])]
+        self.valid = len(self.params) == len(params) and len({
+            p["name"] for p in self.params}) == len(params)
+        self.refs = []
+        # Build the small typed platform index at most once per inspected ABI.
+        index = getattr(self.planner, "_mmm_native_projection_index", None)
+        if index is None:
+            index = {}
+            for ref, row in symbols.items():
+                if (row.get("kind") == "METHOD" and row.get("name") in _METHOD_NAMES
+                        or row.get("kind") == "FIELD"
+                        and row.get("owner") in {_BLOCKS, _REGISTRIES}):
+                    index.setdefault((row.get("owner"), row.get("name")), []).append((ref, row))
+            self.planner._mmm_native_projection_index = index
+        self.index = index
+
+    def receiver(self, owner):
+        if not self.valid:
+            return None
+        rows = [p for p in self.params if owner in self.planner.ancestors(p["type"])]
+        return rows[0] if len(rows) == 1 else None
+
+    def method(self, receiver, name, returns, args=()):
+        options = [(ref, row) for owner in self.planner.ancestors(receiver)
+                   for ref, row in self.index.get((owner, name), ())
+                   if row.get("kind") == "METHOD"
+                   and int(row.get("access") or 0) & 9 == 1
+                   and not row.get("static") and not row.get("throws")
+                   and row.get("return_type") in returns
+                   and tuple(parameter_types(row)) == tuple(args)]
+        # A more-specific overriding declaration is authoritative. Two
+        # incomparable owners or same-owner overloads remain ambiguous.
+        options = [(ref, row) for ref, row in options
+                   if not any(other["owner"] != row["owner"]
+                              and row["owner"] in self.planner.ancestors(other["owner"])
+                              for _, other in options)]
+        if len(options) != 1:
+            return None
+        ref, row = options[0]
+        self.refs.append(str(ref))
+        return row
+
+    def field(self, owner, name, returns=None):
+        rows = [(ref, row) for ref, row in self.index.get((owner, name), ())
+                if row.get("kind") == "FIELD"
+                and int(row.get("access") or 0) & 0x19 == 0x19
+                and isinstance(row.get("return_type"), str)
+                and (returns is None or row["return_type"] in returns)]
+        if len(rows) != 1:
+            return None
+        ref, row = rows[0]
+        self.refs.append(str(ref))
+        return row
+
+    def plan(self, expression, keys, item_types, **fields):
+        return {
+            "java_type": "java.util.Map", "expression": expression,
+            "source_symbol_refs": list(dict.fromkeys(self.refs)),
+            "provenance": "host_composed_inspected_source_unverified",
+            "key_types": keys, "item_types": item_types,
+            "runtime_verified": False, **fields,
+        }
+
+
+def target_tile_snapshot(behavior, name, params, symbols, required_type, planner=None):
+    """Read the actual clicked world position and a checked native block test."""
+    match = _TARGET.fullmatch(name.strip())
+    if (not match or required_type not in (None, "java.util.Map")
+            or name in (behavior.get("runtime_state_writes") or ())):
+        return None
+    noun = " ".join(match[1].casefold().replace("-", " ").replace("_", " ").split())
+    noun = noun.removesuffix(" tile")
+    platform_name = _VANILLA_BLOCK_TERMS.get(noun, noun)
+    trigger = observation_words(behavior.get("trigger", ""))
+    if not (observation_words(noun) <= trigger or observation_words(platform_name) <= trigger):
+        return None
+    field = platform_name.upper().replace(" ", "_")
+    if not _JAVA_IDENT.fullmatch(field):
+        return None
+    abi = _NativeProjectionAbi(params, symbols, planner)
+    level, hit = abi.receiver(_LEVEL), abi.receiver(_HIT)
+    if level is None or hit is None:
+        return None
+    if not (abi.method(hit["type"], "getBlockPos", {_POS})
+            and abi.method(level["type"], "getBlockState", {_STATE}, (_POS,))
+            and abi.method(_STATE, "getBlock", {_BLOCK})
+            and abi.method(_POS, "asLong", {"long"})
+            and abi.method(level["type"], "dimension", {_KEY})
+            and abi.field(_BLOCKS, field, {_BLOCK})):
+        return None
+    identifier = abi.method(_KEY, "identifier", _IDS)
+    if identifier is None:
+        identifier = abi.method(_KEY, "location", _IDS)
+    if identifier is None:
+        return None
+    pos = f"{hit['name']}.getBlockPos()"
+    dimension = f"{level['name']}.dimension().{identifier['name']}().toString()"
+    block = f"{level['name']}.getBlockState({pos}).getBlock()"
+    predicate_key = "is_" + noun.replace(" ", "_")
+    expression = (
+        f'java.util.Map.of("tile_id", {dimension} + ":" + {pos}.asLong(), '
+        f'"{predicate_key}", {block} == {_BLOCKS}.{field})')
+    return abi.plan(expression, {"tile_id": "java.lang.String", predicate_key: "boolean"},
+                    [], native_projection="clicked_dimension_position_and_block")
+
+
+def _recipe_ingredient_ids(behavior, records):
+    from .runtime_data_record_views import conversion_table_from_record
+    owner = behavior.get("requirement_id")
+    candidates = [entry for entry in records if isinstance(entry, Mapping)
+                  and str(entry.get("record_ref", "")).startswith("resources_and_ui.data_resources[")
+                  and isinstance(entry.get("record"), Mapping)
+                  and entry["record"].get("source_requirement_id") == owner
+                  and isinstance(entry["record"].get("runtime_conversion_table"), Mapping)]
+    if len(candidates) != 1:
+        return None
+    row = candidates[0]
+    table = conversion_table_from_record(row["record"])
+    if table is None:
+        return None
+    items = sorted({item for recipe in table.values() for item in recipe["ingredients"]})
+    if not items or len(items) > 256 or not all(_ID.fullmatch(item) for item in items):
+        return None
+    return row["record_ref"], items
+
+
+def inventory_ingredient_snapshot(behavior, name, params, symbols, records, required_type, planner=None):
+    """Count actual stack quantities for the approved recipe ingredient set.
+
+    This is the aggregate inventory-count input to recipe matching, not a
+    detached list of invented ItemStacks. Include zero for absent items and
+    never use client-provided quantities or mutate the inventory.
+    """
+    words = observation_words(name)
+    required = {"player", "inventory", "snapshot"}
+    if (not required <= words or not words & {"count", "counts"}
+            or not words & {"stack", "stacks", "item", "items"}
+            or required_type not in (None, "java.util.Map")
+            or name in (behavior.get("runtime_state_writes") or ())
+            or words & {"nbt", "component", "components", "durability", "slot", "slots"}):
+        return None
+    effect = observation_words(str(behavior.get("effects", "")) + " " + str(behavior.get("intent", "")))
+    if not effect & {"recipe", "recipes"} or "inventory" not in effect:
+        return None
+    source = _recipe_ingredient_ids(behavior, records)
+    if source is None:
+        return None
+    record_ref, ids = source
+    abi = _NativeProjectionAbi(params, symbols, planner)
+    player = abi.receiver(_PLAYER)
+    if player is None:
+        return None
+    if not (abi.method(player["type"], "getInventory", {_INVENTORY})
+            and abi.method(_INVENTORY, "getContainerSize", {"int"})
+            and abi.method(_INVENTORY, "getItem", {_STACK}, ("int",))
+            and abi.method(_STACK, "getItem", {_ITEM})
+            and abi.method(_STACK, "getCount", {"int"})
+            and abi.method(_STACK, "isEmpty", {"boolean"})):
+        return None
+    registry = abi.field(_REGISTRIES, "ITEM")
+    if registry is None:
+        return None
+    getter = (abi.method(registry["return_type"], "getKey", _IDS, (_ITEM,))
+              or abi.method(registry["return_type"], "getKey", _IDS, ("java.lang.Object",)))
+    if getter is None:
+        return None
+    occupied = {p["name"] for p in abi.params}
+    names = []
+    for base in ("__mmmIngredient", "__mmmInventorySlot", "__mmmInventoryStack"):
+        while base in occupied:
+            base += "_"
+        names.append(base)
+        occupied.add(base)
+    ingredient, slot, stack = names
+    inv = f"{player['name']}.getInventory()"
+    constants = ", ".join(json.dumps(item) for item in ids)
+    expression = (
+        f"java.util.stream.Stream.of({constants}).collect("
+        "java.util.stream.Collectors.toUnmodifiableMap(java.util.function.Function.identity(), "
+        f"{ingredient} -> java.util.stream.IntStream.range(0, {inv}.getContainerSize())"
+        f".mapToObj({slot} -> {inv}.getItem({slot}))"
+        f".filter({stack} -> !{stack}.isEmpty() && {ingredient}.equals("
+        f"{_REGISTRIES}.ITEM.getKey({stack}.getItem()).toString()))"
+        f".mapToLong({stack} -> {stack}.getCount()).sum()))")
+    return abi.plan(expression, {item: "long" for item in ids}, ["long"],
+                    native_projection="actual_inventory_recipe_ingredient_counts",
+                    ingredient_source_record_ref=record_ref,
+                    ingredient_ids_sha256=hashlib.sha256(json.dumps(
+                        ids, separators=(",", ":")).encode()).hexdigest())

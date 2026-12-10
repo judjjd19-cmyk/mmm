@@ -974,13 +974,23 @@ def execute_missing_runtime_producer(
         if not options and isinstance(behavior, Mapping):
             from .runtime_callback_item import interaction_held_item_id
             from .runtime_command_item import command_held_item
-            held = interaction_held_item_id(
+            from .runtime_native_projection import (
+                inventory_ingredient_snapshot, target_tile_snapshot,
+            )
+            observed = target_tile_snapshot(
                 behavior, name, callback_params, symbols, requirement, inspected_planner)
-            if held is None:
-                held = command_held_item(
+            if observed is None:
+                observed = inventory_ingredient_snapshot(
+                    behavior, name, callback_params, symbols, source_records,
+                    requirement, inspected_planner)
+            if observed is None:
+                observed = interaction_held_item_id(
                     behavior, name, callback_params, symbols, requirement, inspected_planner)
-            if held is not None:
-                options = fresh([held])
+            if observed is None:
+                observed = command_held_item(
+                    behavior, name, callback_params, symbols, requirement, inspected_planner)
+            if observed is not None:
+                options = fresh([observed])
         pinned = graph.get("binding")
         pinned_ref = pinned.get("verified_symbol_ref") if isinstance(pinned, Mapping) else None
         if pinned_ref is not None:
