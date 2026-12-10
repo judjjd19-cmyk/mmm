@@ -51,10 +51,26 @@ def jvm_fixture(tmp_path_factory):
     return root, jar, classes
 
 
+def _declared_minecraft_leaves():
+    from minecraft_mod_ai.structural_routing_contract import CANONICAL_ARTIFACT_KINDS
+    from minecraft_mod_ai.task_template_catalog import load_template
+
+    leaves = [
+        step
+        for kind in CANONICAL_ARTIFACT_KINDS
+        for step in load_template(f"minecraft/{kind}")["steps"]
+    ]
+    # Preserve the reviewed inventory, excluding retired texture leaves.
+    assert len(leaves) == len(set(leaves)) == 334
+    assert not any(leaf.startswith("minecraft/texture/") for leaf in leaves)
+    return set(leaves)
+
+
 def test_all_schemas_have_real_leaf_contracts():
+    leaves = _declared_minecraft_leaves()
+    assert set(canonical_leaves()) == leaves
     schemas = compile_all_schemas()
-    assert len(canonical_leaves()) == 346
-    assert len(schemas) == 692
+    assert set(schemas) == {f"{leaf}:{direction}" for leaf in leaves for direction in ("input", "output")}
     from jsonschema import Draft202012Validator, ValidationError
     for leaf in canonical_leaves():
         for direction in ("input", "output"):
@@ -204,8 +220,11 @@ def test_complete_bootstrap_and_candidate_catalog():
     from minecraft_mod_ai.populate_version_artifact_rules import build_version_facts
     from minecraft_mod_ai.integrity_catalog import audit_reachability
     authority = bootstrap_integrity()
-    assert len(authority.types.list_types()) == 692
-    assert len(authority.executors) == 346
+    leaves = _declared_minecraft_leaves()
+    assert set(authority.types.list_types()) == {
+        f"{leaf}:{direction}" for leaf in leaves for direction in ("input", "output")
+    }
+    assert set(authority.executors) == {f"python_generator:{leaf}" for leaf in leaves}
     facts = build_version_facts("1.21.5", base_facts={})
     report = audit_reachability(facts, authority=authority)
     assert report["status"] == "PASS", report
