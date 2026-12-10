@@ -159,3 +159,24 @@ def test_ui_parent_resolves_original_requirement_not_arbitrary_first_registrar()
     with pytest.raises(ValueError, match="PARENT_UNBOUND"):
         _select_source_ui_parent([left, right],
             {"source_requirement_id": "unknown", "trigger": "Player confirms purchase"})
+
+
+@pytest.mark.parametrize("trigger", [
+    "Player confirms a selected recipe in the SeasonalCookingScreen at the targeted cooking station block while at least two harvested crops registered to current_season remain in their inventory.",
+    "Player selects an upgrade in the UpgradeScreen at a station block while harvested ores remain in inventory.",
+    "Player confirms a trade in the market screen while a player dies nearby",
+])
+def test_ui_activation_is_not_a_native_event_in_its_guard(trigger):
+    behavior = {"behavior_id": "action", "trigger": trigger, "effects": "Apply the confirmed selection"}
+    assert occurrence_family(behavior) is None
+    assert select_original_player_action(behavior) is not None
+    assert not inspected_event_matches_original(behavior, AFTER)
+
+
+@pytest.mark.parametrize("trigger,family", [
+    ("Player right-clicks a station block to open the UpgradeScreen", "block_use"),
+    ("Player mines an ore block while the trade screen is open", "block_break"),
+    ("Player enters a dimension after closing the TradeScreen", "dimension_change"),
+])
+def test_named_ui_surface_does_not_own_a_native_activation(trigger, family):
+    assert occurrence_family(trigger) == family
