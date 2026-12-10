@@ -25,7 +25,11 @@ def test_authored_schema_has_host_fixed_cardinality_and_one_field_bounds() -> No
     for field in expected_fields:
         logical_field_schema = record_field_schema(section, concern, field)
         if logical_field_schema.get("type") == "string":
-            assert logical_field_schema["maxLength"] <= 512
+            from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_text
+            if is_token_budgeted_text(logical_field_schema):
+                assert "maxLength" not in logical_field_schema
+            else:
+                assert logical_field_schema["maxLength"] <= 512
 
     chunk = worksheet_chunk_schema(
         section,

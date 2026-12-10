@@ -326,7 +326,8 @@ def test_occurrence_install_waits_for_project_entrypoint_reconciliation(tmp_path
             assert json.loads(manifest.read_text()) == {"id": "allocation"}
         future.result(timeout=5)
 
-def test_same_identity_ui_receipt_conflict_is_rejected_before_publishing_files(tmp_path):
+@pytest.mark.parametrize("valid_schema", [False, True])
+def test_existing_ui_receipt_conflict_is_rejected_before_publishing_files(tmp_path, valid_schema):
     from minecraft_mod_ai.source_owned_ui_event import materialize_typed_ui_occurrence
     plan = _plan()
     manifest = tmp_path / "src/main/resources/fabric.mod.json"
@@ -335,8 +336,13 @@ def test_same_identity_ui_receipt_conflict_is_rejected_before_publishing_files(t
     manifest.write_text(original)
     receipt = tmp_path / ".mmm/typed-ui-producers" / (plan["digest"] + ".json")
     receipt.parent.mkdir(parents=True)
-    receipt.write_text('{"untrusted":"old-content"}')
-    with pytest.raises(ValueError, match="UI_OCCURRENCE_RECEIPT_CONFLICT"):
+    if valid_schema:
+        receipt.write_text(json.dumps(plan["recipe"], indent=2))
+        diagnostic = "UI_OCCURRENCE_RECEIPT_CONFLICT"
+    else:
+        receipt.write_text('{"untrusted":"old-content"}')
+        diagnostic = "UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID"
+    with pytest.raises(ValueError, match=diagnostic):
         materialize_typed_ui_occurrence(plan, project_root=tmp_path, symbols=SYMBOLS)
     assert manifest.read_text() == original
     assert all(not (tmp_path / path).exists() for path in plan["files"])

@@ -64,7 +64,18 @@ def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(monkeypatch, t
     monkeypatch.setattr(autotune, "_wait_ready", lambda proc, _: f"http://127.0.0.1:{proc.pid}/v1")
     monkeypatch.setattr(autotune, "_stop_server", lambda proc: stops.append(proc.pid))
     monkeypatch.setattr(autotune, "_benchmark", lambda *args: pytest.fail("unexpected autotune"))
-    monkeypatch.setattr(autotune.subprocess, "Popen", popen)
+    from minecraft_mod_ai import llama_server_runtime_tuning as tuning
+
+    # Keep the OS resource probe independent from the fake server process.
+    gib = 1024**3
+    monkeypatch.setattr(tuning, "_runtime_resources", lambda: tuning.RuntimeResources(
+        gpu_free_bytes=14 * gib, gpu_total_bytes=15 * gib,
+        ram_available_bytes=42 * gib, cpu_count=2,
+    ))
+    monkeypatch.setattr(autotune, "subprocess", SimpleNamespace(
+        Popen=popen, PIPE=autotune.subprocess.PIPE, STDOUT=autotune.subprocess.STDOUT,
+        DEVNULL=autotune.subprocess.DEVNULL,
+    ))
     monkeypatch.setattr(runtime_memory_watchdog, "start_managed_process_watchdog", lambda _: None)
     monkeypatch.setattr(runtime_memory_watchdog, "stop_managed_process_watchdog", lambda: None)
 

@@ -149,6 +149,8 @@ def test_nested_model_branch_does_not_get_unconditional_native_mutation():
 
 
 def test_native_mutator_with_float_argument_is_not_lost_by_callback_binding():
+    from test_native_callback_catalog import _typed_backend
+
     # The live player is a verified receiver, but Fabric does not provide the
     # health float in the callback signature. The host freezes setHealth(float)
     # and requests only its missing typed value.
@@ -168,20 +170,21 @@ def test_native_mutator_with_float_argument_is_not_lost_by_callback_binding():
     router = Router([
         {"action": "complete"},
         {"verified_call_id": "m0"},
-        {"expression": "6.0f"},
+        {"implementation": "return 6.0f;"},
     ])
     source = author_callback_body(
         router, message, data_name="native_float",
-        frame=verified_frame(), effect_receipt=True,
+        frame=verified_frame(), effect_receipt=True, typed_backend=_typed_backend(),
     )
     assert "target.setHealth(6.0f);" in source
     assert source.index("target.setHealth(6.0f);") < source.index(
         "return __mmmHostEffectApplied;")
     selection = router.calls[1][1]
     assert selection["inspected_calls"][0]["signature"] == "example.Target#setHealth(float)"
-    scalar = router.calls[2][1]
-    assert scalar["required_java_type"] == "float"
-    assert scalar["required_native_state"] == "Player health"
+    scalar_name, scalar, scalar_schema = router.calls[2]
+    assert "_native_value_" in scalar_name
+    assert set(scalar_schema["properties"]) == {"implementation"}
+    assert "float" in json.dumps(scalar)
 
 
 def test_unbound_non_scalar_parameter_cannot_be_invented_by_small_model():

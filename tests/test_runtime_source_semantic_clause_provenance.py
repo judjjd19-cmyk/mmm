@@ -47,10 +47,8 @@ def test_model_cannot_use_reward_amount_as_game_clock_divisor():
 
     class Author:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            return {
-                "expression": 'java.util.Map.of("phase", world.getGameTime() / 9000L)',
-                "java_type": "java.util.Map",
-            }
+            assert set(parameters["properties"]) == {"implementation"}
+            return {"implementation": 'return java.util.Map.of("phase", world.getGameTime() / 9000L);'}
 
     behavior = {
         "behavior_id": "clock-derived",
@@ -83,10 +81,8 @@ def test_source_owned_clock_divisor_remains_producible():
 
     class Author:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            return {
-                "expression": 'java.util.Map.of("phase", world.getGameTime() / 9000L)',
-                "java_type": "java.util.Map",
-            }
+            assert set(parameters["properties"]) == {"implementation"}
+            return {"implementation": 'return java.util.Map.of("phase", world.getGameTime() / 9000L);'}
 
     behavior = {
         "behavior_id": "clock-derived",
