@@ -23,7 +23,7 @@ _STATE_SCALAR_TYPES = ("boolean", "int", "long", "double", "string", "list", "ma
 # input types. A UI name, Java class, team or entity ID is *not* by itself
 # an instance identity for a state write. Canonical stored designs may retain
 # custom owners, but automatic small-model authoring cannot invent one.
-CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player", "team", "custom_team")
+CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player", "team", "custom_team", "block")
 CALLBACK_STATE_GLOBAL_SCOPES = frozenset({"server", "global", "system"})
 CALLBACK_STATE_REACHABLE_SCOPES = frozenset(CALLBACK_STATE_SCOPE_CHOICES) | CALLBACK_STATE_GLOBAL_SCOPES
 
@@ -37,6 +37,10 @@ def model_callback_state_owner_schema(schema):
     result["description"] = (
         "Persistent owner ID scope, NOT a screen/menu/window/controller class. "
         "server is global, world/dimension require an actual world receiver, "
+        "block is a persistent per-position owner (dimension plus block coordinates), "
+        "requiring a server world and one actual BlockPos or block-hit callback operand. "
+        "Use block for mod-owned fields attached to individual blocks, not native block states; "
+        "do not select it for callbacks that cannot supply the target position. "
         "player requires a verified player receiver. team means the actual "
         "Minecraft scoreboard team of a verified player, not an invented "
         "custom guild/party ID. custom_team is a separate server-managed group "

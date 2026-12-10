@@ -52,7 +52,43 @@ def _receivers(api, inputs, types):
     ]
 
 
+def _block_identity(api, inputs):
+    """Prove one server dimension and one real block coordinate, not a player position.
+
+    The returned identity is compatible with the existing owner-context
+    lowering. It is null on a client-side callback and is never globalized.
+    """
+    world = _identity(api, inputs, "world")
+    if world is None:
+        return None
+    positions = ("net.minecraft.core.BlockPos", "net.minecraft.util.math.BlockPos")
+    hits = ("net.minecraft.world.phys.BlockHitResult", "net.minecraft.util.hit.BlockHitResult")
+    targets = [(kind, name) for kind, name in inputs if kind in positions + hits]
+    if len(targets) != 1:
+        return None
+    kind, target = targets[0]
+    position = target
+    if kind in hits:
+        getter = _getter(api, kind, ("getBlockPos",), positions)
+        if getter is None:
+            return None
+        position, kind = f"{target}.{getter[0]}()", getter[1]
+    packed = _getter(api, kind, ("asLong",), ("long",))
+    if packed is None:
+        return None
+    receiver, dimension_getter = world
+    guard = f"{receiver} == null || {target} == null"
+    if position != target:
+        guard += f" || {position} == null"
+    return (
+        f'({guard} ? null : {receiver}.{dimension_getter} + ":" + {position}.{packed[0]}())',
+        "toString()",
+    )
+
+
 def _identity(api, inputs, scope):
+    if scope == "block":
+        return _block_identity(api, inputs)
     if scope == "custom_team":
         return _identity(api, inputs, "player")
     types = _PLAYERS if scope in {"player", "team"} else _LEVELS
@@ -127,7 +163,7 @@ def callback_state_owner_conflicts(event, behavior, owners, api):
     # source adapter, even if its label resembles a Minecraft class.
     return tuple(sorted(
         scope for scope in scoped
-        if scope not in {"player", "world", "dimension", "team", "custom_team"}
+        if scope not in {"player", "world", "dimension", "team", "custom_team", "block"}
         or _identity(api, inputs, scope) is None
     ))
 
@@ -149,7 +185,7 @@ def require_callback_state_write_accessors(event, behavior, owners, api, contrac
     scoped = {owners[name] for name in names if name in owners}
     contexts = {
         scope: evidence
-        for scope in sorted(scoped & {"player", "world", "dimension", "team", "custom_team"})
+        for scope in sorted(scoped & {"player", "world", "dimension", "team", "custom_team", "block"})
         if (evidence := _identity(api, inputs, scope)) is not None
     }
     from .host_callback_body import _required_state_write_slots
@@ -183,7 +219,7 @@ def bind_callback_state_context(frame, api, *, owners=None):
     inputs = [(kind, name) for kind, name in _callback_parameters(frame) if name not in runtime_values]
     contexts = {}
     for scope in sorted({owners[name] for name in relevant if name in owners}):
-        if scope in {"world", "dimension", "player", "team", "custom_team"}:
+        if scope in {"world", "dimension", "player", "team", "custom_team", "block"}:
             identity = _identity(api, inputs, scope)
             if identity is not None:
                 contexts[scope] = identity
