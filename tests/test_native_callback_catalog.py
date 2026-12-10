@@ -49,6 +49,15 @@ def _frame(targets=("Player health",)):
     }
 
 
+def _typed_backend():
+    from minecraft_mod_ai.host_typed_callback import CallbackTypedBackend
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+
+    compiler = HostTypedMemberCompiler(_symbols(), outer_owner="example.Bridge",
+                                       target_path="src/main/java/example/Bridge.java")
+    return CallbackTypedBackend(compiler, owner="Bridge")
+
+
 class SelectingRouter:
     """Only the external model boundary is replaced; discovery/lowering are real."""
     def __init__(self, method="setHealth"):
@@ -61,6 +70,12 @@ class SelectingRouter:
         page = json.loads(messages[-1]["content"])
         if data_name == "select_verified_fabric_event":
             return {"event_binding": "net.fabricmc.fabric.api.event.player.TestHook#EVENT"}
+        if "_scoped_value_body" in data_name:
+            assert set(parameters["properties"]) == {"implementation"}
+            if "_typed_condition_" in data_name:
+                return {"implementation": "return target.isReady();"}
+            assert "_native_value_" in data_name
+            return {"implementation": "return 6.0f;"}
         if "_predicate_" in data_name:
             return {"verified_call_id": parameters["properties"]["verified_call_id"]["enum"][0]}
         if "_operation_" in data_name:
@@ -70,8 +85,6 @@ class SelectingRouter:
             choice = next((c for c in page["inspected_calls"]
                            if "#" + self.method + "(" in c["signature"]), None)
             return {"verified_call_id": choice["verified_call_id"] if choice else "unavailable"}
-        if "_native_value_" in data_name:
-            return {"expression": "6.0f"}
         raise AssertionError(data_name)
 
 
@@ -132,7 +145,7 @@ def test_native_selection_searches_past_old_candidate_and_page_cutoffs():
     })}]
     router = SelectingRouter("zeta")
     result = author_callback_body(router, message, data_name="paged", frame=_frame(),
-                                  effect_receipt=True)
+                                  effect_receipt=True, typed_backend=_typed_backend())
     assert "target.zeta(6.0f);" in result
     assert len(router.pages) >= 3
     assert all(len(p["inspected_calls"]) <= 32 for p in router.pages)
@@ -148,7 +161,7 @@ def test_one_checked_invocation_can_cover_two_explicit_native_obligations():
     })}]
     frame = _frame(("Combat damage", "Player health"))
     result = author_callback_body(SelectingRouter(), message, data_name="shared", frame=frame,
-                                  effect_receipt=True)
+                                  effect_receipt=True, typed_backend=_typed_backend())
     assert result.count("target.setHealth(6.0f);") == 1
     assert {r["state_name"] for r in frame["host_runtime_mutation_receipts"]} == {
         "Combat damage", "Player health"}

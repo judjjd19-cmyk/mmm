@@ -338,26 +338,21 @@ def test_not_reviewed_generator_binding_can_enter_candidate_execution_without_pr
     ) is None
 
 
-def test_canonical_source_slot_preserves_declared_profile(monkeypatch):
+def test_canonical_java_fragment_rejected_before_raw_source_inference(monkeypatch):
     from minecraft_mod_ai.integrity_bootstrap import bootstrap_integrity
     from minecraft_mod_ai import fixed_template_generation
-    from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
 
     leaf = "minecraft/screen/registration"
-    source = "class MarketScreen {}"
     schema = {
         "type": "string", "minLength": 1, "maxLength": 16384,
         "x-mmm-contract-profile": "source_repair",
         "x-mmm-string-class": "source",
     }
-    calls = []
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("A raw Java slot cannot start either authoring route")
 
-    def generate(*args, response_schema, **kwargs):
-        assert_atomic_model_schema(response_schema, surface="canonical test transport")
-        calls.append(response_schema)
-        return source
-
-    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", generate)
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", forbidden)
+    monkeypatch.setattr("minecraft_mod_ai.construction_generation.compose", forbidden)
     authority = bootstrap_integrity()
     spec = {
         "leaf_id": leaf, "context_id": "ctx", "requirement": "Create market screen",
@@ -369,9 +364,12 @@ def test_canonical_source_slot_preserves_declared_profile(monkeypatch):
     from minecraft_mod_ai.task_template_catalog import load_template
     manifest = load_template(leaf)
     inputs = {port["name"]: spec if port["type"] == "specification" else "example:market" for port in manifest["inputs"]}
-    output = authority.executors["python_generator:" + leaf](inputs, leaf_id=leaf, router=object(), authority=authority)
-    assert calls == [schema]
-    assert output[next(p["name"] for p in manifest["outputs"] if p["type"] == "code_fragment")] == source
+    with pytest.raises(ValueError, match="CONSTRUCTION_RENDERER_EXTENSION_REQUIRED: Java fragment"):
+        authority.executors["python_generator:" + leaf](
+            inputs, leaf_id=leaf, router=object(), authority=authority,
+            construction_context={"target": {"minecraft_version": "26.2"}},
+        )
+    assert spec["slots"][0]["schema"] == schema
 
 
 def test_native_scalar_source_wrapper_preserves_root_profile():
@@ -394,10 +392,9 @@ def test_native_scalar_source_wrapper_preserves_root_profile():
 
 @pytest.mark.parametrize("leaf", ["minecraft/event/callback", "minecraft/event/registration"])
 @pytest.mark.parametrize("valid_source", [True, False])
-def test_real_candidate_source_contract_uses_transport_schema_and_host_validation(leaf, valid_source):
+def test_real_candidate_source_contract_uses_typed_owner_and_host_validation(monkeypatch, leaf, valid_source):
     from minecraft_mod_ai.artifact_expansion import _canonical_candidate_inputs
     from minecraft_mod_ai.integrity_bootstrap import bootstrap_integrity
-    from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
     from minecraft_mod_ai.task_template_catalog import load_template
 
     inputs = _canonical_candidate_inputs(
@@ -415,20 +412,37 @@ def test_real_candidate_source_contract_uses_transport_schema_and_host_validatio
         if spec["side"] == "CLIENT" else f"package {package}; public final class {name} {{}}"
     ) if valid_source else "package wrong; public class Wrong {}"
 
-    class Router:
-        calls = 0
+    context = {"target": {"minecraft_version": "26.2"}, "symbols": {}}
+    calls = []
 
-        def generate_tool_decision(self, role, messages, *, parameters, **kwargs):
-            assert_atomic_model_schema(parameters, surface="actual candidate decoder")
-            self.calls += 1
-            return {"value": source}
+    class Router:
+        def __getattr__(self, name):
+            if name.startswith("generate"):
+                pytest.fail(f"Canonical Java cannot bypass typed construction via {name}")
+            raise AttributeError(name)
 
     router = Router()
+
+    def typed_composer(active_router, candidate_spec, *, construction_context, authoring_contract,
+                       binding_pages, **_kwargs):
+        assert active_router is router
+        assert candidate_spec == spec
+        assert construction_context == context
+        assert authoring_contract["canonical_leaf"] == leaf
+        assert authoring_contract["bindings"]["class_name"] == name
+        assert isinstance(binding_pages, dict)
+        calls.append(candidate_spec["target_path"])
+        return source
+
+    monkeypatch.setattr("minecraft_mod_ai.construction_generation.compose", typed_composer)
     authority = bootstrap_integrity()
+
     def execute():
         return authority.executors["python_generator:" + leaf](
             inputs, leaf_id=leaf, router=router, authority=authority,
+            construction_context=context,
         )
+
     if valid_source:
         output = execute()
         assert output[next(p["name"] for p in manifest["outputs"] if p["type"] == "code_fragment")] == source
@@ -436,7 +450,6 @@ def test_real_candidate_source_contract_uses_transport_schema_and_host_validatio
         from jsonschema import ValidationError
         with pytest.raises(ValidationError):
             execute()
-    # A decoder-valid source with a rejected canonical identity fails at the
-    # host authority; repeating the same model call cannot authorize it.
-    assert router.calls == 1
+    # Invalid typed output is rejected upstream of publication, without another request.
+    assert calls == [spec["target_path"]]
     assert "pattern" in spec["slots"][0]["schema"]

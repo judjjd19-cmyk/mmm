@@ -7,7 +7,7 @@ from incremental_value_model import structured_values
 from test_incremental_java_author import OperationCoder, _inputs, _compile_claims
 
 
-def production_fixture(tmp_path, monkeypatch):
+def production_fixture(tmp_path, monkeypatch, *, stale_members=None):
     import minecraft_mod_ai.construction_host_source as host
     behavior, spec, context, messages = _inputs()
     prompt = json.loads(messages[-1]["content"])
@@ -16,6 +16,16 @@ def production_fixture(tmp_path, monkeypatch):
     context.update(project_root=str(tmp_path), java_classpath=["fixture"],
                    target={"loader": "fabric", "java_version": 25}, prerequisite_hashes={})
     context.pop("host_direct_feature_source")
+    if stale_members:
+        # Stale inspected signatures allow typed expressions through the author,
+        # while the real compiler fixture intentionally has no such methods.
+        owner = "java.lang.String"
+        context["symbols"][owner] = {"kind": "CLASS", "owner": owner, "access": 1}
+        for name, java_type in stale_members.items():
+            context["symbols"][f"{owner}#{name}"] = {
+                "kind": "METHOD", "owner": owner, "name": name, "parameters": [],
+                "return_type": java_type, "access": 9, "static": True,
+            }
 
     def forbidden(*args, **kwargs):
         raise AssertionError("New implementation must not enter capability/proof/whole-member planning")
@@ -55,7 +65,9 @@ def test_production_uses_incremental_author_and_resumes_without_inference(tmp_pa
 
 
 def test_three_independent_operands_can_be_fixed_without_restarting_the_feature(tmp_path, monkeypatch):
-    build = production_fixture(tmp_path, monkeypatch)
+    build = production_fixture(tmp_path, monkeypatch, stale_members={
+        "missingInitial": "int", "missingCondition": "boolean", "missingAmount": "int",
+    })
     import minecraft_mod_ai.construction_host_source as host
     from minecraft_mod_ai.construction_direct_writer import _read_checkpoint
     original_save = host._save_checkpoint
@@ -81,7 +93,11 @@ def test_three_independent_operands_can_be_fixed_without_restarting_the_feature(
             if "javac_diagnostic" in task:
                 self.repaired.append((task["current_member"]["id"], task["repair_slot"]))
                 return super().value_answer(role, messages, data_name=data_name, source_frame=source_frame)
-            bad = {"initializer": '"missingInitial"', "condition": "1", "value": '"missingAmount"'}
+            bad = {
+                "initializer": "java.lang.String.missingInitial()",
+                "condition": "java.lang.String.missingCondition()",
+                "value": "java.lang.String.missingAmount()",
+            }
             if task["expression_slot"] in bad:
                 return source_frame["prefix"] + bad[task["expression_slot"]] + source_frame["suffix"]
             return super().value_answer(role, messages, data_name=data_name, source_frame=source_frame)
@@ -118,7 +134,7 @@ def test_an_empty_registrar_is_continued_with_new_code_instead_of_an_unmapped_fa
 
 def test_interrupted_compiler_repair_resumes_its_saved_ast_without_reauthoring(tmp_path, monkeypatch):
     import pytest
-    build = production_fixture(tmp_path, monkeypatch)
+    build = production_fixture(tmp_path, monkeypatch, stale_members={"missingInitial": "int"})
     @structured_values
     class InterruptedCoder(OperationCoder):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
@@ -129,7 +145,7 @@ def test_interrupted_compiler_repair_resumes_its_saved_ast_without_reauthoring(t
         def value_answer(self, role, messages, *, data_name, source_frame):
             task = json.loads(messages[-1]["content"])
             if task["expression_slot"] == "initializer":
-                return source_frame["prefix"] + '"missingInitial"' + source_frame["suffix"]
+                return source_frame["prefix"] + "java.lang.String.missingInitial()" + source_frame["suffix"]
             return super().value_answer(role, messages, data_name=data_name, source_frame=source_frame)
     with pytest.raises(RuntimeError, match="model worker interrupted"):
         build(InterruptedCoder())
