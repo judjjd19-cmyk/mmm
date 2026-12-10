@@ -271,6 +271,7 @@ def test_complete_member_unwrapping_never_certifies_ineffective_body():
 
 def test_source_member_context_disallows_unrelated_behavior_registrars():
     import json
+
     from minecraft_mod_ai.construction_java_context import (
         scoped_java_member_messages,
     )
@@ -344,7 +345,9 @@ def test_recovery_retains_source_evidence_without_duplicate_api_catalogues():
 
 
 def test_native_arity_checks_variable_arguments_and_ambiguous_simple_owners():
-    from minecraft_mod_ai.host_java_member_escalation import validate_inspected_native_calls
+    from minecraft_mod_ai.host_java_member_escalation import (
+        validate_inspected_native_calls,
+    )
     methods = [{"kind": "METHOD", "owner": "example.Registry", "name": "register",
                 "parameters": ["java.lang.String", "java.lang.Object[]"],
                 "static": True, "varargs": True, "simple_owner_ambiguous": True}]
@@ -374,7 +377,7 @@ def test_bound_source_input_is_host_lowered_and_connected():
     assert len(router.calls) == 1
     assert "implementation" in router.calls[0][1]["properties"]
     bad = StallingRouter([], 'example.Registry.register(registry, "demo:value", thing);')
-    with pytest.raises(ValueError, match="SOURCE_.*(INPUT|READ)"):
+    with pytest.raises(ValueError, match=r"SOURCE_STORAGE_CONSUMER_UNCONNECTED: registry\[0\]"):
         author_scoped_source_body(
             bad, [], data_name="bound_member", frame=frame, require_effect=True)
 
@@ -392,7 +395,10 @@ def test_recovery_context_binds_journal_identity(tmp_path):
 
 
 def test_host_source_input_aliases_do_not_depend_on_manifest_order():
-    from minecraft_mod_ai.source_consumer_inputs import source_input_bindings, source_input_prelude
+    from minecraft_mod_ai.source_consumer_inputs import (
+        source_input_bindings,
+        source_input_prelude,
+    )
     def reader(ref, suffix):
         name = "readSourcePart" + suffix
         return {"owner": "Producer", "name": name, "java_type": "java.lang.Integer",

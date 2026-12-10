@@ -7,7 +7,6 @@ import pytest
 
 from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
 
-
 EVENT = "net.fabricmc.fabric.api.event.Event"
 TICKS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
 LISTENER = TICKS + ".EndTick"
@@ -39,6 +38,12 @@ class ConditionRouter:
         self.selections = []
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
+        if role == "planner" and data_name.startswith("source_sampled_activation_"):
+            task = json.loads(messages[-1]["content"])
+            assert task["original_trigger"] == BEHAVIOR["trigger"]
+            assert task["verified_callback"]["event_id"] == TICKS + "#END_SERVER_TICK"
+            assert "while_true" in parameters["properties"]["activation"]["enum"]
+            return {"activation": "while_true"}
         assert role == "coder"
         if data_name in {"select_verified_fabric_event_index",
                          "select_verified_fabric_event_owner",
@@ -47,17 +52,20 @@ class ConditionRouter:
             if data_name == "select_verified_fabric_event_owner":
                 return {"event_owner": TICKS}
             return {"event_binding": TICKS + "#END_SERVER_TICK"}
-        member = json.loads(messages[1]["content"])
-        if "_predicate_try_" in data_name or "_operation_0_try_" in data_name:
-            self.tasks.append(member)
-        if "_predicate_try_" in data_name:
-            return {"expression": "minecraftServer.active"}
-        if "_operation_0_try_" in data_name:
-            return {"action": "assign"}
-        if "_operation_0_assign_try_" in data_name:
-            return {"target": "minecraftServer.effects", "operator": "+=", "value": "1"}
-        if "_operation_1_try_" in data_name:
-            return {"action": "complete"}
+        if data_name.endswith(("_typed_condition_scoped_value_body", "_scoped_effect_body")):
+            assert set(parameters["properties"]) == {"implementation"}
+            for message in messages:
+                if not message["content"].lstrip().startswith("{"):
+                    continue
+                member = json.loads(message["content"])
+                if member.get("member_role"):
+                    self.tasks.append(member)
+                    break
+            else:
+                raise AssertionError("Missing callback member contract")
+            if data_name.endswith("_typed_condition_scoped_value_body"):
+                return {"implementation": "return minecraftServer.active;"}
+            return {"implementation": "minecraftServer.effects += 1;"}
         raise AssertionError(data_name)
 
 
@@ -97,8 +105,12 @@ def test_global_event_index_is_selected_before_sam_details_are_sent():
     assert len(candidate_index["verified_hook_index"]) == 13
     assert "verified_listeners" not in candidate_index
     assert "verified_event_groups" not in candidate_index
-    assert all(set(item) == {"event_id", "inputs"}
+    assert all(set(item) == {"event_id", "callback", "inputs", "result", "listener"}
                for item in candidate_index["verified_hook_index"])
+    tick = next(row for row in candidate_index["verified_hook_index"]
+                if row["event_id"] == TICKS + "#END_SERVER_TICK")
+    assert tick == {"event_id": TICKS + "#END_SERVER_TICK", "callback": "onEndTick",
+                    "inputs": [SERVER], "result": "void", "listener": "EndTick"}
     assert candidate_index["trigger"] == BEHAVIOR["trigger"]
 
 
@@ -148,7 +160,7 @@ def test_false_domain_condition_never_executes_effects_on_tick(tmp_path):
         path.write_text(content)
         paths.append(str(path))
     dest = tmp_path / "classes"
-    built = subprocess.run([javac, "-d", str(dest), *paths], capture_output=True, text=True, timeout=60)
+    built = subprocess.run([javac, "-d", str(dest), *paths], check=False, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stderr
-    ran = subprocess.run([java, "-cp", str(dest), "example.Probe"], capture_output=True, text=True, timeout=30)
+    ran = subprocess.run([java, "-cp", str(dest), "example.Probe"], check=False, capture_output=True, text=True, timeout=30)
     assert ran.returncode == 0, ran.stderr
