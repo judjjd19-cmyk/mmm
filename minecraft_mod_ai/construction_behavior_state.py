@@ -68,16 +68,58 @@ def _canonical_targets(reference, variables):
 _BINDING_KINDS = frozenset({"canonical_state", "new_scalar_state", "world_state", "registry_collection"})
 
 
-def _runtime_owned_state_reference(reference):
-    """Identify native Minecraft state that MUST stay on its runtime owner.
+def _native_scoped_field(owner, field):
+    """Recognize actual native fields, not arbitrary words inside a mod field.
 
-    Generic state planners previously created independent boolean/number
-    variables for actual health, combat damage, durability, positions and
-    inventories. Those scalars compile yet cannot change a living entity,
-    item stack or server level. This intentionally conservative classifier
-    covers explicit native owner/field pairs, not mod-defined upgrade levels.
-    Unknown concepts still follow the existing semantic binding protocol.
+    A scope selects a storage identity; it is not a declaration that all
+    fields on that scope belong to Minecraft. Keep the native clock,
+    entity, position and inventory boundaries exact for qualified names.
     """
+    owner = str(owner or "").casefold()
+    parts = _identifier_parts(field)
+    if parts and parts[0] == owner:
+        parts = parts[1:]
+    if owner in {"world", "dimension", "server", "level", "game"}:
+        return parts in {
+            ("time",), ("game", "time"), ("day", "time"), ("world", "time"),
+            ("current", "time"), ("current", "game", "time"),
+            ("tick",), ("ticks",), ("tick", "count"),
+            ("game", "ticks"), ("current", "game", "ticks"),
+            ("current", "tick"), ("current", "ticks"), ("position",),
+            ("current", "world"), ("active", "world"),
+        } or (owner == "game" and parts == ("mode",))
+    if owner in {"player", "entity", "mob", "living", "alien"}:
+        return parts in {
+            ("health",), ("current", "health"), ("max", "health"),
+            ("hunger",), ("durability",), ("armor", "durability"),
+            ("weapon", "damage"), ("damage",), ("position",),
+            ("inventory",), ("alive",), ("game", "mode"),
+        }
+    if owner in {"item", "stack", "weapon", "armor"}:
+        return parts in {("durability",), ("damage",), ("count",)}
+    if owner == "block":
+        return parts in {("position",), ("state",), ("id",)}
+    return False
+
+
+def _runtime_owned_state_reference(reference, variables=()):
+    """Use the same ownership classification for planning and replay.
+
+    Exact owner-qualified fields and declared identifiers use the field
+    identity. The historical prose classifier is only a compatibility hint
+    for unresolved, unqualified observations. It cannot turn a declared
+    custom state into a native observation merely because it contains
+    words such as 'world', 'current', 'health', or 'time'.
+    """
+    targets = _canonical_targets(reference, variables)
+    if len(targets) == 1:
+        row = next(row for row in variables if row["name"] == targets[0])
+        return _native_scoped_field(row.get("owner"), row["name"])
+    qualified = re.fullmatch(
+        r"([A-Za-z_][A-Za-z0-9_]*)[.:]([A-Za-z_][A-Za-z0-9_]{0,127})",
+        str(reference))
+    if qualified is not None:
+        return _native_scoped_field(*qualified.groups())
     words = set(_identifier_parts(reference))
     if not words:
         return False
@@ -98,7 +140,9 @@ def _runtime_owned_state_reference(reference):
         return True
     if "mode" in words and "game" in words:
         return True
-    if "world" in words and ({"current", "active", "resource", "nodes"} & words):
+    if _identifier_parts(reference) in {
+            ("current", "world"), ("active", "world"), ("world", "current"),
+            ("world", "active")}:
         return True
     if "alive" in words and ({"alien", "entity", "mob"} & words):
         return True
@@ -126,7 +170,7 @@ def _validate_replayed_binding(reference, binding, variables):
     if not isinstance(binding, dict) or binding.get("original_name") != reference:
         raise ValueError("BEHAVIOR_STATE_BINDING_SOURCE_MISMATCH")
     kind = binding.get("binding")
-    if _runtime_owned_state_reference(reference) and kind != "world_state":
+    if _runtime_owned_state_reference(reference, variables) and kind != "world_state":
         raise ValueError("BEHAVIOR_STATE_NATIVE_RUNTIME_OWNER_NOT_SCALAR: " + reference)
     if kind == "canonical_state":
         targets = _canonical_targets(reference, variables)
@@ -247,7 +291,7 @@ def _declare_missing_scalar(router, name, context, variables):
 
 
 def _resolve_unbound_state(router, name, uses, context, variables):
-    if _runtime_owned_state_reference(name):
+    if _runtime_owned_state_reference(name, variables):
         # The owner is a live Minecraft object, not another host-created
         # scalar. Preserve reads AND writes as explicit runtime obligations.
         return {"original_name": name, "binding": "world_state",
@@ -280,7 +324,7 @@ def _binding(router, name, uses, variables):
     targets = _canonical_targets(name, variables)
     if len(targets) > 1:
         raise ValueError("BEHAVIOR_STATE_CANONICAL_IDENTIFIER_AMBIGUOUS: " + name)
-    if targets:
+    if targets and not _runtime_owned_state_reference(name, variables):
         return {"original_name": name, "binding": "canonical_state",
                 "state_name": targets[0],
                 "semantic_status": "host_verified_identifier_match"}
@@ -339,7 +383,7 @@ def _migrate_legacy_native_scalars(scope, sections):
         return False
     removed = False
     for reference, binding in list(bindings.items()):
-        if not _runtime_owned_state_reference(reference):
+        if not _runtime_owned_state_reference(reference, variables):
             continue
         if not isinstance(binding, dict):
             raise ValueError("BEHAVIOR_STATE_SAVED_BINDINGS_INVALID")
@@ -397,9 +441,11 @@ def _restore_declared_runtime_aliases(scope, variables):
                 prior = bindings.get(name)
                 provisional = (isinstance(prior, dict)
                                and prior.get("binding") == "world_state"
-                               and prior.get("semantic_status") == "host_classified_unbound_read"
+                               and (prior.get("semantic_status") == "host_classified_unbound_read"
+                                    or (prior.get("semantic_status") == "host_native_runtime_owner"
+                                        and prior.get("observation") == name))
                                and not prior.get("verified_symbol_ref"))
-                if provisional and not _runtime_owned_state_reference(name):
+                if provisional and not _runtime_owned_state_reference(name, variables):
                     targets = _canonical_targets(name, variables)
                     if len(targets) > 1:
                         raise ValueError("BEHAVIOR_STATE_CANONICAL_IDENTIFIER_AMBIGUOUS: " + name)
@@ -410,7 +456,7 @@ def _restore_declared_runtime_aliases(scope, variables):
                         bindings[name] = prior
                 if (isinstance(prior, dict) and prior.get("binding") == "canonical_state"
                         and prior.get("state_name") in known
-                        and not _runtime_owned_state_reference(name)):
+                        and not _runtime_owned_state_reference(name, variables)):
                     canonical.append(prior["state_name"])
                     changed = True
                 else:
@@ -500,7 +546,7 @@ def reconcile_behavior_state(router, plan):
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     checkpoint = BehaviorPlanningCheckpoint(scope, router)
-    identity = _digest({"schema": "mmm/behavior-state-bindings-v6",
+    identity = _digest({"schema": "mmm/behavior-state-bindings-v7",
                         "variables": variables, "behaviors": behaviors})
     path = (checkpoint.root / "state-bindings" / (identity + ".json")
             if checkpoint.enabled else None)
