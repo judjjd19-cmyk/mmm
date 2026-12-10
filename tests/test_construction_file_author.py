@@ -578,12 +578,26 @@ def test_registry_author_prompt_scopes_feature_goal_to_leaf(monkeypatch, tmp_pat
         'responsibility': 'Implement only the registry responsibility of the supplied entity artifact.',
         'host_requirements': {'symbols': ['EntityType']},
     }
-    router = Router([GOOD])
-    assert create(module, context, spec, router) == GOOD
-    prompt = json.loads(router.calls[0][1][1]['content'])
+    from minecraft_mod_ai.construction_host_source import _build_host_java_prompt
+
+    router = Router([])
+    _, requirement, _, prompt, _ = _build_host_java_prompt(
+        router, spec, context, package="demo", name="ModUnit", owner="demo.ModUnit",
+        behaviors=(), source_context=(),
+    )
+    assert requirement == context['authoring_contract']['responsibility']
     assert prompt['requirement'] == context['authoring_contract']['responsibility']
     assert prompt['original_feature_goal'] == spec['requirement']
     assert prompt['construction_requirements']['canonical_leaf'] == 'minecraft/entity/registry'
+
+def test_registry_without_verified_config_cannot_fall_back_to_model(monkeypatch, tmp_path):
+    module, context, spec, _ = load_author(monkeypatch, tmp_path)
+    context["authoring_contract"] = {"canonical_leaf": "minecraft/entity/registry"}
+    router = Router([])
+    with pytest.raises(ValueError, match="JAVA_HOST_REGISTRY_CONFIG_REQUIRED"):
+        create(module, context, spec, router)
+    assert router.calls == []
+
 
 def test_legacy_route_flags_cannot_select_raw_author(monkeypatch):
     path = Path(__file__).resolve().parents[1] / "minecraft_mod_ai" / "construction_generation.py"
