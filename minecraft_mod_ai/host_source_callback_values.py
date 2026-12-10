@@ -96,7 +96,7 @@ def compile_callback_values(router, planner, callback, behavior, parameters, bin
         if origin is not None and not selected_path.get("entity_owner"):
             if not steps:
                 row["direct_input"] = parameters[origin]["name"]
-            elif len(steps) == 1:
+            elif len(steps) == 1 and not selected_path.get("argument_indices"):
                 method = planner.symbols[steps[0]]
                 if method["kind"] == "METHOD":
                     row["direct_input"] = parameters[origin]["name"] + "." + method["name"] + "()"
