@@ -97,7 +97,11 @@ def test_verified_callback_can_supply_a_live_input_to_a_state_writer():
         router, messages, data_name="dynamic_value", frame=frame, effect_receipt=True,
     )
     assert "example.AuthoredStateModel.writeState_world_label(selected);" in source
-    assert router.calls[1][1]["oneOf"][1]["properties"]["source_id"]["enum"] == ["v0"]
+    branches = router.calls[1][1]["oneOf"]
+    sources = [branch["properties"]["source_id"] for branch in branches
+               if "source_id" in branch["properties"]]
+    assert len(sources) == 1
+    assert sources[0]["enum"] == ["v0"]
 
 
 def test_canonical_writes_can_consume_typed_values_from_source_owned_maps():

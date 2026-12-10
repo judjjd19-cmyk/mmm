@@ -69,7 +69,8 @@ def _compiler_probe_operation(data_name, parameters):
         # Verified production callbacks now request a typed JSON primitive.
         # Keep the legacy expression response only for explicit ABI-compatibility
         # tests that still exercise the older freeform authoring path.
-        if "value" in parameters.get("properties", {}):
+        frames = (parameters, *parameters.get("oneOf", ()))
+        if any("value" in frame.get("properties", {}) for frame in frames):
             return {"value": 1}
         return {"expression": "1"}
     if "_operation_0_try_" in data_name:
@@ -88,7 +89,17 @@ class _CompilerProbeBodies:
     """
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
+        if role == "planner" and data_name.startswith("source_sampled_activation_"):
+            payload = json.loads(messages[1]["content"])
+            assert payload["verified_callback"]["event_id"]
+            assert "while_true" in parameters["properties"]["activation"]["enum"]
+            # The neutral ABI probe executes its writer on every callback; no
+            # edge, transition, or unverified observation is part of the probe.
+            return {"activation": "while_true"}
         assert role == "coder"
+        if data_name.endswith("_typed_condition_scoped_value_body"):
+            assert set(parameters["properties"]) == {"implementation"}
+            return {"implementation": "return true;"}
         if data_name.startswith("select_callback_result_"):
             payload = json.loads(messages[1]["content"])
             callback = payload["verified_callback"]

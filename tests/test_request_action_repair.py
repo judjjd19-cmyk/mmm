@@ -225,26 +225,18 @@ def test_repair_schema_binds_host_event_before_model_decoding(monkeypatch):
     fixed = "ui_evt_f1ea5d9ef6a7b8c9d0123456"
     calls = []
 
-    def fake_template(section, concerns, *, record_counts, state_symbols):
-        assert section == "state_model" and concerns == ("updates",)
-        return {"properties": {"updates": {
-            "items": {"properties": {"trigger": {"type": "string", "maxLength": 128}}}
-        }}}
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
 
     def fake_generator(router, prompt, messages, page, schema, state_symbols,
                        *, section_context, on_additional_call):
         calls.append(schema["properties"]["updates"]["items"]["properties"]["trigger"])
         return {"updates": [{"trigger": fixed}]}
 
-    monkeypatch.setattr(
-        "minecraft_mod_ai.worksheet_atomic_chunker.worksheet_chunk_schema",
-        fake_template,
-    )
     monkeypatch.setattr(impl, "_generate_authored_page_value", fake_generator)
     page = impl._PlannerPageRequest(
         section="state_model", chunk_index=0, chunk_count=1,
-        concerns=("updates",), completed={}, media_paths=(),
-        fixed_state_trigger=fixed,
+        concerns=WorksheetConcernChunk(("updates",), {"updates": ("trigger",)}),
+        completed={}, media_paths=(), fixed_state_trigger=fixed,
     )
     result = impl._generate_authored_chunk(
         None, "repair", page=page, record_counts={"updates": 1},

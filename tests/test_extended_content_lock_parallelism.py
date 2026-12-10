@@ -85,6 +85,8 @@ def test_concurrent_native_content_merges_both_modules_without_catalog_loss(
     import json
     from types import SimpleNamespace
 
+    from minecraft_mod_ai.complete_spec import ProductionModule
+
     import minecraft_mod_ai.extended_content_generator as generator
     import minecraft_mod_ai.platform_catalog as platforms
 
@@ -127,7 +129,7 @@ def test_concurrent_native_content_merges_both_modules_without_catalog_loss(
 
     def run(module_id):
         try:
-            module = SimpleNamespace(
+            module = ProductionModule(
                 module_id=module_id,
                 kind="item",
                 config={"display_name": module_id.capitalize(),

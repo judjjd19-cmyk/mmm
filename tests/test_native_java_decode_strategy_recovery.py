@@ -1,86 +1,119 @@
 """Java bodies use JSON transport and host-owned declaration frames."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 
-from minecraft_mod_ai import model_router as router_module
+from minecraft_mod_ai import llama_exact_context, llama_stream_efficiency_contract
+from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+from minecraft_mod_ai.model_adapters import llama_cpp_adapter
+from minecraft_mod_ai.model_adapters.base import AdapterConfig
+from test_first_pass_java_data_transport import DataRouter
 from minecraft_mod_ai.model_adapters.base import ModelBackendError
 
 
-class FakeRouter:
-    def __init__(self, body=" return; ", failure=None):
-        self.body, self.failure, self.requests = body, failure, []
+@pytest.fixture
+def native_transport(monkeypatch):
+    adapter = llama_cpp_adapter.LlamaCppAdapter(AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo", max_new_tokens=8192,
+        max_context=32768, extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    ))
+    # With native tuning installed, the managed adapter can use strict SSE
+    # instead of the completion helper. Both transports use this exact fixture
+    # endpoint, so neither can bootstrap or download a real model.
+    endpoint = "http://127.0.0.1:18912/v1"
+    monkeypatch.setenv("LLAMA_SERVER_URL", endpoint)
+    monkeypatch.delenv("MMM_LLAMA_AUXILIARY_TELEMETRY", raising=False)
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: endpoint)
+    monkeypatch.setattr(llama_exact_context, "capacity_safe_payload",
+                        lambda _url, payload, **_kwargs: dict(payload))
 
-    def _generation_adapter(self, _role):
-        return SimpleNamespace(), SimpleNamespace(generate=self._native)
+    def connect(*, body=" return; ", failure=None):
+        requests = []
 
-    @contextmanager
-    def _generation_scope(self, _config):
-        yield
+        def native_completion(_url, payload):
+            requests.append(payload)
+            if failure is not None:
+                raise failure
+            return {"content": json.dumps({"implementation": body})}
 
-    def _native(self, request):
-        self.requests.append(request)
-        if self.failure is not None:
-            raise self.failure
-        return json.dumps({"implementation": self.body})
+        class StreamResponse:
+            status_code = 200
 
+            def __init__(self, response):
+                self.response = response
 
-@pytest.fixture(autouse=True)
-def _isolate_context_fit(monkeypatch):
-    monkeypatch.setattr(
-        "minecraft_mod_ai.model_context_budget.fit_messages_to_context",
-        lambda messages, **_kwargs: messages,
-    )
+            def iter_lines(self):
+                yield "data: " + json.dumps({"choices": [{"delta": self.response}]})
+                yield "data: [DONE]"
+
+        class Client:
+            @contextmanager
+            def stream(self, method, url, *, json, timeout):
+                assert method == "POST" and url == endpoint + "/chat/completions"
+                assert json["stream"] is True
+                yield StreamResponse(native_completion(endpoint, json))
+
+        monkeypatch.setattr(llama_stream_efficiency_contract, "_client", lambda _url: Client())
+        monkeypatch.setattr(llama_cpp_adapter, "_completion_message", native_completion)
+        return DataRouter(adapter), requests
+
+    return connect
 
 
 def _execute(router, frame=None):
-    return router_module.ModelRouter.generate_java_source(
-        router, "coder", [], data_name="construction_unit_foo",
-        source_frame=frame or {
-            "kind": "method", "prefix": "public void foo() {", "suffix": "}",
-        },
+    frame = frame or {"kind": "method", "prefix": "public void foo() {", "suffix": "}"}
+    messages = [{"role": "user", "content": json.dumps({
+        "response_source_frame": frame,
+        "host_signature": frame["prefix"],
+        "current_unit_purpose": "Implement this one fixed Java declaration.",
+    })}]
+    return author_scoped_source_body(
+        router, messages, data_name="construction_unit_foo", frame=frame,
+        require_effect=False,
     )
 
 
-def test_java_source_starts_without_recursive_grammar_or_recovery_cap():
-    fake = FakeRouter()
-    assert _execute(fake) == "public void foo() { return; }"
-    assert len(fake.requests) == 1
-    request = fake.requests[0]
-    assert request.response_format == "json"
-    assert request.response_schema is None  # No hidden 256-char native schema limit.
-    assert "mmm_java_source_frame" not in request.metadata
-    assert "mmm_native_java_recovery" not in request.metadata
-    assert "mmm_output_token_ceiling" not in request.metadata
-    prompt = "\n".join(message["content"] for message in request.messages)
-    assert "public void foo() {" in prompt
+def test_java_source_starts_with_closed_member_json_and_no_recovery_cap(native_transport):
+    router, requests = native_transport()
+    assert _execute(router) == "public void foo() { return; }"
+    assert len(requests) == 1
+    payload = requests[0]
+    assert "grammar" not in payload
+    schema = payload["json_schema"]
+    assert schema["required"] == ["implementation"]
+    assert schema["additionalProperties"] is False
+    assert "maxLength" not in schema["properties"]["implementation"]
+    assert not payload.get("tools")
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "public void foo() {" in str(payload["messages"])
 
 
-def test_complete_long_declaration_is_not_truncated_by_a_recovery_ceiling():
+def test_complete_long_declaration_is_not_truncated_by_a_recovery_ceiling(native_transport):
     body = "\n".join(
         f"int local{i} = {i};" for i in range(1500)
     ) + "\n"
     source = "public void foo() {" + body + "}"
-    fake = FakeRouter(body=body)
-    assert _execute(fake) == source
-    assert len(fake.requests) == 1
+    router, requests = native_transport(body=body)
+    assert _execute(router) == source
+    assert len(requests) == 1
+    assert "maxLength" not in requests[0]["json_schema"]["properties"]["implementation"]
 
 
-def test_source_cannot_bypass_host_owned_declaration_signature():
+def test_source_cannot_bypass_host_owned_declaration_signature(native_transport):
     from minecraft_mod_ai.java_region_parser import JavaRegionParseError
 
     with pytest.raises(JavaRegionParseError):
-        _execute(FakeRouter(body="public void other() { return; }"))
+        _execute(native_transport(body="public void other() { return; }")[0])
 
 
-def test_uninitialized_field_remains_a_valid_frame_alternative():
+def test_uninitialized_field_remains_a_valid_frame_alternative(native_transport):
     frame = {"kind": "field", "prefix": "private int count = ",
              "suffix": ";", "empty_value": "private int count;"}
-    assert _execute(FakeRouter(body=""), frame) == "private int count;"
+    assert _execute(native_transport(body="")[0], frame) == "private int count;"
 
 
 @pytest.mark.parametrize("extra", [
@@ -88,20 +121,20 @@ def test_uninitialized_field_remains_a_valid_frame_alternative():
     " public void other() {}",
     " } class Extra { static {}",
 ])
-def test_raw_declaration_cannot_add_sibling_members_or_initializers(extra):
+def test_raw_declaration_cannot_add_sibling_members_or_initializers(extra, native_transport):
     from minecraft_mod_ai.java_region_parser import JavaRegionParseError
 
     with pytest.raises(JavaRegionParseError):
-        _execute(FakeRouter(body=" return; }" + extra + " {"))
+        _execute(native_transport(body=" return; }" + extra + " {")[0])
 
 
-def test_backend_failure_does_not_replay_a_second_generation_strategy():
-    fake = FakeRouter(failure=ModelBackendError(
+def test_backend_failure_does_not_replay_a_second_generation_strategy(native_transport):
+    router, requests = native_transport(failure=ModelBackendError(
         role="coder", model_id="mimo", cause=RuntimeError("connection denied"),
     ))
     with pytest.raises(ModelBackendError):
-        _execute(fake)
-    assert len(fake.requests) == 1
+        _execute(router)
+    assert len(requests) == 1
 
 
 def test_legacy_recovery_metadata_cannot_shrink_dynamic_context(monkeypatch):

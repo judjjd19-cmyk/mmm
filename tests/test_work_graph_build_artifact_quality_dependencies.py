@@ -79,16 +79,7 @@ def _evidenced_receipt(node_id: str) -> dict:
             "jar_sha256": "sha256:" + "b" * 64,
         }
     if node_id == "runtime-playtest":
-        return {
-            "status": "PASS",
-            "runtime": {"server": {"server_running": True}},
-            "playtest": {
-                "status": "PASS",
-                "interaction_count": 1,
-                "assertion_count": 1,
-            },
-            "visual": {"status": "PASS"},
-        }
+        raise AssertionError("Runtime evidence must come from the artifact-bound test receipt")
     if node_id == "package-build-artifact":
         return {
             "status": "PASS",
@@ -160,6 +151,45 @@ def test_missing_quality_and_runtime_still_package_build_but_block_release(
         ledger.begin("package-release")
 
 
+def _runtime_fixture_receipt(tmp_path):
+    """A graph-test receipt with observable action, assertion, and matching image."""
+    from minecraft_mod_ai.implementation_identity import compute_content_hash
+
+    artifact = "sha256:" + "b" * 64
+    title = "Build the mod"
+    screenshot = tmp_path / "runtime-fixture.png"
+    screenshot.write_bytes(b"example runtime screenshot bytes")
+    observed = {"matched": True, "type": "position_near"}
+    return {
+        "status": "PASS",
+        "runtime": {
+            "status": "PASS", "artifact_sha256": artifact,
+            "server": {"server_running": True}, "client": {"client_running": True},
+        },
+        "playtest": {
+            "schema_version": "mmm/playtest-result-v3", "status": "PASS",
+            "artifact_sha256": artifact, "interaction_count": 1, "assertion_count": 1,
+            "results": [
+                {"action": "connect", "result": {"connected": True}},
+                {"action": "walk_to", "result": {
+                    "connected": True, "position": {"x": 1, "y": 64, "z": 1}}},
+                {"action": "wait_for", "acceptance_test": title,
+                 "params": {"condition": {"type": "position_near", "x": 1, "y": 64, "z": 1}},
+                 "precondition": {"matched": False, "type": "position_near"}, "result": observed},
+            ],
+            "acceptance_tests": [title], "covered_acceptance_tests": [title],
+            "acceptance_test_results": [{"test": title, "status": "PASS", "evidence": observed}],
+        },
+        "visual": {
+            "status": "PASS", "artifact_sha256": artifact,
+            "runtime_screenshots": [{
+                "evidence_path": str(screenshot), "sha256": compute_content_hash(screenshot.read_bytes()),
+                "server_running": True, "client_running": True,
+            }],
+        },
+    }
+
+
 def test_release_needs_runtime_and_all_quality_receipts(monkeypatch, tmp_path):
     plan = _quality_plan(monkeypatch)
     ledger = work_graph.DurableWorkLedger(
@@ -179,7 +209,11 @@ def test_release_needs_runtime_and_all_quality_receipts(monkeypatch, tmp_path):
         "validate-quality-runtime",
         "package-build-artifact",
     ):
-        _succeed_with_evidence(ledger, node_id)
+        if node_id == "runtime-playtest":
+            ledger.begin(node_id)
+            ledger.succeed(node_id, _runtime_fixture_receipt(tmp_path))
+        else:
+            _succeed_with_evidence(ledger, node_id)
     assert ledger.begin("package-release")["state"] == "running"
 
 

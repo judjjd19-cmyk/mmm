@@ -70,16 +70,50 @@ def replace_call_head(builder, node):
     if node["op"] == "register":
         revise_operation(builder, node)
         return
+    previous = dict(node)
     author_call_head(builder, node)
     contract = node["call_contract"]
-    # The actual selected overload owns all argument and capture types.
-    builder.arguments(node)
+    # Reuse only values already checked for the same non-generic ABI/receiver.
+    # Otherwise the newly selected overload owns fresh argument decisions.
+    if not _can_reuse_call_arguments(builder, previous, node):
+        builder.arguments(node)
     if node.get("result_type") and contract.get("return_type") != "void":
         from .incremental_java_typecheck import method_result, require_assignable
         require_assignable(builder, method_result(builder, contract, node.get("argument_actual_types", ())),
                            node["result_type"], slot="repair_call_capture")
     if contract.get("return_type") == "void":
         node["result_type"] = ""
+
+
+def _can_reuse_call_arguments(builder, previous, node):
+    from .incremental_java_calls import _is_varargs, _source_parameters
+    from .incremental_java_typecheck import assignable
+
+    old, new = previous.get("call_contract"), node["call_contract"]
+    if not old or not previous.get("receiver_type"):
+        return False
+    if any(previous.get(key) != node.get(key) for key in ("receiver", "receiver_type")):
+        return False
+    abi = ("kind", "owner", "static", "return_type", "generic_return_type")
+    if any(old.get(key) != new.get(key) for key in abi):
+        return False
+    old_params, new_params = _source_parameters(old), _source_parameters(new)
+    if old_params != new_params or any(
+        contract.get("type_parameters") or _is_varargs(contract, params)
+        for contract, params in ((old, old_params), (new, new_params))
+    ):
+        return False
+    # Limit reuse to scalar primitive ABI slots so no overload inference,
+    # poly expressions, or rebound generics can change the accepted context.
+    from .java_operation_ir import PRIMITIVES
+    if any(param not in PRIMITIVES or param == "void" for param in new_params):
+        return False
+    actual = previous.get("argument_actual_types") or []
+    return (
+        previous.get("argument_expected_types") == new_params
+        and len(actual) == len(new_params) == len(previous.get("arguments") or [])
+        and all(assignable(builder, source, target) for source, target in zip(actual, new_params))
+    )
 
 
 def _type(builder, **type_options):

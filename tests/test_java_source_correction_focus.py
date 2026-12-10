@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
+import subprocess
+
 from minecraft_mod_ai.construction_source_repair import focused_java_correction_messages
 from minecraft_mod_ai.model_adapters.base import AdapterConfig
+from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+from minecraft_mod_ai import llama_exact_context
+from minecraft_mod_ai.model_adapters import llama_cpp_adapter
+from test_first_pass_java_data_transport import DataRouter
 
 FRAME = {
     "kind": "method", "prefix": "private boolean check(Object value) {\n",
@@ -49,24 +54,32 @@ def test_focused_retry_preserves_current_contract_not_unrelated_owner_catalog():
     assert payload["immutable_source_frame"] == FRAME
 
 
-def test_java_source_router_repairs_parse_failure_with_focused_second_turn(monkeypatch):
-    from test_first_pass_java_data_transport import DataRouter
+def _scoped_router(monkeypatch, completion):
+    adapter = llama_cpp_adapter.LlamaCppAdapter(AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo", max_new_tokens=8192,
+        max_context=32768, extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    ))
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(llama_exact_context, "capacity_safe_payload",
+                        lambda _url, payload, **_kwargs: dict(payload))
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
+    return DataRouter(adapter)
 
-    monkeypatch.setattr(
-        "minecraft_mod_ai.model_context_budget.fit_messages_to_context",
-        lambda messages, **kwargs: messages,
-    )
+
+def _last_user(request):
+    return json.loads(next(row["content"] for row in reversed(request["messages"])
+                           if row["role"] == "user"))
+
+
+def test_scoped_router_repairs_compile_failure_without_replaying_large_unrelated_inventory(monkeypatch, tmp_path):
     calls = []
 
-    def generate(request):
-        calls.append(request)
+    def completion(_url, payload):
+        calls.append(payload)
         body = ('return value instanceof java.lang.String.valueOf("x");'
                 if len(calls) == 1 else "return value instanceof java.lang.String;")
-        return json.dumps({"implementation": body})
+        return {"content": json.dumps({"implementation": body})}
 
-    adapter = SimpleNamespace(
-        config=AdapterConfig(role="coder", adapter="llama_cpp"), generate=generate,
-    )
     long_info = "UNRELATED_MODEL_INVENTORY_" * 2200
     msgs = [
         {"role": "user", "content": json.dumps({
@@ -80,14 +93,27 @@ def test_java_source_router_repairs_parse_failure_with_focused_second_turn(monke
             "host_signature": "private boolean check(Object value)",
         })},
     ]
-    result = DataRouter(adapter).generate_java_source(
-        "coder", msgs, data_name="test_parse_recovery", source_frame=FRAME,
+    def validate_compiles(member):
+        file = tmp_path / "Probe.java"
+        file.write_text("class Probe {\n" + member + "\n}", encoding="utf-8")
+        result = subprocess.run(["javac", str(file)], capture_output=True, text=True,
+                                check=False, timeout=20)
+        if result.returncode != 0:
+            raise ValueError("REJECTED_BY_JAVAC: " + result.stderr)
+
+    result = author_scoped_source_body(
+        _scoped_router(monkeypatch, completion), msgs,
+        data_name="test_compile_recovery", frame=FRAME, require_effect=False,
+        source_validator=validate_compiles,
     )
-    assert "value instanceof java.lang.String;" in result
+    assert result == FRAME["prefix"] + "return value instanceof java.lang.String;" + FRAME["suffix"]
     assert len(calls) == 2
-    second = calls[1].messages
-    assert "UNRELATED_MODEL_INVENTORY" not in str(second)
-    assert len(str(second)) < len(str(calls[0].messages)) / 3
+    assert all("UNRELATED_MODEL_INVENTORY" not in str(call["messages"]) for call in calls)
+    assert len(str(calls[1]["messages"])) < len(long_info) / 3
+    correction = _last_user(calls[1])
+    assert correction["immutable_signature"] == FRAME["prefix"]
+    assert "valueOf" in correction["previous_implementation"]["implementation"]
+    assert "REJECTED_BY_JAVAC" in correction["diagnostic"]
 
 
 def test_surplus_body_brace_does_not_hide_the_actual_state_abi_failure():
@@ -130,30 +156,30 @@ def test_focused_retry_keeps_verified_receiver_and_callback_result_contracts():
     assert payload["api_evidence"]["class_members"][0]["members"] == receiver["members"]
 
 
-def test_focused_correction_receives_state_error_after_host_brace_normalization(monkeypatch):
-    from test_first_pass_java_data_transport import DataRouter
-
-    monkeypatch.setattr("minecraft_mod_ai.model_context_budget.fit_messages_to_context",
-                        lambda messages, **kwargs: messages)
+def test_scoped_correction_receives_state_error_and_preserves_wrapper(monkeypatch):
     calls = []
     frame = {**FRAME, "host_state_access": [{
         "owner": "example.AuthoredStateModel", "methods": [{"name": "readState_balance"}],
     }]}
+    rejected = 'return AuthoredStateModel.getState("balance") != null;'
+    corrected = "return AuthoredStateModel.readState_balance() > 0;"
 
-    def generate(request):
+    def completion(_url, request):
         calls.append(request)
         if len(calls) == 1:
-            body = 'return AuthoredStateModel.getState("balance") != null;\n}'
+            body = rejected
         else:
-            payload = json.loads(request.messages[-1]["content"])
+            payload = _last_user(request)
             assert "JAVA_HOST_RAW_STATE_ACCESS" in payload["diagnostic"]
-            assert "readState_balance" in str(payload["immutable_source_frame"])
-            body = "return AuthoredStateModel.readState_balance() > 0;"
-        return json.dumps({"implementation": body})
+            assert payload["immutable_signature"] == frame["prefix"]
+            assert payload["previous_implementation"] == {"implementation": rejected}
+            assert "readState_balance" in str(request["messages"])
+            body = corrected
+        return {"content": json.dumps({"implementation": body})}
 
-    adapter = SimpleNamespace(config=AdapterConfig(role="coder", adapter="llama_cpp"),
-                              generate=generate)
-    source = DataRouter(adapter).generate_java_source(
-        "coder", [], data_name="state_failure", source_frame=frame)
-    assert "AuthoredStateModel.readState_balance() > 0;" in source
+    source = author_scoped_source_body(
+        _scoped_router(monkeypatch, completion), [], data_name="state_failure",
+        frame=frame, require_effect=False,
+    )
+    assert source == frame["prefix"] + corrected + frame["suffix"]
     assert len(calls) == 2

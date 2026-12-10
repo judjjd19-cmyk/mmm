@@ -53,7 +53,11 @@ def test_closure_capture_repair_can_insert_a_snapshot_before_the_enclosing_lambd
     body = [{"id": "local", "op": "local", "type": "int", "name": "mmmValue1", "value": "7"},
             {"id": "lambda", "op": "lambda", "type": "Runnable", "name": "listener", "parameters": [],
              "return_type": "void", "body": [{"id": "print", "op": "call", "receiver": "System.out",
-              "method": "println", "arguments": ["mmmValue1"], "result_type": ""}]},
+              "method": "println", "arguments": ["mmmValue1"], "result_type": "",
+              "call_contract": {"kind": "METHOD", "owner": "java.io.PrintStream",
+                                "name": "println", "parameters": ["int"], "return_type": "void",
+                                "static": False, "access": 1},
+              "argument_expected_types": ["int"]}]},
             {"id": "mutate", "op": "assign", "target": "mmmValue1", "operator": "+=", "value": "1"}]
     data = _setup(body)
     failed = _java(tmp_path, data[0])
@@ -87,6 +91,9 @@ def test_closure_capture_repair_can_insert_a_snapshot_before_the_enclosing_lambd
     assert failed.returncode != 0
     coder.inserting = False
     source, program = _repair(coder, (source, program, *data[2:]), failed.stderr)
+    repaired = program["members"][0]["body"][2]["body"][0]
+    assert repaired["arguments"] == ["mmmValue2"]
+    assert repaired["call_contract"] == body[1]["body"][0]["call_contract"]
     assert program["members"][0]["body"][-1] == body[-1]
     assert _java(tmp_path, source).returncode == 0
 

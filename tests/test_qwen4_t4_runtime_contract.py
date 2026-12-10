@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
@@ -12,6 +13,7 @@ from minecraft_mod_ai import (
     llama_multimodal_contract,
     llama_server_autotune as autotune,
     llama_server_hardware_policy as hardware,
+    llama_vram_parallel_policy as vram_policy,
     runtime_memory_watchdog,
 )
 from minecraft_mod_ai.construction_author import ask
@@ -27,7 +29,10 @@ def _request() -> GenerationRequest:
     return GenerationRequest(messages=({"role": "user", "content": "Look up the atlas."},))
 
 
-def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("ram_gib", [42, 1])
+def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(
+    monkeypatch, tmp_path, ram_gib,
+) -> None:
     config = ModelRegistry().role("t4_local", "coder")
     model = tmp_path / config.extra["gguf_filename"]
     projector = tmp_path / config.extra["mmproj_filename"]
@@ -49,7 +54,10 @@ def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(monkeypatch, t
     monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=download))
     llama_multimodal_contract._download_projector.cache_clear()
     monkeypatch.delenv("LLAMA_SERVER_URL", raising=False)
+    monkeypatch.setenv("MMM_LLAMA_AUTOTUNE_SEARCH", "fast")
     monkeypatch.setenv("MMM_LLAMA_PARALLEL", "8")
+    monkeypatch.setenv("MMM_LLAMA_PARALLEL_ORIGIN", "operator")
+    monkeypatch.setenv("MMM_LLAMA_KV_BYTES_PER_TOKEN", "163840")
     monkeypatch.setenv("MMM_LLAMA_SERVER_CTX", "262144")
     monkeypatch.setenv("MMM_LLAMA_UBATCH", "2048")
     monkeypatch.setenv("MMM_KV_CACHE_QUANT", "f16")
@@ -64,11 +72,32 @@ def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(monkeypatch, t
     monkeypatch.setattr(autotune, "_wait_ready", lambda proc, _: f"http://127.0.0.1:{proc.pid}/v1")
     monkeypatch.setattr(autotune, "_stop_server", lambda proc: stops.append(proc.pid))
     monkeypatch.setattr(autotune, "_benchmark", lambda *args: pytest.fail("unexpected autotune"))
-    monkeypatch.setattr(autotune.subprocess, "Popen", popen)
+    from minecraft_mod_ai import llama_server_runtime_tuning as tuning
+
+    # Keep the OS resource probe independent from the fake server process.
+    monkeypatch.setattr(autotune, "ensure_tuned_server", autotune.ensure_tuned_server)
+    vram_policy._install_fast_start_profile(tuning, autotune)
+    gib = 1024**3
+    monkeypatch.setattr(tuning, "_runtime_resources", lambda: tuning.RuntimeResources(
+        gpu_free_bytes=14 * gib, gpu_total_bytes=15 * gib,
+        ram_available_bytes=ram_gib * gib, cpu_count=2,
+    ))
+    # Both launch owners use Popen; other subprocess callers stay real.
+    for owner in (autotune, tuning):
+        monkeypatch.setattr(owner, "subprocess", SimpleNamespace(
+            **{**vars(owner.subprocess), "Popen": popen},
+        ))
     monkeypatch.setattr(runtime_memory_watchdog, "start_managed_process_watchdog", lambda _: None)
     monkeypatch.setattr(runtime_memory_watchdog, "stop_managed_process_watchdog", lambda: None)
 
     request = _request()
+    if ram_gib == 1:
+        with pytest.raises(tuning.RecoverableResourceLaunchError, match="slots=1 "):
+            autotune.ensure_tuned_server(config, request)
+        assert launches == []
+        assert os.environ["MMM_LLAMA_PARALLEL"] == "8"
+        return
+
     assert autotune.ensure_tuned_server(config, request).endswith(":1/v1")
     assert "--mmproj" not in launches[0]
     assert "--chat-template-file" not in launches[0]
@@ -94,10 +123,15 @@ def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(monkeypatch, t
     assert autotune.ensure_tuned_server(config, vision).endswith(":2/v1")
     assert autotune.ensure_tuned_server(config, request).endswith(":2/v1")
     assert len(launches) == 2
+    assert os.environ["MMM_LLAMA_PARALLEL"] == "8"
     assert stops == [1]
     assert "--no-mmproj-offload" in launches[1]
     assert launches[1][launches[1].index("--mmproj") + 1] == str(projector)
-    assert [item["filename"] for item in downloads] == [model.name, projector.name, model.name]
+    assert all(str(model) in command for command in launches)
+    filenames = [item["filename"] for item in downloads]
+    assert filenames[0] == model.name
+    assert set(filenames) == {model.name, projector.name}
+    assert filenames.count(projector.name) == 1
     assert {item["repo_id"] for item in downloads} == {"KarLexAI/Qwen4-35B-A3B-GGUF"}
     assert {item["revision"] for item in downloads} == {"d92d79d5bcbe5028d3f296d3abb23cb4aaa572dd"}
 

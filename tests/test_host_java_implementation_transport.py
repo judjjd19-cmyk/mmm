@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
-from types import SimpleNamespace
 
 import pytest
 
-from minecraft_mod_ai.model_router import ModelRouter
-from minecraft_mod_ai.model_adapters.base import ModelConfigurationError
+from minecraft_mod_ai import llama_exact_context
+from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+from minecraft_mod_ai.model_adapters import llama_cpp_adapter
+from minecraft_mod_ai.model_adapters.base import AdapterConfig, ModelConfigurationError
+from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+from test_first_pass_java_data_transport import DataRouter
 from minecraft_mod_ai.java_region_parser import JavaRegionParseError
 
 
@@ -18,61 +20,66 @@ FRAME = {"kind": "constructor", "prefix": (
 ), "suffix": "\n}"}
 
 
-class BackendRouter:
-    def __init__(self, response):
-        self.response = response
-        self.requests = []
+@pytest.fixture
+def member_transport(monkeypatch):
+    adapter = llama_cpp_adapter.LlamaCppAdapter(AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo", max_new_tokens=8192,
+        max_context=32768, extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    ))
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(llama_exact_context, "capacity_safe_payload",
+                        lambda _url, payload, **_kwargs: dict(payload))
 
-    def _generation_adapter(self, _role):
-        return SimpleNamespace(), SimpleNamespace(generate=self.generate)
+    class Transport:
+        def __init__(self, *responses):
+            self.responses = responses
+            self.requests = []
 
-    @contextmanager
-    def _generation_scope(self, _config):
-        yield
+        def author(self, frame=FRAME):
+            def completion(_url, payload):
+                index = min(len(self.requests), len(self.responses) - 1)
+                self.requests.append(payload)
+                return {"content": self.responses[index]}
 
-    def generate(self, request):
-        self.requests.append(request)
-        return self.response
+            monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
+            return author_scoped_source_body(
+                DataRouter(adapter), [], data_name="submit_java_implementation_1",
+                frame=frame, require_effect=False,
+            )
 
-
-@pytest.fixture(autouse=True)
-def _context_fit(monkeypatch):
-    monkeypatch.setattr("minecraft_mod_ai.model_context_budget.fit_messages_to_context",
-                        lambda messages, **kwargs: messages)
-
-
-def _run(router, frame=FRAME):
-    return ModelRouter.generate_java_source(router, "coder", [],
-        data_name="submit_java_implementation_1", source_frame=frame)
+    return Transport
 
 
-def test_constructor_body_is_json_decoded_then_host_framed():
+def _correction(request):
+    return json.loads(next(message["content"] for message in reversed(request["messages"])
+                           if message["role"] == "user"))
+
+
+def test_constructor_body_is_json_decoded_then_host_framed(member_transport):
     body = "    super(type, level);"
-    router = BackendRouter(json.dumps({"implementation": body}))
-    assert _run(router) == FRAME["prefix"] + body + FRAME["suffix"]
+    router = member_transport(json.dumps({"implementation": body}))
+    assert router.author() == FRAME["prefix"] + body + FRAME["suffix"]
     request = router.requests[0]
-    assert request.response_format == "json"
-    assert request.response_schema is None  # No hidden 256-char native schema limit.
-    assert not request.tools
-    assert request.metadata["mmm_force_non_thinking"] is True
-    assert "mmm_output_token_ceiling" not in request.metadata
-    assert not request.tools
+    assert "grammar" not in request
+    assert "maxLength" not in request["json_schema"]["properties"]["implementation"]
+    assert not request.get("tools")
+    assert request["chat_template_kwargs"] == {"enable_thinking": False}
 
 
-def test_json_transport_distinguishes_layout_newlines_from_java_string_escapes():
+def test_json_transport_distinguishes_layout_newlines_from_java_string_escapes(member_transport):
     frame = {"kind": "method", "prefix": "public String text() {\n", "suffix": "\n}"}
     body = 'String path = "C:\\\\new";\nreturn path + "\\n";'
-    source = _run(BackendRouter(json.dumps({"implementation": body})), frame)
+    source = member_transport(json.dumps({"implementation": body})).author(frame)
     assert source == frame["prefix"] + body + frame["suffix"]
     assert '"\\n"' in source
     assert '"C:\\\\new"' in source
 
 
-def test_long_implementation_keeps_every_statement_without_transport_page_cap():
+def test_long_implementation_keeps_every_statement_without_transport_page_cap(member_transport):
     frame = {"kind": "method", "prefix": "public void work() {\n", "suffix": "\n}"}
     body = "\n".join(f"int local{i} = {i};" for i in range(1500))
     assert len(body) > 16384
-    assert _run(BackendRouter(json.dumps({"implementation": body})), frame) == (
+    assert member_transport(json.dumps({"implementation": body})).author(frame) == (
         frame["prefix"] + body + frame["suffix"])
 
 
@@ -83,10 +90,25 @@ def test_long_implementation_keeps_every_statement_without_transport_page_cap():
     '"super(type, level);"',
     'super(type, level);',
 ])
-def test_invalid_implementation_envelope_preserves_raw_failure(response):
-    with pytest.raises(ModelConfigurationError, match="CONSTRUCTION_SOURCE_IMPLEMENTATION_INVALID") as failure:
-        _run(BackendRouter(response))
-    assert failure.value.failed_response == response
+def test_invalid_implementation_envelope_preserves_rejected_content(response, member_transport):
+    router = member_transport(response)
+    try:
+        value = json.loads(response)
+    except json.JSONDecodeError:
+        with pytest.raises((StructuredOutputValidationError, json.JSONDecodeError)) as failure:
+            router.author()
+        assert getattr(failure.value, "output", getattr(failure.value, "doc", None)) == response
+        assert len(router.requests) == 2
+    else:
+        if not isinstance(value, dict):
+            with pytest.raises(ModelConfigurationError, match="STRUCTURED_DATA_OBJECT_REQUIRED"):
+                router.author()
+            assert len(router.requests) == 1
+        else:
+            with pytest.raises(StructuredOutputValidationError) as failure:
+                router.author()
+            assert json.loads(failure.value.output) == value
+            assert len(router.requests) == 2
 
 
 @pytest.mark.parametrize("body", [
@@ -94,110 +116,87 @@ def test_invalid_implementation_envelope_preserves_raw_failure(response):
     'super(type, level); } } class Extra { void extra() {',
     'public AlienCombatHostileEntity() {}',
 ])
-def test_implementation_cannot_replace_signature_or_escape_member(body):
+def test_implementation_cannot_replace_signature_or_escape_member(body, member_transport):
     with pytest.raises(JavaRegionParseError):
-        _run(BackendRouter(json.dumps({"implementation": body})))
+        member_transport(json.dumps({"implementation": body})).author()
 
 
-def test_empty_initializer_only_uses_host_approved_uninitialized_field():
+def test_empty_initializer_only_uses_host_approved_uninitialized_field(member_transport):
     frame = {"kind": "field", "prefix": "private int count = ", "suffix": ";",
              "empty_value": "private int count;"}
-    assert _run(BackendRouter('{"implementation": ""}'), frame) == frame["empty_value"]
+    assert member_transport('{"implementation": ""}').author(frame) == frame["empty_value"]
     del frame["empty_value"]
-    with pytest.raises(JavaRegionParseError):
-        _run(BackendRouter('{"implementation": ""}'), frame)
+    with pytest.raises((JavaRegionParseError, StructuredOutputValidationError)):
+        member_transport('{"implementation": ""}').author(frame)
 
 
-def test_production_literal_newline_failure_is_returned_as_member_correction():
+def test_production_literal_newline_failure_is_returned_as_member_correction(member_transport):
     # The exact output shape from production: a full declaration with literal
     # backslash-n characters and an extra escaped newline after its closing brace.
     rejected = FRAME["prefix"].replace("\n", "\\n") + (
         "    super(type, level);\\n}\\n")
 
-    class CorrectingRouter(BackendRouter):
-        def generate(self, request):
-            self.requests.append(request)
-            if len(self.requests) == 1:
-                return rejected
-            return '{"implementation": "    super(type, level);"}'
-
-    router = CorrectingRouter(None)
-    assert _run(router) == FRAME["prefix"] + "    super(type, level);" + FRAME["suffix"]
+    router = member_transport(rejected, '{"implementation": "    super(type, level);"}')
+    assert router.author() == FRAME["prefix"] + "    super(type, level);" + FRAME["suffix"]
     assert len(router.requests) == 2
-    correction = json.loads(router.requests[1].messages[-1]["content"])
-    assert correction["previous_response"] == rejected
-    assert "CONSTRUCTION_SOURCE_IMPLEMENTATION_INVALID" in correction["diagnostic"]
+    correction = _correction(router.requests[1])
+    assert correction["immutable_signature"] == FRAME["prefix"]
+    assert "INVALID_MEMBER" in correction["diagnostic"]
 
 
-def test_persistent_invalid_response_stops_after_one_member_correction():
-    router = BackendRouter('{"implementation": "super(type, level); } void escape() {"}')
+def test_persistent_invalid_response_stops_after_one_member_correction(member_transport):
+    router = member_transport('{"implementation": "super(type, level); } void escape() {"}')
     with pytest.raises(JavaRegionParseError):
-        _run(router)
+        router.author()
     assert len(router.requests) == 2
 
 
-def test_native_payload_enforces_member_boundaries_without_a_full_java_peg():
-    from minecraft_mod_ai.llama_server_hardware_policy import _server_payload
-    from minecraft_mod_ai.java_fragment_grammar import native_java_implementation_grammar
-
-    router = BackendRouter('{"implementation": "super(type, level);"}')
-    _run(router)
-    adapter = SimpleNamespace(config=SimpleNamespace(
-        role="coder", model_id="local", max_new_tokens=2048, extra={}))
-    payload = _server_payload(adapter, router.requests[0])
-    assert "response_format" not in payload
-    assert "json_schema" not in payload  # No schema-derived source string cap.
-    assert payload["grammar"] == native_java_implementation_grammar("constructor")
+def test_native_payload_enforces_member_boundaries_without_a_full_java_peg(member_transport):
+    router = member_transport('{"implementation": "super(type, level);"}')
+    router.author()
+    payload = router.requests[0]
+    assert "grammar" not in payload
+    schema = payload["json_schema"]
+    assert schema["required"] == ["implementation"]
+    assert schema["additionalProperties"] is False
+    assert "maxLength" not in schema["properties"]["implementation"]
     assert payload["chat_template_kwargs"] == {"enable_thinking": False}
 
 
-def test_source_router_receives_exact_native_response_before_generic_json_cleanup():
-    from minecraft_mod_ai.llama_structured_decode_policy import _bind_structured_generation_retry
-
-    class NativeAdapter:
-        def __init__(self):
-            self.outputs = ['not JSON', '{"implementation": "super(type, level);"}']
-
-        def generate(self, _request):
-            return self.outputs.pop(0)
-
-    _bind_structured_generation_retry(SimpleNamespace(LlamaCppAdapter=NativeAdapter))
-    adapter = NativeAdapter()
-
-    class NativeRouter(BackendRouter):
-        def generate(self, request):
-            self.requests.append(request)
-            return adapter.generate(request)
-
-    router = NativeRouter(None)
-    assert "super(type, level);" in _run(router)
-    assert json.loads(router.requests[-1].messages[-1]["content"])["previous_response"] == 'not JSON'
+def test_native_route_keeps_exact_rejected_json_for_diagnostics(member_transport):
+    rejected = 'not JSON with non-member text'
+    router = member_transport(rejected)
+    with pytest.raises((StructuredOutputValidationError, json.JSONDecodeError)) as failure:
+        router.author()
+    assert getattr(failure.value, "output", getattr(failure.value, "doc", None)) == rejected
+    assert len(router.requests) == 2
+    assert _correction(router.requests[1])["previous_implementation"] is None
 
 
-def test_host_removes_only_proven_surplus_outer_brace():
+def test_host_removes_only_proven_surplus_outer_brace(member_transport):
     # Replay from production-logs (14): the model repeated a host-owned
     # trailing brace after two legitimate registration calls.
     frame = {"kind": "method", "prefix": "public void onInitialize() {\n",
              "suffix": "\n}"}
     body = ("registerBehavior48b495a6ef6dd67d6375();\n"
             "registerBehavior0a2ee99147396b090c42();\n}")
-    accepted = _run(BackendRouter(json.dumps({"implementation": body})), frame)
+    accepted = member_transport(json.dumps({"implementation": body})).author(frame)
     assert accepted.count("registerBehavior48b495a6ef6dd67d6375();") == 1
     assert accepted.count("registerBehavior0a2ee99147396b090c42();") == 1
     assert accepted == frame["prefix"] + body[:-1].rstrip() + frame["suffix"]
 
 
-def test_host_does_not_strip_valid_java_control_flow_braces():
+def test_host_does_not_strip_valid_java_control_flow_braces(member_transport):
     frame = {"kind": "method", "prefix": "public void action() {\n",
              "suffix": "\n}"}
     body = "if (true) { System.out.println(1); }"
-    assert _run(BackendRouter(json.dumps({"implementation": body})), frame) == (
+    assert member_transport(json.dumps({"implementation": body})).author(frame) == (
         frame["prefix"] + body + frame["suffix"])
 
 
-def test_host_rejects_extra_declarations_even_with_surplus_brace():
+def test_host_rejects_extra_declarations_even_with_surplus_brace(member_transport):
     frame = {"kind": "method", "prefix": "public void action() {\n",
              "suffix": "\n}"}
     body = "return; } void inject() {"
     with pytest.raises(JavaRegionParseError):
-        _run(BackendRouter(json.dumps({"implementation": body})), frame)
+        member_transport(json.dumps({"implementation": body})).author(frame)

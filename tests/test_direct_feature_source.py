@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from typing import ClassVar
 
 import pytest
 
@@ -39,7 +40,7 @@ def _fixture():
 class SourceCoder:
     """Deterministic model transport; Java planning/rendering remains production code."""
 
-    units = [
+    units: ClassVar = [
         {"kind": "field", "name": "claimed", "purpose": "Store claimed location ids"},
         {"kind": "method", "name": "claim", "purpose": "Record a new eligible location"},
         {"kind": "method", "name": "claimCount", "purpose": "Expose the number of claimed locations"},
@@ -85,6 +86,24 @@ class SourceCoder:
         return {"implementation": body}
 
 
+@pytest.fixture
+def scoped_source_transport(monkeypatch):
+    """Exercise host scaffolding with its checked member-body transport.
+
+    Typed operation selection is covered separately by the production-entry
+    test below; these tests compile and execute the assembled Java scaffold.
+    """
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+
+    def author(self, router, messages, *, data_name, frame, require_effect, **kwargs):
+        return author_scoped_source_body(
+            router, messages, data_name=data_name, frame=frame, require_effect=require_effect,
+        )
+
+    monkeypatch.setattr(HostTypedMemberCompiler, "author", author)
+
+
 def _run_java(tmp_path, source):
     java = shutil.which("java")
     if java is None:
@@ -118,7 +137,7 @@ def _run_java(tmp_path, source):
     classes = tmp_path / "classes"
     compiled = subprocess.run(
         [java, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-d", str(classes), *files],
-        capture_output=True, text=True, timeout=30)
+        capture_output=True, text=True, timeout=30, check=False)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     # Capture ONLY application stdout after main starts. Some Colab JVMs
     # print cgroup/startup diagnostics on process stdout before main(), which
@@ -126,7 +145,7 @@ def _run_java(tmp_path, source):
     gameplay_stdout = tmp_path / "gameplay-stdout.txt"
     run = subprocess.run([java, "-cp", str(classes), "example.Harness",
                           str(gameplay_stdout)],
-                         capture_output=True, text=True, timeout=30)
+                         capture_output=True, text=True, timeout=30, check=False)
     assert run.returncode == 0, run.stdout + run.stderr
     assert gameplay_stdout.read_text(encoding="utf-8") == "claims=2"
 
@@ -135,7 +154,7 @@ def _run_java(tmp_path, source):
     "Player reaches a location and initiates a claim",
     "A location becomes eligible for automatic claiming",
 ])
-def test_direct_source_authors_new_state_and_event_code_before_any_existing_site(trigger, tmp_path):
+def test_direct_source_authors_new_state_and_event_code_before_any_existing_site(trigger, tmp_path, scoped_source_transport):
     behavior, spec, context = _fixture()
     behavior["trigger"] = trigger
     coder = SourceCoder()
@@ -149,7 +168,7 @@ def test_direct_source_authors_new_state_and_event_code_before_any_existing_site
                for row in registrar_task["declared_member_api"])
 
 
-def test_direct_registrar_name_uses_the_canonical_behavior_identifier():
+def test_direct_registrar_name_uses_the_canonical_behavior_identifier(scoped_source_transport):
     behavior, spec, context = _fixture()
     behavior["behavior_id"] = " new_gameplay "
     expected = "registerBehavior" + hashlib.sha256(b"new_gameplay").hexdigest()[:20]
@@ -159,8 +178,8 @@ def test_direct_registrar_name_uses_the_canonical_behavior_identifier():
 
 
 def test_production_entrypoint_does_not_run_capability_or_proof_planning(tmp_path, monkeypatch):
-    from test_incremental_java_pipeline import production_fixture
     from test_incremental_java_author import OperationCoder
+    from test_incremental_java_pipeline import production_fixture
     build = production_fixture(tmp_path, monkeypatch)
     coder = OperationCoder()
     source = build(coder)
@@ -169,49 +188,124 @@ def test_production_entrypoint_does_not_run_capability_or_proof_planning(tmp_pat
     assert len(coder.requests) + len(coder.expression_requests) == count
 
 
+def _repair_event_api():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+
+    return java_api_declarations(
+        "package example; public class GameEvents { public static void outdated() {} "
+        "public static void register() {} }", path="src/main/java/example/GameEvents.java")
+
+
+class TypedRegistrationCoder:
+    """Choose only callable IDs from the verified binding schema."""
+
+    def __init__(self, choices, expected_context):
+        self.choices = iter(choices)
+        self.expected_context = expected_context
+        self.context_seen = False
+        self.rejected = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        assert role == "coder"
+        prompt = json.loads(messages[-1]["content"])
+        if data_name == "construction_operation_next":
+            repair = prompt["authoring_contract"]["compiler_repair"]
+            for key, value in self.expected_context.items():
+                assert repair[key] == value
+            self.context_seen = True
+            if observation := (prompt.get("operation_observation") or {}):
+                self.rejected.append(observation.get("diagnostic", ""))
+            self.method = next(self.choices)
+            if self.method == "complete":
+                return {"action": "complete", "purpose": "The checked callback is complete"}
+            if self.method == "revise":
+                assert any("CONSTRUCTION_TYPED_MEMBER_COMPILER_NO_PROGRESS" in row for row in self.rejected)
+                return {"action": "revise_node", "node_ref": "operation_0",
+                        "purpose": "Use the materialized GameEvents.register method"}
+            return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
+                    "purpose": f"Use the materialized GameEvents.{self.method} method"}
+        assert data_name == "construction_operation_bind"
+        symbol = next(branch["properties"]["symbol_ref"]["const"]
+                      for branch in parameters["oneOf"]
+                      if "#" + self.method + "(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
+        return {"action": "api", "symbol_ref": symbol, "input_purposes": [],
+                "intended_contribution": "Register the verified event callback"}
+
+
 def test_direct_registration_compiler_error_is_sent_back_to_the_source_writer():
     from minecraft_mod_ai.direct_feature_repair import repair_direct_feature_member
 
     behavior, _, _ = _fixture()
     name = "registerBehavior" + hashlib.sha256(behavior["behavior_id"].encode()).hexdigest()[:20]
-    source = "package example;\npublic class Feature {\nprivate void " + name + "() {\nmissing();\n}\n}\n"
-
-    class RepairCoder:
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            task = json.loads(messages[-1]["content"])
-            assert "cannot find symbol" in task["javac_diagnostic"]
-            assert "missing();" in task["current_member"]
-            return source_frame["prefix"] + "example.GameEvents.register(value -> {});" + source_frame["suffix"]
-
+    member = "private void " + name + "() {\nmissing();\n}"
+    source = "package example;\npublic class Feature {\n" + member + "\n}\n"
+    diagnostic = "Feature.java:4: error: cannot find symbol\nmissing();"
+    coder = TypedRegistrationCoder(["register", "complete"], {
+        "assigned_behaviors": [behavior], "javac_diagnostic": diagnostic, "current_member": member})
     repaired = repair_direct_feature_member(
-        RepairCoder(), source, "Feature.java:4: error: cannot find symbol\nmissing();",
+        coder, source, diagnostic,
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
                  "symbols": {}, "owner": "example.Feature", "api_evidence": {},
+                 "prerequisite_api": [_repair_event_api()],
                  "attempt": 1, "behaviors": [behavior]})
+    assert coder.context_seen
     assert "missing();" not in repaired
-    assert "example.GameEvents.register" in repaired
+    assert "example.GameEvents.register();" in repaired
 
 
-def test_direct_field_initializer_can_be_repaired_without_rewriting_the_class():
+def test_direct_field_initializer_can_be_repaired_without_rewriting_the_class(monkeypatch, tmp_path):
+    from test_host_typed_member_author import cls, node
+
+    from minecraft_mod_ai import construction_author
     from minecraft_mod_ai.direct_feature_repair import repair_direct_feature_member
 
     source = ("package example;\npublic class Feature {\n"
               "private final java.util.Set<String> claimed = missing();\n"
               "public int claimCount() {return claimed.size();}\n}\n")
+    java_set, hash_set = "java.util.Set", "java.util.HashSet"
+    ctor = hash_set + "#<init>()"
+    symbols = {name: cls(name) for name in ("java.lang.Object", "java.lang.String", java_set)}
+    symbols[hash_set] = cls(hash_set)
+    symbols[hash_set]["interfaces"] = [java_set]
+    from minecraft_mod_ai.java_generic_signature import generic_contract
 
-    class RepairCoder:
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            task = json.loads(messages[-1]["content"])
-            assert "missing();" in task["current_member"]
-            assert source_frame["kind"] == "field"
-            return source_frame["prefix"] + "new java.util.HashSet<>()" + source_frame["suffix"]
+    symbols[hash_set].update(generic_contract(
+        "<E:Ljava/lang/Object;>Ljava/util/AbstractSet<TE;>;Ljava/util/Set<TE;>;", "CLASS"))
+    symbols[ctor] = {"kind": "CONSTRUCTOR", "owner": hash_set, "name": "<init>",
+                     "parameters": [], "return_type": "void", "access": 1}
+    symbols[java_set + "#size()"] = {
+        "kind": "METHOD", "owner": java_set, "name": "size",
+        "parameters": [], "return_type": "int", "access": 1025}
 
+    def choose_initializer(_router, task, context):
+        assert "cannot find symbol" in task.intent
+        assert "missing();" in task.intent
+        declared = context["symbols"][task.owner_symbol]
+        assert declared["kind"] == "FIELD"
+        assert declared["name"] == "claimed"
+        verified_ctor = next(key for key, row in context["symbols"].items()
+                             if row["kind"] == "CONSTRUCTOR" and row["owner"] == hash_set)
+        graph = [node("initializer", "new", hash_set, symbol_ref=verified_ctor)]
+        context["completion_validator"](graph)
+        return graph
+
+    monkeypatch.setattr(construction_author, "author_task_operations", choose_initializer)
     repaired = repair_direct_feature_member(
-        RepairCoder(), source, "Feature.java:3: error: cannot find symbol\nmissing();",
+        object(), source, "Feature.java:3: error: cannot find symbol\nmissing();",
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
-                 "symbols": {}, "owner": "example.Feature", "api_evidence": {}, "attempt": 1})
-    assert "private final java.util.Set<String> claimed = new java.util.HashSet<>();" in repaired
-    assert "public int claimCount() {return claimed.size();}" in repaired
+                 "symbols": symbols, "owner": "example.Feature",
+                 "api_evidence": {"target_api": [symbols[hash_set], symbols[ctor]]}, "attempt": 1})
+    original, revised = source.splitlines(), repaired.splitlines()
+    assert original[:2] == revised[:2] and original[3:] == revised[3:]
+    assert revised[2] == "private final java.util.Set<String> claimed = new java.util.HashSet<>();"
+    java = shutil.which("java")
+    assert java, "JDK required to compile the actual repaired field"
+    path = tmp_path / "Feature.java"
+    path.write_text(repaired, encoding="utf-8")
+    compiled = subprocess.run([java, "-m", "jdk.compiler/com.sun.tools.javac.Main",
+                               "-Xlint:unchecked", "-Werror", "-d", str(tmp_path), str(path)],
+                              capture_output=True, text=True, timeout=30, check=False)
+    assert compiled.returncode == 0, compiled.stderr
 
 
 def test_direct_repair_and_no_progress_retry_keep_behavior_and_existing_ui_contract():
@@ -219,36 +313,28 @@ def test_direct_repair_and_no_progress_retry_keep_behavior_and_existing_ui_contr
 
     behavior, _, _ = _fixture()
     name = "registerBehavior" + hashlib.sha256(behavior["behavior_id"].encode()).hexdigest()[:20]
-    source = "package example;\npublic class Feature {\nprivate void " + name + "() {\nmissing();\n}\n}\n"
+    member = "private void " + name + "() {\nexample.GameEvents.outdated();\n}"
+    source = "package example;\npublic class Feature {\n" + member + "\n}\n"
     requirements = {"original_feature_goal": "Claim eligible locations",
                     "implementation_requirements": "Keep the existing selected-location action",
                     "retained_typed_behavior": {"ui_owned_records": [{"action": "select_location"}]},
                     "owned_runtime_records": [{"name": "selected_location"}]}
     binding = {"selected_location": {"binding": "typed_input"}}
-
-    class RepairCoder:
-        calls = 0
-
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            self.calls += 1
-            task = json.loads(messages[-1]["content"])
-            assert task["assigned_behaviors"] == [behavior]
-            assert task["runtime_state_bindings"] == binding
-            for key, value in requirements.items():
-                assert task[key] == value
-            if self.calls == 1:
-                return source_frame["prefix"] + "missing();" + source_frame["suffix"]
-            return source_frame["prefix"] + "example.GameEvents.register(value -> {});" + source_frame["suffix"]
-
-    coder = RepairCoder()
+    diagnostic = "Feature.java:4: error: cannot find symbol\nexample.GameEvents.outdated();"
+    coder = TypedRegistrationCoder(
+        ["outdated", "complete", "revise", "register", "complete"],
+        {**requirements, "assigned_behaviors": [behavior], "runtime_state_bindings": binding,
+         "current_member": member, "javac_diagnostic": diagnostic})
     repaired = repair_direct_feature_member(
-        coder, source, "Feature.java:4: error: cannot find symbol\nmissing();",
+        coder, source, diagnostic,
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
                  "symbols": {}, "owner": "example.Feature", "api_evidence": {},
+                 "prerequisite_api": [_repair_event_api()],
                  "attempt": 1, "behaviors": [behavior], "runtime_state_bindings": binding,
                  "implementation_context": requirements})
-    assert "missing();" not in repaired
-    assert coder.calls == 2
+    assert any("CONSTRUCTION_TYPED_MEMBER_COMPILER_NO_PROGRESS" in row for row in coder.rejected)
+    assert "outdated();" not in repaired
+    assert repaired.count("example.GameEvents.register();") == 1
 
 
 def test_direct_compile_includes_existing_qualified_ui_source_without_proof_receipts(tmp_path):
@@ -283,8 +369,9 @@ def test_direct_compile_includes_existing_qualified_ui_source_without_proof_rece
 
 
 def test_production_direct_compiler_stages_qualified_dependency_without_receipts(tmp_path, monkeypatch):
-    from minecraft_mod_ai.construction_project_compile import verify_java_source_with_dependencies
-
+    from minecraft_mod_ai.construction_project_compile import (
+        verify_java_source_with_dependencies,
+    )
     from minecraft_mod_ai.java_lsp import _resolve_project_java_home
     # Exercise the actual target JDK, not a Unix shell named javac on Windows.
     jdk = _resolve_project_java_home(17, require_compiler=True)

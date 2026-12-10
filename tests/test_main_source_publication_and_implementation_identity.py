@@ -137,19 +137,26 @@ def test_nonexistent_source_quote_is_not_a_durable_behavior(tmp_path):
 
 
 def test_invalid_callback_java_expression_cannot_poison_resume(tmp_path):
-    event = {"return_type": "example.CheckedResult"}
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
+    event = {"return_type": "example.CheckedResult", "parameters": []}
+    symbols = {
+        value: {"kind": "FIELD", "owner": event["return_type"], "name": value,
+                "return_type": event["return_type"], "access": 25}
+        for value in ("PASS", "SUCCESS")
+    }
     invalid = _journal(tmp_path, Replies({
         "expression": "return example.CheckedResult.SUCCESS;",
     }))
-    with pytest.raises(ValueError):
-        select_callback_results(invalid, event, {})
+    with pytest.raises(StructuredOutputValidationError, match="is not one of"):
+        select_callback_results(invalid, event, symbols)
     assert invalid.rows == []
 
     model = Replies(
         {"expression": "example.CheckedResult.PASS"},
         {"expression": "example.CheckedResult.SUCCESS"},
     )
-    accepted = select_callback_results(_journal(tmp_path, model), event, {})
+    accepted = select_callback_results(_journal(tmp_path, model), event, symbols)
     assert accepted == {
         "unhandled": "example.CheckedResult.PASS",
         "handled": "example.CheckedResult.SUCCESS",

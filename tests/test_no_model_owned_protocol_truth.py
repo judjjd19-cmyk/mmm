@@ -83,9 +83,29 @@ def test_java_semantic_completion_has_no_retired_model_owned_paging_runtime() ->
 
 
 def test_harmless_json_wrapping_is_host_recoverable_but_schema_truth_remains_strict() -> None:
-    structured = _source("structured_output.py")
-    assert "_extract_schema_valid_embedded_value" in structured
-    assert "len(valid) == 1" in structured
+    import json
+
+    import pytest
+
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError, validate_structured_output
+
+    schema = {"type": "object", "properties": {"count": {"type": "integer", "minimum": 1}},
+              "required": ["count"], "additionalProperties": False}
+
+    def decode(output):
+        return json.loads(validate_structured_output(
+            output, response_format="json", response_schema=schema,
+        ))
+
+    assert decode('Result: {"count":2} (done)') == {"count": 2}
+    for invalid in (
+        'Result: {"count":"two"} (done)',
+        'Result: {"count":2,"complete":true} (done)',
+        'Draft: {"count":"two"}; result: {"count":2}',
+        'Draft: {"count":2}; result: {"count":3}',
+    ):
+        with pytest.raises(StructuredOutputValidationError):
+            decode(invalid)
 
 
 def test_design_text_is_not_rejected_by_phrase_blacklist() -> None:

@@ -353,7 +353,16 @@ def test_stale_state_store_transfer_coverage_without_rows_is_not_valid():
     from minecraft_mod_ai.typed_host_generation_contract import (
         canonical_typed_state_store_config,
     )
-    sections = _sections([])
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
+    sections = _sections([], keep_source_obligation=False)
+    for section, value in sections.items():
+        value["constraint_evidence_refs"] = []
+        spec = value["specification"]
+        spec.setdefault("inapplicable_concerns", [])
+        for concern in DETAIL_RECORDS[section]:
+            spec.setdefault(concern, [])
+    assert canonical_typed_state_store_config(structured_sections=sections)["transfer_on_respawn"] is False
     with pytest.raises(ValueError, match="TRANSFER_COVERAGE_WITHOUT_OBLIGATION"):
         canonical_typed_state_store_config(
             structured_sections=sections,

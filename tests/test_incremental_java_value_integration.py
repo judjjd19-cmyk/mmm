@@ -116,29 +116,51 @@ def test_call_head_repair_uses_structured_member_choices(slot):
     assert node["call_contract"]["return_type"] == "void"
 
 
-def test_call_repair_changes_arguments_when_the_selected_abi_changes():
+@pytest.mark.parametrize("old_parameter", ["String", "int"])
+def test_call_repair_reauthors_arguments_if_abi_or_saved_value_type_is_incompatible(old_parameter):
     from minecraft_mod_ai.incremental_java_repair_slots import replace_node
     helper = {"id": "m2", "kind": "method", "owner": "Feature", "name": "mmmHelper2", "body": [],
               "metadata": {"return_type": "void", "parameters": [{"type": "int", "name": "arg0"}], "static": False}}
     builder = real_builder([("call_receiver", {"receiver_kind": "this"}),
                             ("call_member", {"member_id": "m2"}), *literal(12)], members=[helper])
-    node = {"id": "n1", "op": "call", "receiver": "this", "method": "oldMethod", "arguments": ['"old"'],
-            "result_type": "", "call_contract": {"kind": "METHOD", "return_type": "void", "parameters": ["String"]}}
+    node = {
+        "id": "n1", "op": "call", "receiver": "this", "receiver_type": "Feature",
+        "method": "oldMethod", "arguments": ['"old"'],
+        "argument_expected_types": [old_parameter], "argument_actual_types": ["String"],
+        "result_type": "", "call_contract": {
+            "kind": "METHOD", "owner": "Feature", "static": False,
+            "return_type": "void", "parameters": [old_parameter],
+        },
+    }
     replace_node(builder, node, "method")
     assert node["call_contract"]["parameters"] == [{"type": "int", "name": "arg0"}]
-    assert node["arguments"] == ["12"]
+    assert node["arguments"] == ["12"] and node["argument_actual_types"] == ["int"]
 
 
-def test_call_repair_retains_arguments_when_the_selected_abi_is_unchanged():
+def test_call_repair_retains_arguments_when_the_selected_abi_is_unchanged(tmp_path):
     from minecraft_mod_ai.incremental_java_repair_slots import replace_node
+
     helper = {"id": "m2", "kind": "method", "owner": "Feature", "name": "mmmHelper2", "body": [],
               "metadata": {"return_type": "void", "parameters": [{"type": "int", "name": "arg0"}], "static": False}}
     builder = real_builder([("call_receiver", {"receiver_kind": "this"}),
                             ("call_member", {"member_id": "m2"})], members=[helper])
-    node = {"id": "n1", "op": "call", "receiver": "this", "method": "oldMethod", "arguments": ["12"],
-            "result_type": "", "call_contract": {"kind": "METHOD", "return_type": "void", "parameters": ["int"]}}
+    node = {
+        "id": "n1", "op": "call", "receiver": "this", "receiver_type": "Feature", "method": "oldMethod",
+        "arguments": ["12"], "argument_expected_types": ["int"], "argument_actual_types": ["int"],
+        "result_type": "", "call_contract": {
+            "kind": "METHOD", "owner": "Feature", "name": "oldMethod", "static": False,
+            "return_type": "void", "parameters": ["int"],
+        },
+    }
     replace_node(builder, node, "method")
-    assert node["arguments"] == ["12"]
+    assert node["arguments"] == ["12"] and node["argument_actual_types"] == ["int"]
+    assert node["call_contract"]["name"] == "mmmHelper2"
+    builder.member["body"] = [node]
+    fragment = render_member_fragment(builder.program, builder.member["id"])
+    compile_run(tmp_path, {"demo/Feature.java": "package demo; public class Feature {"
+        + "int result; void mmmHelper2(int n){result=n;}" + fragment
+        + "public static void main(String[] args){Feature f=new Feature(); f."
+        + builder.member["name"] + "(); if(f.result!=12)throw new AssertionError();}}"}, "demo.Feature")
 
 
 def test_varargs_parameter_is_an_array_value_without_changing_signature(tmp_path):
@@ -244,7 +266,8 @@ def test_active_helper_request_in_call_resumes_selection_of_existing_methods(tmp
               "purpose": "Compute twelve", "behavior": {"behavior_id": "integration", "intent": "Compute a value"},
               "implementation_status": "authoring", "metadata": method_metadata("int")}
     complete = {**deepcopy(active), "id": "m3", "name": "mmmHelper3", "purpose": "Read computed result",
-                "implementation_status": "complete"}
+                "implementation_status": "complete",
+                "body": [{"id": "n14", "op": "return", "value": "12"}]}
 
     def choose_completed(schema, task):
         assert "new_helper" not in schema["properties"]["member_id"]["enum"]

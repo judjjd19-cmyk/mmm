@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 
-from test_direct_feature_source import SourceCoder, _fixture, _run_java
+import pytest
+
+from test_direct_feature_source import SourceCoder, _fixture, _run_java, scoped_source_transport  # noqa: F401
 from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
 
 
@@ -54,6 +56,7 @@ def _large_host_context():
     }
 
 
+@pytest.mark.usefixtures("scoped_source_transport")
 def test_every_direct_authoring_stage_uses_its_own_small_context_and_reaches_executable_java(tmp_path):
     behavior, spec, context = _fixture()
     behavior.update({"state_reads": ["balance"], "state_writes": ["balance"]})
@@ -84,27 +87,20 @@ def test_every_direct_authoring_stage_uses_its_own_small_context_and_reaches_exe
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self._observe(messages, data_name)
-            task = json.loads(messages[-1]["content"])
+            rows = [json.loads(row["content"]) for row in messages
+                    if row["role"] == "user" and row["content"].startswith("{")]
+            task = next(row for row in rows if "owned_runtime_records" in row)
             assert task["owned_runtime_records"] == payload["owned_runtime_records"]
             assert task["retained_typed_behavior"]["ui_owned_records"][0]["action"] == "existingPurchase"
-            if data_name == "submit_java_construction_plan_count":
-                combined = "\n".join(m["content"] for m in messages)
-                assert behavior["trigger"] in combined
-                assert payload["requirement"] in combined
+            if data_name == "submit_java_construction_plan":
+                assert behavior["trigger"] in "\n".join(m["content"] for m in messages)
+                assert payload["requirement"] in "\n".join(m["content"] for m in messages)
+            if "implementation" in parameters["properties"]:
+                body = next(row for row in rows if "host_signature" in row)
+                assert body["host_state_access"][0]["methods"] == payload["host_state_access"][0]["methods"][:2]
+                assert "readState_other_" not in json.dumps(body)
+                assert "perform" in json.dumps(body)
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
-
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            self._observe(messages, data_name)
-            task = json.loads(messages[-1]["content"])
-            if source_frame["kind"] == "field":
-                assert task["available_fabric_callbacks"] == []
-            else:
-                assert task["available_fabric_callbacks"][0]["event_id"] == "example.RealEvents#ACTION"
-            assert task["retained_typed_behavior"]["ui_owned_records"][0]["action"] == "existingPurchase"
-            assert task["host_state_access"][0]["methods"] == payload["host_state_access"][0]["methods"][:2]
-            assert "readState_other_" not in messages[-1]["content"]
-            assert "perform" in messages[-1]["content"]
-            return super().generate_java_source(role, messages, data_name=data_name, source_frame=source_frame)
 
     coder = BoundedCoder()
     source = compose_first_pass_java(
@@ -119,31 +115,42 @@ def test_every_direct_authoring_stage_uses_its_own_small_context_and_reaches_exe
 
 def test_direct_compiler_repair_does_not_resend_retained_implementation_or_state_inventory():
     from minecraft_mod_ai.direct_feature_repair import repair_direct_feature_member
+    from test_direct_feature_source import TypedRegistrationCoder, _repair_event_api
 
     behavior, _, _ = _fixture()
     behavior["state_reads"] = ["balance"]
     payload = _large_host_context()
     source = "package example; public class Feature {\nprivate void start() {missing();}\n}"
+    diagnostic = "Feature.java:2: error: cannot find symbol"
 
-    class RepairCoder:
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+    class RepairCoder(TypedRegistrationCoder):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
             value = json.dumps(messages, ensure_ascii=False)
-            assert len(value.encode()) < 32768
             assert "RETAINED_BODY_NOT_MODEL_INPUT" not in value
-            task = json.loads(messages[-1]["content"])
-            assert task["assigned_behaviors"] == [behavior]
-            assert task["host_state_access"][0]["methods"] == payload["host_state_access"][0]["methods"][:2]
-            assert task["javac_diagnostic"] == "Feature.java:2: error: cannot find symbol"
-            return source_frame["prefix"] + "java.lang.System.nanoTime();" + source_frame["suffix"]
+            assert "readState_other_1999" not in value
+            assert len(value.encode()) < 32768
+            return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
 
+    coder = RepairCoder(["register", "complete"], {
+        "assigned_behaviors": [behavior], "javac_diagnostic": diagnostic,
+        "current_member": "private void start() {missing();}",
+        "owned_runtime_records": payload["owned_runtime_records"],
+        "retained_typed_behavior": {
+            "functions": [{"name": "existingPurchase", "return_type": "boolean",
+                           "parameters": [{"name": "item", "type": "String"}]}],
+            "ui_owned_records": payload["retained_typed_behavior"]["ui_owned_records"],
+        },
+    })
     result = repair_direct_feature_member(
-        RepairCoder(), source, "Feature.java:2: error: cannot find symbol",
+        coder, source, diagnostic,
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
                  "symbols": {}, "owner": "example.Feature", "api_evidence": payload["inspected_target_api"],
                  "attempt": 1, "behaviors": [behavior], "state_access": payload["host_state_access"],
-                 "prerequisite_api": payload["materialized_prerequisite_api"],
+                 "prerequisite_api": [*payload["materialized_prerequisite_api"], _repair_event_api()],
                  "implementation_context": payload})
+    assert coder.context_seen
     assert "missing();" not in result
+    assert "example.GameEvents.register();" in result
 
 
 def test_body_keeps_existing_typed_effect_ownership_when_projecting_function_interfaces():
@@ -236,6 +243,7 @@ def test_declaration_metadata_sees_exact_override_and_super_constructor_contract
 def test_actual_parser_retry_keeps_small_member_context_and_full_host_validation(monkeypatch):
     from types import SimpleNamespace
     from test_first_pass_java_data_transport import DataRouter
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
     from minecraft_mod_ai.java_authoring_prompt import java_body_messages
     from minecraft_mod_ai.model_adapters.base import AdapterConfig
 
@@ -258,20 +266,23 @@ def test_actual_parser_retry_keeps_small_member_context_and_full_host_validation
         assert len(value.encode()) < 32768
         assert "RETAINED_BODY_NOT_MODEL_INPUT" not in value
         assert "readState_other_" not in value
-        payload = next(json.loads(m["content"]) for m in reversed(request.messages) if m["role"] == "user")
+        payload = next(row for m in request.messages if m["role"] == "user"
+                       and m["content"].startswith("{")
+                       if "assigned_behavior" in (row := json.loads(m["content"])))
         assert payload["assigned_behavior"] == behavior
         assert payload["requirement"] == context["requirement"]
         assert payload["current_unit_purpose"] == context["current_unit_purpose"]
         assert payload["declared_member_api"] == context["declared_member_api"]
         assert payload["retained_typed_behavior"]["ui_owned_records"]
         assert payload["host_state_access"][0]["methods"] == context["host_state_access"][0]["methods"][:2]
-        body = ('return value instanceof java.lang.String.valueOf("x");'
+        body = ('return (value instanceof java.lang.String'
                 if len(calls) == 1 else "return value instanceof java.lang.String;")
         return json.dumps({"implementation": body})
 
     adapter = SimpleNamespace(config=AdapterConfig(role="coder", adapter="llama_cpp"), generate=generate)
-    source = DataRouter(adapter).generate_java_source(
-        "coder", messages, data_name="large_context_parse_retry", source_frame=frame)
+    source = author_scoped_source_body(
+        DataRouter(adapter), messages, data_name="large_context_parse_retry",
+        frame=frame, require_effect=False)
     assert len(calls) == 2
     assert "return value instanceof java.lang.String;" in source
     assert len(frame["host_state_access"][0]["methods"]) == 2002
@@ -312,6 +323,7 @@ def test_plan_scalar_pages_do_not_reintroduce_callback_or_classpath_catalogs():
     assert "inspected_target_api" not in task
 
 
+@pytest.mark.usefixtures("scoped_source_transport")
 def test_helper_plan_sees_existing_registrar_ownership_before_choosing_member_kind():
     behavior, spec, context = _fixture()
     seen = []
@@ -326,12 +338,14 @@ def test_helper_plan_sees_existing_registrar_ownership_before_choosing_member_ki
                 assert members[0]["signature"].startswith("private void registerBehavior")
                 assert behavior["trigger"] in members[0]["purpose"]
                 assert "Only plan additional storage" in "\n".join(m["content"] for m in messages)
-                seen.append(data_name)
+                seen.append((data_name, parameters))
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
 
     compose_first_pass_java(PlanCoder(), spec, [], construction_context=context, behaviors=[behavior])
-    assert seen.index("submit_java_construction_plan_1_value_purpose") < seen.index(
-        "submit_java_construction_plan_1_value_kind")
+    assert len(seen) == 1
+    name, schema = seen[0]
+    assert name == "submit_java_construction_plan"
+    assert {"kind", "purpose"} <= set(schema["properties"]["units"]["items"]["required"])
 
 
 def test_field_request_and_live_projection_only_instruct_one_value_not_registration():
@@ -410,6 +424,7 @@ def test_runtime_bindings_are_scoped_to_current_work_without_dropping_owned_rule
     assert task["owned_runtime_records"] == context["owned_runtime_records"]
 
 
+@pytest.mark.usefixtures("scoped_source_transport")
 def test_live_capacity_and_field_parse_retry_reach_executable_generated_java(tmp_path, monkeypatch):
     from math import ceil
     from types import SimpleNamespace
@@ -433,37 +448,49 @@ def test_live_capacity_and_field_parse_retry_reach_executable_generated_java(tmp
         return SimpleNamespace(input_tokens=tokens, context_tokens=32768, remaining_tokens=32768-tokens)
 
     class LiveCoder(SourceCoder):
+        supports_java_source_frame = True
         rejected_field = False
 
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+        def generate_structured_data(self, role, messages, *, data_name, parameters, java_source_frame=None):
+            if java_source_frame is None:
+                return super().generate_structured_data(
+                    role, messages, data_name=data_name, parameters=parameters,
+                )
+
             def generate(request):
                 requests.append(request)
-                payload = json.loads(next(m["content"] for m in reversed(request.messages) if m["role"] == "user"))
+                measured = accounting(request)
+                assert measured.remaining_tokens >= 2048
+                assert request.metadata["mmm_source_implementation"] is True
+                payload = next(row for m in request.messages
+                               if m["role"] == "user" and m["content"].startswith("{")
+                               if "host_signature" in (row := json.loads(m["content"])))
                 assert payload["retained_typed_behavior"]["ui_owned_records"]
                 assert payload["owned_runtime_records"] == task["owned_runtime_records"]
                 assert payload["runtime_state_bindings"] == {"balance": {"observation": "balance"}}
                 assert len(payload["host_state_access"][0]["methods"]) == 2
-                if source_frame["kind"] == "field" and not self.rejected_field:
+                if java_source_frame["kind"] == "field" and not self.rejected_field:
                     self.rejected_field = True
                     return json.dumps({"implementation": "import example.GameEvents; public class Feature {}"})
-                source = SourceCoder.generate_java_source(
-                    self, role, [{"role": "user", "content": json.dumps(payload)}],
-                    data_name=data_name, source_frame=source_frame)
-                return json.dumps({"implementation": source[len(source_frame["prefix"]):-len(source_frame["suffix"])]})
+                return json.dumps(self.scoped_body(request.messages))
 
             adapter = SimpleNamespace(config=AdapterConfig(role="coder", adapter="llama_cpp",
-                max_context=32768, max_new_tokens=8192), input_context_accounting=accounting, generate=generate)
-            return DataRouter(adapter).generate_java_source(
-                role, messages, data_name=data_name, source_frame=source_frame)
+                max_context=32768, max_new_tokens=8192), generate=generate)
+            return DataRouter(adapter).generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters,
+                java_source_frame=java_source_frame,
+            )
 
     coder = LiveCoder()
     source = compose_first_pass_java(coder, spec, [{"role": "user", "content": json.dumps(task)}],
                                      construction_context=context, behaviors=[behavior])
     _run_java(tmp_path, source)
     assert coder.rejected_field and len(requests) == 5
-    correction = json.loads(requests[1].messages[-1]["content"])
+    correction = next(row for m in requests[1].messages if m["role"] == "user"
+                      and m["content"].startswith("{")
+                      if "diagnostic" in (row := json.loads(m["content"])))
     assert correction["diagnostic"]
-    assert correction["immutable_signature"]["kind"] == "field"
-    assert "public class Feature" in correction["previous_implementation"]
+    assert "public class Feature" in json.dumps(correction)
+    assert requests[1].metadata["mmm_data_page_repetition_recovery"] is True
     assert max(counts) < 32768 - 2048
     assert len(context["host_state_access"][0]["methods"]) == 2002

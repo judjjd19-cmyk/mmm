@@ -8,7 +8,7 @@ from minecraft_mod_ai.runtime_native_projection import (
 from minecraft_mod_ai.source_runtime_values import plan_runtime_value
 
 P = "net.minecraft.world.entity.player.Player"
-I = "net.minecraft.world.entity.player.Inventory"
+INVENTORY = "net.minecraft.world.entity.player.Inventory"
 L = "net.minecraft.world.level.Level"
 H = "net.minecraft.world.phys.BlockHitResult"
 B = "net.minecraft.core.BlockPos"
@@ -26,11 +26,11 @@ REG = "net.minecraft.core.DefaultedRegistry"
 
 def abi():
     result = {kind: {"kind": "CLASS", "owner": kind, "access": 1}
-              for kind in (P, I, L, H, B, S, BASE, BLOCK, BLOCKS, KEY, ID, STACK, ITEM, REGISTRIES, REG)}
+              for kind in (P, INVENTORY, L, H, B, S, BASE, BLOCK, BLOCKS, KEY, ID, STACK, ITEM, REGISTRIES, REG)}
     result[S]["superclass"] = BASE
     for owner, name, ret, args in [
-        (P, "getInventory", I, []), (I, "getContainerSize", "int", []),
-        (I, "getItem", STACK, ["int"]), (STACK, "getItem", ITEM, []),
+        (P, "getInventory", INVENTORY, []), (INVENTORY, "getContainerSize", "int", []),
+        (INVENTORY, "getItem", STACK, ["int"]), (STACK, "getItem", ITEM, []),
         (STACK, "getCount", "int", []), (STACK, "isEmpty", "boolean", []),
         (REG, "getKey", ID, ["java.lang.Object"]), (H, "getBlockPos", B, []),
         (L, "getBlockState", S, [B]), (BASE, "getBlock", BLOCK, []),

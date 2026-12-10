@@ -358,7 +358,7 @@ def test_qwen_tool_parser_tolerates_invalid_json_in_unknown_or_array_parameter()
 
 
 
-def test_failed_commit_after_a_write_is_not_misreported_as_rolled_back(
+def test_failed_commit_after_a_write_restores_every_touched_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = tmp_path / "src/main/java/First.java"
@@ -386,6 +386,7 @@ def test_failed_commit_after_a_write_is_not_misreported_as_rolled_back(
             {"operation": "replace", "path": "src/main/java/Second.java",
              "expected_sha256": sha256_bytes(before_second), "content": "class Second { int b; }"},
         ])
-    assert caught.value.workspace_impact == "uncertain"
+    assert calls == 4  # two attempted writes and two verified restorations
+    assert caught.value.workspace_impact == "rolled_back"
     assert first.read_bytes() == before_first
-    assert second.read_bytes() != before_second
+    assert second.read_bytes() == before_second

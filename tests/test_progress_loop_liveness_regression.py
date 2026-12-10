@@ -110,5 +110,11 @@ def test_verifier_transport_without_positive_evidence_never_passes(tool, payload
 
 def test_verifier_explicit_failure_stays_failure_despite_successful_transport() -> None:
     payload = {"ok": True, "result": {"status": "FAILED", "diagnostics": {}}}
-    assert _verification_outcome("java_diagnostics", payload) == "FAIL"
     assert _verification_outcome("run_gametest", payload) == "FAIL"
+    # JDT only establishes a source failure when the receipt contains source
+    # diagnostics. A failed verifier without diagnostics proves no source error.
+    assert _verification_outcome("java_diagnostics", payload) == "UNAVAILABLE"
+    payload["result"]["diagnostics"] = {
+        "file:///Example.java": [{"severity": 1, "message": "cannot resolve symbol"}],
+    }
+    assert _verification_outcome("java_diagnostics", payload) == "FAIL"

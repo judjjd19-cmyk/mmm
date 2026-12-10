@@ -79,17 +79,28 @@ def test_exact_server_overflow_scopes_before_model_inference(monkeypatch):
         "minecraft_mod_ai.model_context_budget.fit_messages_to_context",
         lambda msgs, **kwargs: tuple(msgs),
     )
+    from minecraft_mod_ai import llama_exact_context
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+
     calls = {"inference": [], "accounting": []}
 
-    def accounting(request):
-        serialized = json.dumps(request.messages)
+    def accounting(_url, payload):
+        serialized = json.dumps(payload["messages"])
         tokens = 38240 if ("UNRELATED_JDK_OWNER_" in serialized
                            or "OLD_JAVA_BODY_" in serialized) else 800
         calls["accounting"].append(tokens)
         return SimpleNamespace(input_tokens=tokens, context_tokens=32768,
                                remaining_tokens=32768 - tokens)
 
+    monkeypatch.setattr(llama_exact_context, "live_context_accounting", accounting)
+    url = "http://fixture/v1"
+    with pytest.raises(llama_exact_context.ExactContextOverflow, match="input_tokens=38240"):
+        llama_exact_context.capacity_safe_payload(url, {"messages": _messages()})
+
     def generate(request):
+        llama_exact_context.capacity_safe_payload(
+            url, {"messages": request.messages}, structured_output=True,
+        )
         calls["inference"].append(request)
         assert "UNRELATED_JDK_OWNER_" not in str(request.messages)
         assert "OLD_JAVA_BODY_" not in str(request.messages)
@@ -98,12 +109,11 @@ def test_exact_server_overflow_scopes_before_model_inference(monkeypatch):
     adapter = SimpleNamespace(
         config=AdapterConfig(role="coder", adapter="llama_cpp",
                              max_context=32768, max_new_tokens=8192),
-        input_context_accounting=accounting,
         generate=generate,
     )
-    result = _Router(adapter).generate_java_source(
-        "coder", _messages(), data_name="submit_java_implementation_1",
-        source_frame=FRAME,
+    result = author_scoped_source_body(
+        _Router(adapter), _messages(), data_name="submit_java_implementation_1",
+        frame=FRAME, require_effect=False,
     )
     assert result == FRAME["prefix"] + "return true;" + FRAME["suffix"]
     assert calls["accounting"] == [38240, 800]
@@ -139,25 +149,38 @@ def test_json_repair_cannot_add_other_fields():
 
 
 def test_non_scopable_overflow_fails_before_model_runs(monkeypatch):
-    from minecraft_mod_ai.model_adapters.base import ModelConfigurationError
+    from minecraft_mod_ai import llama_exact_context
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+
     monkeypatch.setattr(
         "minecraft_mod_ai.model_context_budget.fit_messages_to_context",
         lambda msgs, **kwargs: tuple(msgs),
     )
+    probes = []
+
+    def accounting(_url, payload):
+        probes.append(payload)
+        return SimpleNamespace(input_tokens=38240, context_tokens=32768, remaining_tokens=-5472)
+
+    monkeypatch.setattr(llama_exact_context, "live_context_accounting", accounting)
+
+    def generate(request):
+        llama_exact_context.capacity_safe_payload(
+            "http://fixture/v1", {"messages": request.messages}, structured_output=True,
+        )
+        pytest.fail("must not dispatch impossible input")
+
     adapter = SimpleNamespace(
         config=AdapterConfig(role="coder", adapter="llama_cpp",
                              max_context=32768, max_new_tokens=8192),
-        input_context_accounting=lambda request: SimpleNamespace(
-            input_tokens=38240, context_tokens=32768,
-            remaining_tokens=-5472,
-        ),
-        generate=lambda request: pytest.fail("must not dispatch impossible input"),
+        generate=generate,
     )
-    with pytest.raises(ModelConfigurationError, match="NOT_SCOPABLE"):
-        _Router(adapter).generate_java_source(
-            "coder", [{"role": "user", "content": "unknown context"}],
-            data_name="submit_java_implementation_1", source_frame=FRAME,
+    with pytest.raises(llama_exact_context.ExactContextOverflow, match="input_tokens=38240"):
+        author_scoped_source_body(
+            _Router(adapter), [{"role": "user", "content": "unknown context"}],
+            data_name="submit_java_implementation_1", frame=FRAME, require_effect=False,
         )
+    assert len(probes) == 1
 
 
 def test_scoped_compiler_repair_keeps_repair_diagnostic_and_verified_api():

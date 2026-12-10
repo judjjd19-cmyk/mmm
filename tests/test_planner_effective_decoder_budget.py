@@ -38,15 +38,15 @@ def test_planner_pages_have_one_budget_authority():
 
 
 @pytest.mark.parametrize(
-    ("section", "concern"),
+    ("section", "concern", "logical_overflow"),
     [
-        ("behavior_contract", "actors"),
-        ("integration", "entry_points"),
-        ("verification", "success_cases"),
+        ("behavior_contract", "actors", False),
+        ("integration", "entry_points", True),
+        ("verification", "success_cases", False),
     ],
 )
 def test_redundant_logical_schema_constraints_do_not_block_valid_transport(
-    monkeypatch, section, concern,
+    monkeypatch, section, concern, logical_overflow,
 ):
     """A logical upper bound can exceed 4096 while llama's actual page fits.
 
@@ -65,8 +65,13 @@ def test_redundant_logical_schema_constraints_do_not_block_valid_transport(
     # over-counts allOf, while the effective decoder schema does not.
     logical = deepcopy(schema)
     logical["allOf"] = [deepcopy(schema) for _ in range(16)]
-    with pytest.raises(ValueError, match="global atomic output bound"):
-        structured_output_token_ceiling(logical)
+    if logical_overflow:
+        with pytest.raises(ValueError, match="atomic output (budget|bound)"):
+            structured_output_token_ceiling(logical)
+    else:
+        # The current token-budgeted record schema already caps the logical
+        # estimator. Keep a distinct fixture for the real overflow case.
+        assert structured_output_token_ceiling(logical) == 4096
     effective_ceiling = structured_output_token_ceiling(
         effective_model_transport_schema(logical)
     )

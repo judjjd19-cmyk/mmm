@@ -53,8 +53,26 @@ def test_single_scalar_action_forwards_closed_schema_to_router():
     assert "output_token_ceiling" not in router.calls[0]
 
 
-def test_large_plan_is_paged_before_inference():
-    router = RecordingRouter()
+def test_large_plan_pages_only_after_measured_context_pressure(monkeypatch):
+    from minecraft_mod_ai.llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, LlamaCompletionBoundaryError,
+    )
+
+    monkeypatch.setattr("minecraft_mod_ai.progressive_builds.progressive_builds_enabled", lambda: False)
+
+    class BoundedRouter(RecordingRouter):
+        def generate_structured_data(self, role, messages, **kwargs):
+            props = kwargs["parameters"]["properties"]
+            if len(props) > 1 or "units" in props:
+                assert not any(call["parameters"] == kwargs["parameters"] for call in self.calls)
+                self.calls.append(kwargs)
+                raise LlamaCompletionBoundaryError(
+                    "fixture does not fit the context", kind=CONTEXT_PRESSURE,
+                    prompt_tokens=16383, max_tokens=16384,
+                )
+            return super().generate_structured_data(role, messages, **kwargs)
+
+    router = BoundedRouter()
     schema = {
         **_PLAN_SCHEMA,
         "properties": {
@@ -64,13 +82,18 @@ def test_large_plan_is_paged_before_inference():
     }
     result = _one_structured_action(router, [], name="plan", schema=schema)
     assert set(result) == set(schema["properties"])
-    assert len(router.calls) > 1
-    assert any("count" in call["parameters"]["properties"] for call in router.calls)
+    first, *pages = router.calls
+    assert first["parameters"] == schema
+    assert pages
+    assert any("count" in call["parameters"]["properties"] for call in pages)
     assert all(
         call["parameters"]["additionalProperties"] is False
         and len(call["parameters"]["properties"]) == 1
-        for call in router.calls
+        for call in pages
     )
+    fast_path = RecordingRouter()
+    assert _one_structured_action(fast_path, [], name="plan", schema=schema) == result
+    assert [call["parameters"] for call in fast_path.calls] == [schema]
 
 
 def test_final_wire_budget_cannot_silently_shrink_complete_action():
