@@ -69,22 +69,22 @@ class EventRouter:
             return {"event_binding": "UNBOUND" if self.selected == "UNBOUND"
                     else self.selected + "#EVENT"}
         if data_name.startswith("select_callback_result_"):
-            return {"expression": "net.minecraft.world.InteractionResult.PASS"}
-        member = json.loads(messages[1]["content"])
-        if "_predicate_try_" in data_name or "_operation_0_try_" in data_name:
+            value = "net.minecraft.world.InteractionResult.PASS"
+            if set(parameters["properties"]) == {"implementation"}:
+                return {"implementation": "return " + value + ";"}
+            assert set(parameters["properties"]) == {"expression"}
+            return {"expression": value}
+        if data_name.endswith(("_typed_condition_scoped_value_body", "_scoped_effect_body")):
+            assert set(parameters["properties"]) == {"implementation"}
+            member = next(payload for row in messages if row["role"] == "user"
+                          and row["content"].startswith("{")
+                          if "verified_event_callback" in (payload := json.loads(row["content"])))
             self.source_tasks.append(member)
             assert "Player player" in member["immutable_signature"]["prefix"]
             assert "Level level" in member["immutable_signature"]["prefix"]
-        if "_predicate_try_" in data_name:
-            return {"expression": "player != null"}
-        if "_operation_0_verified_call_try_" in data_name:
-            ids = parameters["properties"]["verified_call_id"]["enum"]
-            assert ids == ["v0"]
-            return {"verified_call_id": "v0"}
-        if "_operation_0_try_" in data_name:
-            return {"action": "call"}
-        if "_operation_1_try_" in data_name:
-            return {"action": "complete"}
+            if data_name.endswith("_typed_condition_scoped_value_body"):
+                return {"implementation": "return player != null;"}
+            return {"implementation": "player.assembleShipModules();"}
         raise AssertionError(data_name)
 
 
@@ -114,12 +114,10 @@ def test_host_registers_callback_with_method_reference_and_exact_abi():
     assert "private boolean applyBehavior" in source
     assert router.calls == [
         "select_verified_fabric_event",
-        "submit_java_implementation_1_predicate_try_0",
-        "submit_java_implementation_2_operation_0_try_0",
-        "submit_java_implementation_2_operation_0_verified_call_try_0",
-        "submit_java_implementation_2_operation_1_try_0",
-        "select_callback_result_unhandled",
-        "select_callback_result_handled",
+        "submit_java_implementation_1_typed_condition_scoped_value_body",
+        "submit_java_implementation_2_scoped_effect_body",
+        "select_callback_result_graph_unhandled_scoped_value_body",
+        "select_callback_result_graph_handled_scoped_value_body",
     ]
     assert router.source_tasks[0]["verified_event_callback"]["event_interface"] == OWNER
 
@@ -209,6 +207,6 @@ def test_method_reference_and_sam_compile_together(tmp_path):
     dest.mkdir()
     finished = subprocess.run(
         [javac, "-proc:none", "-d", str(dest), *paths],
-        capture_output=True, text=True, timeout=90,
+        capture_output=True, text=True, timeout=90, check=False,
     )
     assert finished.returncode == 0, finished.stderr

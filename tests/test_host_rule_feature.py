@@ -329,46 +329,37 @@ def test_nonvoid_callback_returns_handled_only_after_matching_effects(tmp_path):
 
 
 
-def test_rule_materializes_computed_inventory_and_executes_real_gate(tmp_path):
+@pytest.mark.parametrize("verified_predicate", [True, False])
+def test_rule_materializes_computed_inventory_and_executes_real_gate(tmp_path, verified_predicate):
     """A missing read-only planner label becomes inspected executable Java.
 
-    A complete inspected source is emitted by the host and must be consumed
-    by the gate. A generic inventory cannot certify a weapon-only inventory.
+    An inspected boolean observer supplies a complete predicate. A numeric
+    getter alone does not authorize a guessed threshold or effect.
     """
-    import json
     from minecraft_mod_ai.host_rule_feature import compose_rule_feature
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
     symbols = index()
     symbols["inventory"] = {
         "kind": "METHOD", "owner": LEVEL, "name": "getInventory",
-        "access": 1, "parameters": [], "return_type": "int",
+        "access": 1, "parameters": [],
+        "return_type": "boolean" if verified_predicate else "int",
     }
     replies = deque([
         ("rule_observation", {"observation": "world_state"}),
         ("rule_activation", {"mode": "level"}),
-        ("rule_value_operation", {"operation": "binary"}),
-        ("rule_binary_operator", {"operator": ">"}),
-        ("rule_operand", {"value_ref": "v1"}),
-        ("rule_operand", {"value_ref": "build"}),
-        ("rule_value_operation", {"operation": "literal"}),
-        ("rule_literal_type", {"type": "int"}),
-        ("rule_literal", {"value": 0}),
-        ("rule_value_operation", {"operation": "use"}),
-        ("rule_operand", {"value_ref": "v2"}),
-        ("rule_value_operation", {"operation": "use"}),
-        ("rule_operand", {"value_ref": "v3"}),
         ("rule_effect_operation", {"operation": "assign"}),
         ("rule_value_operation", {"operation": "field"}),
         ("rule_api_query", {"query": "effects"}),
         ("rule_api_page", {"symbol": "s0"}),
         ("rule_operand", {"value_ref": "v0"}),
         ("rule_value_operation", {"operation": "use"}),
-        ("rule_operand", {"value_ref": "v4"}),
+        ("rule_operand", {"value_ref": "checked_effect_target"}),
         ("rule_operand", {"value_ref": "build"}),
         ("rule_value_operation", {"operation": "literal"}),
         ("rule_literal_type", {"type": "int"}),
         ("rule_literal", {"value": 1}),
         ("rule_value_operation", {"operation": "use"}),
-        ("rule_operand", {"value_ref": "v5"}),
+        ("rule_operand", {"value_ref": "checked_effect_amount"}),
         ("rule_assignment_operator", {"operator": "+="}),
         ("rule_effect_operation", {"operation": "complete"}),
     ])
@@ -379,35 +370,60 @@ def test_rule_materializes_computed_inventory_and_executes_real_gate(tmp_path):
             assert replies, f"Unexpected extra inference for {data_name}"
             expected, value = replies.popleft()
             assert data_name == expected, (data_name, expected)
+            if value.get("value_ref") in {"checked_effect_target", "checked_effect_amount"}:
+                prompt = json.loads(messages[-1]["content"])
+                allowed = parameters["properties"]["value_ref"]["enum"]
+                integers = [row["id"] for row in prompt["recent_values"]
+                            if row["type"] == "int" and row["id"] in allowed]
+                if value["value_ref"] == "checked_effect_target":
+                    self.effect_target, = integers
+                    return {"value_ref": self.effect_target}
+                amount, = [ref for ref in integers if ref != self.effect_target]
+                return {"value_ref": amount}
             return value
 
         def value_answer(self, *args, **kwargs):
             raise AssertionError("Host must own Java syntax")
 
-    source = compose_rule_feature(Replay(), {
-        "language": "java", "side": "COMMON",
-        "target_path": "src/main/java/example/Bridge.java",
-        "bindings": {
-            "runtime_state_bindings_json": json.dumps({
-                "inventory": {
-                    "binding": "world_state",
-                    "original_name": "inventory",
-                    "observation": "inventory",
-                    "semantic_status": "host_classified_unbound_read",
-                }
-            })
-        }
-    }, {"symbols": symbols, "project_root": str(tmp_path)},
-        package="example", name="Bridge", behaviors=[{
-            "behavior_id": "inventory-effect", "intent": "React to live inventory",
-            "trigger": "Inventory is nonempty", "effects": "Increment effects",
-            "state_reads": [], "state_writes": [],
-            "runtime_state_reads": ["inventory"],
-        }], state_access=[])
+    def build():
+        return compose_rule_feature(Replay(), {
+            "language": "java", "side": "COMMON",
+            "target_path": "src/main/java/example/Bridge.java",
+            "bindings": {
+                "runtime_state_bindings_json": json.dumps({
+                    "inventory": {
+                        "binding": "world_state",
+                        "original_name": "inventory",
+                        "observation": "inventory",
+                        "semantic_status": "host_classified_unbound_read",
+                    }
+                })
+            }
+        }, {"symbols": symbols, "project_root": str(tmp_path)},
+            package="example", name="Bridge", behaviors=[{
+                "behavior_id": "inventory-effect", "intent": "React to live inventory",
+                "trigger": "Inventory is nonempty", "effects": "Increment effects",
+                "state_reads": [], "state_writes": [],
+                "runtime_state_reads": ["inventory"],
+            }], state_access=[])
+    if not verified_predicate:
+        with pytest.raises(RuleMissingRuntimeProducer, match="no_verified_trigger_relation"):
+            build()
+        assert replies[0][0] == "rule_effect_operation"
+        assert not list((tmp_path / ".mmm" / "construction_rule_ir").glob("*.json"))
+        return
+
+    source = build()
     assert not replies
     assert ".getInventory()" in source
     compile_run(tmp_path, source,
                 "ServerLevel w=new ServerLevel(); "
                 "tick(w,0); check(w.effects==0); "
                 "w.weaponInventory=3; tick(w,1); check(w.effects==1); "
-                "w.weaponInventory=0; tick(w,2); check(w.effects==1);")
+                "w.weaponInventory=0; tick(w,2); check(w.effects==1);",
+                extra_sources={
+                    "net/minecraft/server/level/ServerLevel.java":
+                        "package net.minecraft.server.level; public class ServerLevel { "
+                        "public long time; public int effects; public int weaponInventory; "
+                        "public boolean getInventory() { return weaponInventory > 0; } }",
+                })

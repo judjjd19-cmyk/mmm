@@ -64,29 +64,22 @@ def test_field_schema_refuses_extra_model_owned_declarations():
 
 def test_field_initializer_is_a_bounded_value_not_a_java_document():
     from minecraft_mod_ai.host_field_initializer import _FIELD_VALUE
-    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
-
-    assert _FIELD_VALUE["properties"]["initializer"]["maxLength"] == 1024
-    frame = {"kind": "field", "prefix": "private final String value = ",
-             "suffix": ";"}
-
-    # The largest permitted initializer is accepted as one Java expression.
-    valid = '"' + "x" * 1022 + '"'
-    assert len(valid) == 1024
-    assert compile_host_field_value(
-        {"initializer": valid}, frame
-    ) == "private final String value = " + valid + ";"
-
-    # A larger value fails at the JSON contract before Java parsing. This
-    # validator deliberately raises RuntimeError, not ValueError.
-    with pytest.raises(StructuredOutputValidationError) as caught:
-        compile_host_field_value(
-            {"initializer": "0" * 1025}, frame,
-        )
-    assert any(
-        '$["initializer"]' in error and "too long" in error
-        for error in caught.value.errors
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
     )
+    from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_text
+
+    assert is_token_budgeted_text(_FIELD_VALUE["properties"]["initializer"])
+    assert effective_structured_output_token_ceiling(_FIELD_VALUE, absolute_ceiling=4096) == 4096
+    frame = {"kind": "field", "prefix": "private final String value = ", "suffix": ";"}
+
+    # The structured decoder is token-budgeted, not character-capped. A
+    # complete string value is still just one initializer, never a new member.
+    valid = '"' + "x" * 1100 + '"'
+    assert compile_host_field_value({"initializer": valid}, frame) == frame["prefix"] + valid + ";"
+    with pytest.raises(ValueError):
+        compile_host_field_value({"initializer": valid + "; int extra = 1;"}, frame)
+
 
 def test_field_author_does_not_publish_unparsed_json_as_java():
     frame = {"kind": "field", "prefix": "private int count = ",
