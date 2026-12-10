@@ -76,7 +76,14 @@ def repair_direct_feature_member(router, source, diagnostic, *, context):
     # This context describes the existing member and its constraints. It
     # cannot add a callable API; executable evidence still comes from the
     # verified symbol and prerequisite inventories below.
-    repair_contract = {key: payload[key] for key in (
+    from .java_authoring_prompt import java_body_messages
+
+    repair_messages = java_body_messages(
+        [{"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)}],
+        frame,
+    )
+    model_view = json.loads(repair_messages[-1]["content"])
+    repair_contract = {key: model_view.get(key) for key in (
         "original_feature_goal", "implementation_requirements", "retained_typed_behavior",
         "owned_runtime_records", "assigned_behaviors", "runtime_state_bindings",
         "target_path", "javac_diagnostic", "current_member",
