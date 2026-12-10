@@ -376,6 +376,10 @@ def install(autotune_module: Any, hardware_policy_module: Any) -> None:
 
         @wraps(current_ensure)
         def ensure_managed_server_first(config: Any, request: Any) -> str:
+            if autotune_module._uses_native_fit(config):
+                # The managed owner must check the model and required projector
+                # before reusing a native-fit process; a live URL alone is not enough.
+                return current_ensure(config, request)
             with autotune_module._AUTOTUNE_LOCK:
                 process = autotune_module._MANAGED_PROCESS
                 if process is not None and process.poll() is None:

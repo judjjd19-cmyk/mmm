@@ -338,13 +338,16 @@ def _recommended_parallel(
     config: Any,
     model_path: str,
 ) -> int:
-    explicit = runtime_tuning._explicit_parallel()
+    from .llama_server_autotune import _uses_native_fit
+
+    native_fit = _uses_native_fit(config)
+    explicit = runtime_tuning._explicit_parallel(config)
     auto_owned = (
         os.environ.get("MMM_LLAMA_PARALLEL_ORIGIN", "").strip().lower() == "auto"
         and os.environ.get("MMM_LLAMA_AUTO_PARALLEL_VALUE", "").strip()
         == os.environ.get("MMM_LLAMA_PARALLEL", "").strip()
     )
-    if explicit is not None and not auto_owned:
+    if explicit is not None and (native_fit or not auto_owned):
         resources = runtime_tuning._runtime_resources()
         if not runtime_tuning._parallel_resource_feasible(
             explicit,
@@ -363,9 +366,10 @@ def _recommended_parallel(
                 RuntimeError,
             )
             raise error_type(
-                "explicit llama parallel width is unsafe for current RAM: "
-                f"slots={explicit} required_mib={required // _MIB} "
-                f"available_mib={available // _MIB}"
+                "llama parallel width failed RAM/VRAM admission: "
+                f"slots={explicit} host_required_mib={required // _MIB} "
+                f"host_available_mib={available // _MIB} "
+                f"gpu_free_mib={int(resources.gpu_free_bytes) // _MIB}"
             )
         return int(explicit)
     if runtime_tuning._performance_mode() == "latency" and not os.environ.get(
@@ -420,23 +424,22 @@ def _install_fast_start_profile(runtime_tuning: Any, autotune: Any) -> None:
             and os.environ.get("MMM_LLAMA_AUTO_PARALLEL_VALUE", "").strip()
             == os.environ.get("MMM_LLAMA_PARALLEL", "").strip()
         )
-        if not os.environ.get("MMM_LLAMA_PARALLEL", "").strip() or auto_owned:
-            selected_parallel = str(
-                _recommended_parallel(runtime_tuning, config, model_path)
-            )
+        native_fit = autotune._uses_native_fit(config)
+        # Check the same width that the model-owned launcher will actually use.
+        # Native-fit always launches one slot and must not change global tuning
+        # for other profiles. The actual width still needs live RAM/VRAM admission.
+        slots = _recommended_parallel(runtime_tuning, config, model_path)
+        if not native_fit and (
+            not os.environ.get("MMM_LLAMA_PARALLEL", "").strip() or auto_owned
+        ):
+            selected_parallel = str(slots)
             os.environ["MMM_LLAMA_PARALLEL"] = selected_parallel
             os.environ["MMM_LLAMA_PARALLEL_ORIGIN"] = "auto"
             os.environ["MMM_LLAMA_AUTO_PARALLEL_VALUE"] = selected_parallel
-        else:
-            # Operator-provided widths are respected only after live RAM/VRAM
-            # admission. Failing here is recoverable and preferable to a Colab
-            # kernel SIGKILL/OOM with no Python traceback.
-            _recommended_parallel(runtime_tuning, config, model_path)
 
         from .root_cause_trace import emit_root_cause
 
         resources = runtime_tuning._runtime_resources()
-        slots = int(os.environ.get("MMM_LLAMA_PARALLEL", "1"))
         emit_root_cause(
             "managed_llama_resource_admission",
             stage="runtime",
@@ -446,7 +449,10 @@ def _install_fast_start_profile(runtime_tuning: Any, autotune: Any) -> None:
             reason="managed llama-server launch width admitted by live RAM/VRAM budget",
             details={
                 "slots": slots,
-                "parallel_origin": os.environ.get("MMM_LLAMA_PARALLEL_ORIGIN") or "operator",
+                "parallel_origin": (
+                    "native_fit" if native_fit else
+                    os.environ.get("MMM_LLAMA_PARALLEL_ORIGIN") or "operator"
+                ),
                 "ram_available_mib": int(resources.ram_available_bytes) // _MIB,
                 "ram_required_mib": runtime_tuning._host_ram_required_bytes(
                     slots,
