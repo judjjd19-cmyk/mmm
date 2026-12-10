@@ -136,6 +136,9 @@ def _owned_resource_names_value(
     """
     from .host_rule_provenance import observation_words
 
+    from .runtime_data_record_views import data_record_view
+    if data_record_view(source_name, record) is not None:
+        return True
     expected = observation_words(source_name)
     if not expected:
         return False
@@ -200,8 +203,12 @@ def resolve_owned_design_data_resource(
     # is not proof that the registry itself is being mutated.
     name_words = observation_words(source_name)
     effect_words = observation_words(behavior.get("effects") or "")
-    if not name_words or name_words <= effect_words:
+    if not name_words:
         return None
+    mentioned_in_effect = name_words <= effect_words
+    from .runtime_data_record_views import (
+        data_record_view, is_registry_record, view_mutation_is_possible,
+    )
     if (not explicit_static
             and _original_source_requires_live_domain(behavior, source_name)):
         return None
@@ -217,11 +224,16 @@ def resolve_owned_design_data_resource(
         record = entry["record"]
         if (record.get("source_requirement_id") != owner
                 or (record.get("kind") not in static_kinds
-                    and not record.get("runtime_conversion_table"))
+                    and not is_registry_record(record))
                 or record.get("source_value_owner") in {
                     "runtime", "world", "entity", "player", "inventory"}):
             continue
         explicit = record.get("source_value_name")
+        view = data_record_view(source_name, record)
+        if view is not None and view_mutation_is_possible(behavior, source_name, record):
+            continue
+        if mentioned_in_effect and view is None:
+            continue
         if explicit == source_name:
             exact.append(entry)
         elif not explicit:
@@ -231,7 +243,7 @@ def resolve_owned_design_data_resource(
             # concept in the existing original-purpose field instead. This
             # does not use the number/order of resources or a shared owner
             # as evidence; every source-name concept must actually be named.
-            if _owned_resource_names_value(source_name, record):
+            if view is not None or _owned_resource_names_value(source_name, record):
                 inferred.append(entry)
     # Never break a tie by model ordering or use the only resource in a
     # requirement if its purpose doesn't name the requested source.

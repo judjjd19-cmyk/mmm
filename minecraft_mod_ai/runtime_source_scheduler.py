@@ -1003,12 +1003,24 @@ def execute_missing_runtime_producer(
             from .host_authored_data_producer import rebind_requirement_design_data
             from .runtime_registry_projection import try_clock_registry_projection
             origin = (shared_plan.get("source_work_receipt") or {}).get("graph") or {}
+            old_name = origin.get("source_name")
+            old_binding = origin.get("binding")
+            new_binding = graph.get("binding")
+            alias = (old_name != name and allow_design_data
+                     and "design_source_receipt" in shared_plan
+                     and all(row is None or (
+                         isinstance(row, Mapping)
+                         and row.get("binding") == "world_state"
+                         and row.get("semantic_status") == "host_classified_unbound_read"
+                         and not row.get("verified_symbol_ref")
+                     ) for row in (old_binding, new_binding)))
             if (origin.get("source_requirement_id") != graph.get("source_requirement_id")
-                    or origin.get("binding") != graph.get("binding")
+                    or (old_binding != new_binding and not alias)
+                    or (old_name != name and not alias)
                     or (requirement is not None and shared_plan.get("java_type") != requirement)):
                 raise ValueError("SOURCE_WORK_SHARED_PRODUCER_IDENTITY_DRIFT")
             verify_runtime_source_execution_receipt(
-                shared_plan, behavior_id=origin.get("behavior_id"), source_name=name)
+                shared_plan, behavior_id=origin.get("behavior_id"), source_name=old_name)
             if allow_design_data and "design_source_receipt" in shared_plan:
                 return rebind_requirement_design_data(
                     shared_plan, behavior=behavior, source_name=name, source_records=source_records)
@@ -1026,7 +1038,9 @@ def execute_missing_runtime_producer(
             from .runtime_source_authority import resolve_owned_design_data_resource
             from .host_authored_data_producer import produce_requirement_design_data
             table_owner = resolve_owned_design_data_resource(behavior, name, graph.get("binding"), source_records)
-            if (table_owner and table_owner["record"].get("runtime_conversion_table")
+            from .runtime_data_record_views import data_record_view
+            if (table_owner and (table_owner["record"].get("runtime_conversion_table")
+                                 or data_record_view(name, table_owner["record"]) is not None)
                     and requirement in (None, "java.util.Map", "java.util.List")):
                 return produce_requirement_design_data(
                     router, behavior=behavior, source_name=name,

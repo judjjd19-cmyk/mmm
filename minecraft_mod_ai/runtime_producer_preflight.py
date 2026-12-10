@@ -160,6 +160,14 @@ def _preflight_record_owner(
     )
 
 
+def _producer_identity(job):
+    view = job.get("owned_data_view")
+    refs = job.get("owned_data_resource_refs") or []
+    if isinstance(view, str) and view and len(refs) == 1:
+        return (job["original_requirement_id"], "record-view:" + refs[0] + ":" + view)
+    return (job["original_requirement_id"], job["source_name"])
+
+
 def _verify_producer_resource_owner(job: Mapping[str, Any], plan: Mapping[str, Any]) -> None:
     """Match the actual source receipt to the approved per-producer owner.
 
@@ -228,7 +236,7 @@ def preflight_source_runtime_producers(
     jobs: list[dict[str, Any]] = []
     plans: dict[str, dict[str, Any]] = {}
     resolved: dict[str, list[str]] = {}
-    resource_names: dict[tuple[str, str], str] = {}
+    resource_names: dict[tuple[str, str], dict[str, str | None]] = {}
     rows_by_id: dict[str, Mapping] = {}
     callbacks: dict[str, list[Mapping]] = {}
     derived_clock_plans: dict[str, dict[str, Any]] = {}
@@ -293,16 +301,20 @@ def preflight_source_runtime_producers(
             )
             source_ref = ([owned["record_ref"]] if owned is not None else [])
             readonly = owned is not None
+            from .runtime_data_record_views import data_record_view
+            view = data_record_view(name, owned["record"]) if readonly else None
             if readonly:
                 key = (owner, source_ref[0])
-                previous = resource_names.setdefault(key, name)
-                if previous != name:
-                    # Two model-generated synonyms do not authorize two
-                    # independently changing data sources from one artifact.
-                    raise ValueError(
-                        "SOURCE_PREFLIGHT_CANONICAL_NAME_CONFLICT: "
-                        + previous + " != " + name
-                    )
+                previous = resource_names.setdefault(key, {})
+                # Distinct, independently proven projections may share one
+                # resource. Unknown synonyms still cannot acquire authority.
+                for prior_name, prior_view in previous.items():
+                    if prior_name != name and (prior_view is None or view is None):
+                        raise ValueError(
+                            "SOURCE_PREFLIGHT_CANONICAL_NAME_CONFLICT: "
+                            + prior_name + " != " + name
+                        )
+                previous[name] = view
             producer_id = str(slot["task_id"])
             if any(job["producer_task_id"] == producer_id for job in jobs):
                 raise ValueError("SOURCE_PREFLIGHT_DUPLICATE_PRODUCER_ID")
@@ -318,6 +330,7 @@ def preflight_source_runtime_producers(
                 "callback_inputs": deepcopy(event.get("inputs") or (event.get("action") or {}).get("inputs") or []),
                 "selected_hook_task_id": hook["task_id"],
                 "owned_data_resource_refs": source_ref,
+                **({"owned_data_view": view} if view is not None else {}),
                 "source_class": (
                     "owned_readonly_design_data" if readonly
                     else "checked_live_or_state_source"
@@ -434,7 +447,7 @@ def preflight_source_runtime_producers(
             behavior["_source_ui_inputs"] = (event.get("action") or {}).get("inputs", ())
         name = job["source_name"]
         try:
-            identity = (job["original_requirement_id"], name)
+            identity = _producer_identity(job)
             saved_plan = (
                 prior_plans.get(owner, {}).get(name)
                 if isinstance(prior_plans.get(owner), Mapping) else None
@@ -758,7 +771,7 @@ def verify_producer_preflight(
         _verify_producer_resource_owner(job, plan)
         if job.get("plan_sha256") != _digest(plan):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
-        identity = (job["original_requirement_id"], job["source_name"])
+        identity = _producer_identity(job)
         abi = shared_types.setdefault(identity, plan["java_type"])
         if abi != plan["java_type"]:
             raise ValueError("SOURCE_PREFLIGHT_SHARED_SOURCE_ABI_CONFLICT")
