@@ -4,7 +4,6 @@ These are local checks of the production paths, not a Minecraft gameplay test.
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 

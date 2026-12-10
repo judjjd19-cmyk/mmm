@@ -15,7 +15,7 @@ from minecraft_mod_ai.generator import FabricProjectGenerator
 from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
 from minecraft_mod_ai.scale_policy import ScalePolicy
 from minecraft_mod_ai.typed_host_capabilities import typed_host_capability_contracts
-from minecraft_mod_ai.spec import ContentKind, ContentSpec, ModSpec
+from minecraft_mod_ai.spec import ModSpec
 from dataclasses import replace
 from test_resolved_version_context import target_fixture
 from minecraft_mod_ai.platform_resolver import lock_from_adapter

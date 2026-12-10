@@ -53,7 +53,11 @@ def test_actual_cardinality_packs_fewer_pages_without_truncating_sentences():
     assert len(pages) < len(pack_section_concerns("behavior_contract"))
     schema = worksheet_chunk_schema("behavior_contract", pages[0], record_counts=counts)
     fields = schema["properties"][pages[0][0]]["items"]["properties"]
-    assert any(value.get("maxLength", 0) >= 160 for value in fields.values())
+    from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_text
+    prose = [value for value in fields.values() if is_token_budgeted_text(value)]
+    assert prose, "the transport must retain semantic prose fields"
+    assert all("maxLength" not in value for value in prose)
+    assert all(value.get("type") == "string" for value in prose)
 
 
 def test_state_authoring_receives_behavior_prerequisites(monkeypatch):

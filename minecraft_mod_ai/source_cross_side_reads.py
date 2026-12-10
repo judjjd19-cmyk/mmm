@@ -1,16 +1,13 @@
 """Bind cross-side source obligations to actual typed state and client getters."""
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Mapping
 from copy import deepcopy
 
 
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+from .json_stream import canonical_json_hex_digest as _digest
 
 
 def validate_read_bindings(record, partition):

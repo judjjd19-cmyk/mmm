@@ -44,6 +44,21 @@ def _scope_mutex(key):
         return _THREAD_LOCKS[key]
 
 
+def _worksheet_cache_identity(scope):
+    # State declarations and resource ownership are part of behavior
+    # inference, not an interchangeable prompt decoration.
+    return {key: scope[key] for key in (
+        "approved_worksheet_occurrences", "approved_state_access_contract",
+    ) if scope.get(key)}
+
+
+def _legacy_checkpoint_path(root, context):
+    # Legacy checkpoints never captured the approved worksheet contract.
+    if context.get("approved_worksheet_occurrences") or context.get("approved_state_access_contract"):
+        return None
+    return root / (_digest({"schema": _LEGACY_SCHEMA, **context}) + ".json")
+
+
 class BehaviorPlanningCheckpoint:
     def __init__(self, scope, router):
         configured = os.environ.get("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", "").strip()
@@ -62,15 +77,13 @@ class BehaviorPlanningCheckpoint:
             "requirements": scope.get("requirements"),
             "model_id": model_id,
         }
-        if scope.get("approved_worksheet_occurrences"):
-            context["approved_worksheet_occurrences"] = scope["approved_worksheet_occurrences"]
+        context.update(_worksheet_cache_identity(scope))
         self._prompt = context["prompt"]
         self._requirements = context["requirements"]
         self._model_id = context["model_id"]
         self.identity = _digest({"schema": _SCHEMA, **context})
-        old_identity = _digest({"schema": _LEGACY_SCHEMA, **context})
         self.root = root / "v3" / self.identity
-        self.legacy_path = root / (old_identity + ".json")
+        self.legacy_path = _legacy_checkpoint_path(root, context)
         self.lock_path = root / "v3" / (self.identity + ".lock")
         self._mutex = _scope_mutex(str(self.lock_path.resolve()))
 
@@ -184,6 +197,9 @@ class BehaviorPlanningCheckpoint:
             result.append(record)
         return tuple(result)
 
+    def _has_legacy_checkpoint(self):
+        return self.legacy_path is not None and self.legacy_path.is_file()
+
     def load(self, requirement):
         if not self.enabled:
             return None
@@ -203,7 +219,7 @@ class BehaviorPlanningCheckpoint:
 
         # Transparently salvage completed requirements from the v2 shared-map
         # cache. The old key is reconstructed exactly, and is NEVER rewritten.
-        if self.legacy_path.is_file():
+        if self._has_legacy_checkpoint():
             data = self._read_envelope(
                 self.legacy_path, schema=_LEGACY_SCHEMA,
                 identity=_digest({

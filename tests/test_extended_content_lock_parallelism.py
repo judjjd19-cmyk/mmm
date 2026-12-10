@@ -130,7 +130,8 @@ def test_concurrent_native_content_merges_both_modules_without_catalog_loss(
             module = SimpleNamespace(
                 module_id=module_id,
                 kind="item",
-                config={"display_name_en": module_id.capitalize()},
+                config={"display_name": module_id.capitalize(),
+                        "main_color": "#204060", "display_name_en": module_id.capitalize()},
                 depends_on=(),
                 required_gates=(),
             )

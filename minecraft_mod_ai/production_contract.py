@@ -93,7 +93,7 @@ def compile_production_contract(requested_prompt: str, game_design: Mapping[str,
         if normalized_evidence_plan is not None
         else _compile_requirements(requested_prompt, design_snapshot, research_snapshot)
     )
-    implementation_catalog, implementation_search = _implementation_catalog(
+    implementation_catalog, _ = _implementation_catalog(
         normalized_modules,
         normalized_assets,
         evidence_plan=normalized_evidence_plan,
@@ -163,7 +163,6 @@ def compile_production_contract(requested_prompt: str, game_design: Mapping[str,
         route_ref = f'evidence:{dimension_id}'
         quality_catalog.append({'dimension_ref': dimension_ref, 'dimension_id': dimension_id, 'title': definition['title'], 'activation': 'baseline' if dimension_id in _BASELINE_DIMENSIONS else 'request-derived', 'activation_reasons': activation_reasons[dimension_id], 'objective': definition['objective'], 'acceptance_ref': dimension_acceptance[dimension_id], 'evidence_route_ref': route_ref})
         evidence_routes.append({'route_ref': route_ref, 'dimension_ref': dimension_ref, 'accepted_statuses': ['PASS', 'FAIL'], 'requirements': ['current_proposal_hash', 'unique_receipt_id', 'timezone_observed_at', 'independent_verifier', 'objective_evidence_refs']})
-    implementation_index = _build_token_index(implementation_search)
     # Native authoring has exact source requirement IDs on its owned
     # implementation modules. Those bindings, not lexical resemblance, are
     # the authoritative ownership of each executable user requirement.
@@ -638,7 +637,8 @@ def evaluate_quality_contract(contract: Mapping[str, Any], evidence: Mapping[str
         if correctness['status'] != 'FAIL':
             correctness['status'] = 'MISSING'
             correctness['reason'] = (
-                f"{len(unbound_requirements)} original requirements lack "
+                correctness['reason'] + "; "
+                + f"{len(unbound_requirements)} original requirements lack "
                 "direct implementation bindings; "
                 + ", ".join(unbound_requirements[:3])
             )

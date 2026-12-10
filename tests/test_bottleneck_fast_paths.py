@@ -21,19 +21,25 @@ def test_extended_directory_count_does_not_parse_unrelated_records(tmp_path):
     assert _directory_catalog_count(tmp_path) == 128
 
 
-def test_single_artifact_graph_avoids_executor_creation(monkeypatch):
+def test_single_artifact_graph_reuses_one_watchdog_executor(monkeypatch):
     import minecraft_mod_ai.artifact_graph_executor as executor
     job = ArtifactJob(job_id="one", template_id="test/one", owner_module="m")
     monkeypatch.setattr(executor, "_execute_one", lambda job, **_kwargs: {"status": "PASS", "job_id": job.job_id})
     # Scheduling is under test; real version authority is exercised elsewhere.
     monkeypatch.setattr("minecraft_mod_ai.resolved_version_context.execution_context",
                         lambda _context, _job: None)
-    class ForbiddenExecutor:
+    created = []
+    real = executor.ThreadPoolExecutor
+
+    class CountingExecutor(real):
         def __init__(self, *args, **kwargs):
-            raise AssertionError("single artifact graph created a thread pool")
-    monkeypatch.setattr(executor, "ThreadPoolExecutor", ForbiddenExecutor)
+            created.append(kwargs["max_workers"])
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(executor, "ThreadPoolExecutor", CountingExecutor)
     result = executor.execute_artifact_graph([job], port_registry=PortRegistry())
     assert result["completed_jobs"] == ["one"]
+    assert created == [1]
 
 
 def test_source_patch_reuses_process_commit_pool(tmp_path, monkeypatch):

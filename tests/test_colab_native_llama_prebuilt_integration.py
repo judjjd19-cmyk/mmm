@@ -107,7 +107,8 @@ def test_cuda_wheel_library_dirs_are_exported_before_prebuilt_linkage(
         "find_spec",
         lambda name: specs.get(name),
     )
-    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    existing = str((tmp_path / "existing libs").resolve())
+    monkeypatch.setenv("LD_LIBRARY_PATH", existing)
 
     found = module._activate_cuda_runtime_library_path(
         _fake_torch(module_file=str(torch_pkg / "__init__.py"))
@@ -116,9 +117,11 @@ def test_cuda_wheel_library_dirs_are_exported_before_prebuilt_linkage(
     assert torch_lib.resolve() in found
     assert runtime_lib.resolve() in found
     assert cublas_lib.resolve() in found
-    exported = os.environ["LD_LIBRARY_PATH"].split(":")
+    exported = os.environ["LD_LIBRARY_PATH"].split(os.pathsep)
     assert str(runtime_lib.resolve()) in exported
     assert str(cublas_lib.resolve()) in exported
+    assert exported[-1] == existing
+    assert len(exported) == len(set(exported))
 
 
 def test_native_server_activates_cuda_runtime_before_bundle_probe(

@@ -64,7 +64,6 @@ def test_cli_timeout_has_provider_error_and_no_unbounded_process(monkeypatch, tm
 
 
 def test_windows_shim_is_not_parsed_by_node_when_real_npm_cli_exists(monkeypatch, tmp_path):
-    import subprocess
     node_dir = tmp_path / "node-dir"
     node_dir.mkdir()
     node = node_dir / "node.exe"

@@ -137,6 +137,8 @@ def _candidate_java_homes(required_major: int) -> list[Path]:
         "MMM_PROJECT_JAVA_HOME",
         "MMM_JDT_PROJECT_JAVA_HOME",
         f"JAVA_HOME_{required_major}",
+        f"JAVA_HOME_{required_major}_X64",
+        f"JAVA_HOME_{required_major}_ARM64",
         f"JDK{required_major}_HOME",
         f"JDK_{required_major}_HOME",
         "JAVA_HOME",

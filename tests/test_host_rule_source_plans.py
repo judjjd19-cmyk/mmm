@@ -605,3 +605,32 @@ def test_noun_receiver_cannot_be_selected_as_completed_observation():
     assert selected["status"]["symbol_refs"] == ["receiver", "read"]
     del symbols["read"]
     assert RuntimeSourcePlanner(symbols).plans("status", [root]) == []
+
+
+def test_parameterized_observer_binds_actual_callback_operand_and_lowers_call():
+    from minecraft_mod_ai.host_rule_source_plan import (
+        RuntimeSourcePlanner, materialize_runtime_sources,
+    )
+    player, hand, stack = "example.Player", "example.Hand", "example.ItemStack"
+    symbols = {
+        kind: {"kind": "CLASS", "owner": kind, "access": 1}
+        for kind in (player, hand, stack)
+    }
+    symbols["get_item"] = {"kind": "METHOD", "owner": player, "name": "getItemInHand",
+                           "access": 1, "parameters": [hand], "return_type": stack}
+    symbols["bad"] = {**symbols["get_item"], "name": "getOrCreateItemInHand"}
+    planner = RuntimeSourcePlanner(symbols)
+    paths = planner.plans("item_in_hand", [player, hand])
+    assert paths == [{"input_index": 0, "symbol_refs": ["get_item"],
+                      "argument_indices": [1], "return_type": stack}]
+    assert planner.plans("item_in_hand", [player]) == []
+    assert planner.plans("item_in_hand", [player, hand, hand]) == []
+    assert planner.plans("unrelated_item_in_hand", [player, hand]) == []
+    p = RuleProgram(symbols, [{"name": "player", "type": player},
+                              {"name": "hand", "type": hand}], {},
+                    owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    values, _ = materialize_runtime_sources(None, p, {"item_in_hand": paths})
+    assert p.kind(values["item_in_hand"]) == stack
+    initializer = p.values[values["item_in_hand"]]["initializer"]
+    assert "getItemInHand(((example.Hand) hand))" in initializer
+    assert len(p.behavior["runtime_source_guards"]) == 2

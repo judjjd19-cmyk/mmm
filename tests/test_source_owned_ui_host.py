@@ -27,7 +27,7 @@ def _fixture(tmp_path, monkeypatch, *, fail_body=False):
     monkeypatch.setattr("minecraft_mod_ai.host_fabric_callback_abi.callback_interfaces", lambda *a, **kw: [])
     monkeypatch.setattr("minecraft_mod_ai.host_java_imports.host_add_verified_imports", lambda source, **kw: source)
 
-    def body(_router, messages, *, data_name, frame, predicate, effect_receipt=False):
+    def body(_router, messages, *, data_name, frame, predicate, effect_receipt=False, typed_backend=None):
         if fail_body:
             raise ValueError("deliberate external model failure")
         body = ("return __mmmRuntime0 != null;" if predicate and
@@ -38,7 +38,6 @@ def _fixture(tmp_path, monkeypatch, *, fail_body=False):
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             answers = {
-                "source_owned_ui_activation": {"activation": "typed_ui_action", "trigger_quote": "Player selects a plot"},
                 "ui_action_label": {"label": "Allocate plot"},
                 "ui_action_input_count": {"count": 1},
                 "ui_action_input_type": {"type": "string", "label": "Selected plot"},
@@ -57,6 +56,7 @@ def _fixture(tmp_path, monkeypatch, *, fail_body=False):
                 "construction_behaviors_json": json.dumps([behavior])}}
     context = {"symbols": symbols, "host_source_owned": True, "source_owned_work_graph": graph,
                "authoring_contract": {}, "project_root": str(tmp_path),
+               "incremental_state": {},
                "target": {"minecraft_version": "26.2", "java_version": 25}}
     return Router(), behavior, spec, context, manifest
 
@@ -68,6 +68,7 @@ def test_missing_source_site_builds_a_real_user_action_with_server_actor(tmp_pat
     events = read_verified_typed_ui_events(project_root=tmp_path, symbols=context["symbols"],
                                          behaviors=[behavior], package="example")
     assert len(events) == 1
+    assert context["incremental_state"]["required_runtime_value_producers"].keys() == {"allocate"}
     assert events[0]["parameters"] == ["net.minecraft.commands.CommandSourceStack", "java.lang.String"]
     validate_registered_event_sources(source, [behavior], [], materialized_events=events)
     assert "source, input_1" in source
@@ -123,9 +124,6 @@ def test_eligibility_trigger_and_action_effect_use_the_same_production_source_br
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             return {
-                "source_owned_player_action_evidence": {
-                    "activation": "typed_ui_action", "request_field": "effects",
-                    "request_quote": "Player commissions a new building for the settlement"},
                 "ui_action_label": {"label": "Commission building"},
                 "ui_action_input_count": {"count": 0},
             }[data_name]
@@ -178,7 +176,7 @@ def test_production_trade_uses_host_action_before_mimo_source_site_or_callback(t
             "return_type": "int", "parameters": [], "provenance": "materialized_source",
         }
 
-    def trade_body(_router, messages, *, data_name, frame, predicate, effect_receipt=False):
+    def trade_body(_router, messages, *, data_name, frame, predicate, effect_receipt=False, typed_backend=None):
         logic = ("return __mmmRuntime0 >= __mmmRuntime1 && __mmmRuntime0 >= __mmmRuntime2;"
                  if predicate else "return true;")
         return frame["prefix"] + logic + frame["suffix"]

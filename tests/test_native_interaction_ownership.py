@@ -32,7 +32,8 @@ class Plan:
 def fixture(trigger="Player right-clicks a cooking station block while holding harvested seasonal crops"):
     source = "계절마다 작물을 요리하는 모드를 만들어줘."
     record = {"source_requirement_id": "r", "trigger": trigger,
-              "server_action": {"intent": "Consume the crop and produce food", "inputs": []}}
+              "server_action": {"intent": "Consume the crop and produce food", "inputs": []},
+              "client_feedback": "Show the resulting food and update the held stack"}
     row = {"behavior_id": "cook", "requirement_id": "r", "intent": "Cook food",
            "source_quote": source, "trigger": "Player starts cooking at the station",
            "effects": "Consume the crop and produce food",
@@ -41,8 +42,14 @@ def fixture(trigger="Player right-clicks a cooking station block while holding h
              "requirements": [{"requirement_id": "r", "statement": "Cook seasonal food",
                                "source_span": {"text": source, "start": 0, "end": len(source)}}],
              "behavior_requirements": [row]}
-    sections = {"resources_and_ui": {"specification": {"interactions": [record]}},
-                "state_model": {"specification": {"variables": []}}}
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    sections = {
+        name: {"specification": {**{key: [] for key in DETAIL_RECORDS[name]},
+                                  "inapplicable_concerns": []},
+               "constraint_evidence_refs": []}
+        for name in ("resources_and_ui", "state_model")
+    }
+    sections["resources_and_ui"]["specification"]["interactions"] = [record]
     return Plan(scope, sections, {"_request_runtime_owners": []}), record
 
 

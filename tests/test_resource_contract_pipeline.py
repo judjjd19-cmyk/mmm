@@ -315,21 +315,21 @@ def runtime():
 
 
 def test_production_consumes_registry_and_checks_real_resource_set(tmp_path):
-    from minecraft_mod_ai.resource_asset_production import generate_assets
+    from minecraft_mod_ai.resource_asset_production import attach_generation_plan
 
     router, proposal, calls = runtime()
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        generate_assets(router, proposal, tmp_path / "project", tmp_path / "run")
+        attach_generation_plan(router, proposal)
     assert calls == []
 
 
 def test_tampered_manifest_is_rejected_before_backend(tmp_path):
-    from minecraft_mod_ai.resource_asset_production import generate_assets
+    from minecraft_mod_ai.resource_asset_production import attach_generation_plan
 
     router, proposal, calls = runtime()
     proposal.game_design["_asset_generation_plan"]["assets"][0]["textures"] = []
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        generate_assets(router, proposal, tmp_path, tmp_path / "run")
+        attach_generation_plan(router, proposal)
     assert calls == []
 
 
@@ -514,7 +514,7 @@ def test_opaque_flux_like_cube_runs_single_candidate_with_birefnet_alpha(tmp_pat
     """Reproduce production log: all-different RGB corners, fully opaque PNG."""
     from PIL import Image
 
-    from minecraft_mod_ai.resource_asset_production import generate_assets
+    from minecraft_mod_ai.resource_asset_production import attach_generation_plan
 
     router, proposal, calls = runtime()
     # Build an approved test row from a semantic cube request; do not mutate
@@ -562,7 +562,7 @@ def test_opaque_flux_like_cube_runs_single_candidate_with_birefnet_alpha(tmp_pat
     monkeypatch.setattr(alpha_module, "segment_foreground_isolated", fixture_alpha)
     router.generate_image = opaque_gradient
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        generate_assets(router, proposal, tmp_path / "mod", tmp_path / "run")
+        attach_generation_plan(router, proposal)
     assert calls == []
     assert not (tmp_path / "mod").exists()
 
@@ -572,7 +572,7 @@ def test_alpha_prefetch_occurs_only_after_text_server_shutdown(tmp_path, monkeyp
     from contextlib import contextmanager
 
     from minecraft_mod_ai import resource_alpha_segmentation as alpha
-    from minecraft_mod_ai.resource_asset_production import generate_assets
+    from minecraft_mod_ai.resource_asset_production import attach_generation_plan
 
     router, proposal, _calls = runtime()
     events = []
@@ -598,7 +598,7 @@ def test_alpha_prefetch_occurs_only_after_text_server_shutdown(tmp_path, monkeyp
         lambda: events.append("alpha_checkpoint_prepared"),
     )
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        generate_assets(router, proposal, tmp_path / "project", tmp_path / "run")
+        attach_generation_plan(router, proposal)
     assert events == []
 
 
@@ -606,7 +606,7 @@ def test_alpha_preflight_failure_still_releases_image_session(tmp_path, monkeypa
     from contextlib import contextmanager
 
     from minecraft_mod_ai import resource_alpha_segmentation as alpha
-    from minecraft_mod_ai.resource_asset_production import generate_assets
+    from minecraft_mod_ai.resource_asset_production import attach_generation_plan
 
     router, proposal, _calls = runtime()
     events = []
@@ -626,7 +626,7 @@ def test_alpha_preflight_failure_still_releases_image_session(tmp_path, monkeypa
     router.image_generation_session = image_stage
     monkeypatch.setattr(alpha, "prepare_foreground_model_isolated", fail_preparation)
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        generate_assets(router, proposal, tmp_path / "project", tmp_path / "run")
+        attach_generation_plan(router, proposal)
     assert events == []
 
 

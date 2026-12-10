@@ -487,7 +487,6 @@ def test_large_integer_currency_keeps_exact_value_and_rejects_invalid_writes(tmp
     if not javac or not java:
         pytest.skip("JDK required")
     initial = "9007199254740993"  # 2**53+1: not representable as a double
-    max_long = "9223372036854775807"
     section = _state_section(
         variables=[{
             "name": "credits", "owner": "player", "type": "long",

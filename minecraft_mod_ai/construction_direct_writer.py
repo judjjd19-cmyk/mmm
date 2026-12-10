@@ -4,16 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import Path
 from uuid import uuid4
 
-from .construction_retrieval import ConstructionEvidenceIndex
-from .first_pass_java_declarations import declaration_frame, render_declaration
-from .java_region_parser import _parse
 from .model_concurrency import model_execution_publication
 
 _CLAIM_MUTEX = threading.Lock()

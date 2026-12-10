@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _PRIMITIVES = frozenset({"boolean", "byte", "short", "int", "long", "char", "float", "double"})

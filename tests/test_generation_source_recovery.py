@@ -81,7 +81,6 @@ def test_explicit_source_path_is_a_real_job_dependency(monkeypatch):
 
 
 def test_recovery_requires_actual_job_edge_and_accepts_noncreating_consumer(tmp_path, monkeypatch):
-    import minecraft_mod_ai.generation_source_recovery as recovery
     import minecraft_mod_ai.task_template_catalog as catalog
     from minecraft_mod_ai.implementation_identity import ExecutorType
     path = "src/main/java/example/Producer.java"

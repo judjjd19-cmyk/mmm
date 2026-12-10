@@ -6,7 +6,6 @@ import pytest
 
 from minecraft_mod_ai.runtime_source_graph import (
     RuntimeSourceWorkRequired, exact_inspected_runtime_read,
-    pending_runtime_source_work,
 )
 from minecraft_mod_ai.source_runtime_values import plan_runtime_value
 from minecraft_mod_ai.source_platform_data_compiler import (
@@ -227,7 +226,6 @@ def test_compiler_repair_reuses_exact_inspected_member_without_reauthoring():
 
 
 def test_materialized_static_source_with_exact_callback_signature_is_host_bound():
-    from minecraft_mod_ai.runtime_source_graph import unique_inspected_runtime_read
     symbols = {
         "demo.World": {"kind": "CLASS", "owner": "demo.World"},
         "demo.OwnedData": {

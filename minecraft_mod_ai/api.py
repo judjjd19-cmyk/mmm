@@ -391,18 +391,16 @@ def _production_proposal(
                 for key in native_ids)
             or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
                    for binding in saved_ir.get("event_bindings", ()))))
-        from .request_scope_coverage import needs_request_scope_review
-        stale_scope = isinstance(authored, dict) and needs_request_scope_review(
-            authored.get("request_scope", {}), proposal.requested_prompt)
-        if stale_relations or stale_remainders or stale_native or stale_scope:
-            if stale_relations:
-                print("RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state", flush=True)
-            if stale_remainders:
-                print("RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan", flush=True)
-            if stale_native:
-                print("RECOVERY_RECOMPILE_NATIVE_INTERACTION_OWNERS", flush=True)
-            if stale_scope:
-                print("RECOVERY_REVIEW_ORIGINAL_REQUEST_SCOPE", flush=True)
+        from .request_scope_coverage import needs_saved_scope_review
+        reasons = {
+            "RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state": stale_relations,
+            "RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan": stale_remainders,
+            "RECOVERY_RECOMPILE_NATIVE_INTERACTION_OWNERS": stale_native,
+            "RECOVERY_REVIEW_ORIGINAL_REQUEST_SCOPE": needs_saved_scope_review(authored, proposal.requested_prompt),
+        }
+        if any(reasons.values()):
+            for message in (key for key, required in reasons.items() if required):
+                print(message, flush=True)
             saved = AuthoredPlan.from_dict(authored)
             if saved.requested_prompt != proposal.requested_prompt:
                 raise ValueError("RECOVERY_AUTHORED_PROMPT_MISMATCH")

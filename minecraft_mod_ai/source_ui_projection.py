@@ -11,7 +11,6 @@ import ast
 import hashlib
 import json
 import re
-from collections.abc import Mapping
 
 _NUM = {"int", "long", "double", "number"}
 _TYPES = _NUM | {"boolean", "string", "list", "map"}

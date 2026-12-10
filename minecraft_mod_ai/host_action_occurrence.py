@@ -97,6 +97,8 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
     from .player_action_evidence import _behavior_hash
     from .source_owned_ui_event import plan_typed_ui_occurrence
     from .typed_action_authoring import author_action_metadata
+    from .source_owned_ui_event import _require_target
+    _require_target(behavior, symbols, minecraft_version)
 
     evidence = {"schema": "mmm/player-action-evidence-v1",
                 "behavior_sha256": _behavior_hash(behavior), **selected}
@@ -140,3 +142,59 @@ def author_project_player_occurrence(router, behavior, *, project_root,
         router, behavior, symbols=symbols, package=package,
         mod_id=metadata["id"], minecraft_version=minecraft_version,
     )
+
+
+def has_host_manual_occurrence(behavior, *, symbols, context, bindings, side):
+    """Only an original, unpinned manual action on the checked UI ABI qualifies."""
+    if side == "CLIENT" or behavior.get("event_binding"):
+        return False
+    if select_original_player_action(behavior) is None:
+        return False
+    from .source_owned_ui_event import _require_target
+    version = (context or {}).get("target", {}).get("minecraft_version") or bindings.get("minecraft_version")
+    try:
+        _require_target(behavior, symbols, version)
+    except SourceHookUnavailable:
+        return False
+    return bool((context or {}).get("project_root"))
+
+
+def _project_manual_occurrence(router, behavior, *, context, symbols, package, bindings, side):
+    context = context or {}
+    return author_project_player_occurrence(
+        router, behavior, project_root=context.get("project_root"), symbols=symbols,
+        package=package, minecraft_version=context.get("target", {}).get("minecraft_version")
+        or bindings.get("minecraft_version"), side=side,
+    )
+
+
+def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
+                                      symbols, package, bindings, side):
+    """Resolve a pinned site or the exact native/manual producer contract."""
+    if source_ref:
+        return source_ref, False, None
+    if behavior.get("event_binding"):
+        raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
+                                    reason="pinned_occurrence_not_bound", inspected=0)
+    from .source_owned_site_choice import (
+        choose_verified_sampled_tick_site, choose_verified_source_site,
+    )
+    args = {"context": context, "symbols": symbols, "package": package,
+            "bindings": bindings, "side": side}
+    if has_host_manual_occurrence(behavior, symbols=symbols, context=context,
+                                  bindings=bindings, side=side):
+        produced = _project_manual_occurrence(router, behavior, **args)
+        if produced is not None:
+            return None, False, produced
+    sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side)
+    if sampled:
+        return sampled, True, None
+    try:
+        return choose_verified_source_site(router, behavior, symbols, side=side), False, None
+    except SourceHookUnavailable:
+        if occurrence_family(behavior) is not None:
+            raise
+        produced = _project_manual_occurrence(router, behavior, **args)
+        if produced is not None:
+            return None, False, produced
+        raise

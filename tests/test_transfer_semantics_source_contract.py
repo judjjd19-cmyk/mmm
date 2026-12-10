@@ -494,7 +494,6 @@ def test_native_transfer_receipt_caches_only_exact_source_and_canonical_player_t
 
 
 def test_cached_native_transfer_receipt_skips_redundant_semantic_model_call(monkeypatch, answer):
-    from dataclasses import replace
     from contextlib import nullcontext
     from types import SimpleNamespace
     from minecraft_mod_ai.authored_plan import AuthoredPlan

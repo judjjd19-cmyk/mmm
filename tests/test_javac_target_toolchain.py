@@ -77,7 +77,7 @@ def test_same_version_jre_is_replaced_by_full_jdk(monkeypatch, tmp_path):
     (jre / "bin" / ("javac.exe" if os.name == "nt" else "javac")).unlink()
     full = _jdk(tmp_path / "provisioned", 25)
     monkeypatch.setattr(java_lsp, "_candidate_java_homes", lambda major: [jre])
-    monkeypatch.setattr(jdtls_bootstrap, "_candidate_jdk_homes", lambda: [jre])
+    monkeypatch.setattr(jdtls_bootstrap, "_candidate_jdk_homes", lambda major=None: [jre])
     monkeypatch.setattr(jdtls_bootstrap, "_java_major", lambda executable: 25)
     monkeypatch.setattr(os, "access", lambda *args: True)
     assert jdtls_bootstrap._find_matching_jdk(25) is None
@@ -90,3 +90,18 @@ def test_same_version_jre_is_replaced_by_full_jdk(monkeypatch, tmp_path):
     monkeypatch.setattr(jdtls_bootstrap, "ensure_project_jdk", ensure)
     assert java_lsp._resolve_project_java_home(25, require_compiler=True) == full.resolve()
     assert calls == [25]
+
+
+def test_runner_installed_target_jdk_is_discovered_without_replacing_path(monkeypatch, tmp_path):
+    old = _jdk(tmp_path / "old", 17)
+    target = _jdk(tmp_path / "target", 21)
+    monkeypatch.setenv("JAVA_HOME", str(old))
+    monkeypatch.setenv("JAVA_HOME_21_X64", str(target))
+    monkeypatch.delenv("MMM_PROJECT_JAVA_HOME", raising=False)
+    monkeypatch.delenv("MMM_JDT_PROJECT_JAVA_HOME", raising=False)
+    assert target in java_lsp._candidate_java_homes(21)
+    assert target.resolve() in jdtls_bootstrap._candidate_jdk_homes(21)
+    monkeypatch.setattr(jdtls_bootstrap, "_java_major",
+                        lambda java: 21 if target in Path(java).parents else 17)
+    monkeypatch.setattr(os, "access", lambda *a: True)
+    assert jdtls_bootstrap._find_matching_jdk(21) == target.resolve()

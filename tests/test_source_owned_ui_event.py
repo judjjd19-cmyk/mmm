@@ -385,7 +385,6 @@ def test_ui_creation_rolls_back_if_final_receipt_write_fails(tmp_path, monkeypat
 
 def test_ui_replacement_failure_restores_previous_producer(tmp_path, monkeypatch):
     import minecraft_mod_ai.source_owned_ui_event as ui
-    import minecraft_mod_ai.source_owned_custom_event as writer
     first = _plan()
     manifest = tmp_path / "src/main/resources/fabric.mod.json"
     manifest.parent.mkdir(parents=True)

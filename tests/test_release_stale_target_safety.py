@@ -1,5 +1,4 @@
 """Stale-release cleanup cannot follow symlinks out of the working tree."""
-from pathlib import Path
 
 import pytest
 

@@ -62,7 +62,7 @@ class Router:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((role, messages, data_name, parameters))
         assert parameters["properties"]["owner"]["enum"] == [
-            "server", "world", "dimension", "player", "team", "custom_team", "requires_runtime_owner"
+            "server", "world", "dimension", "player", "team", "custom_team", "block", "requires_runtime_owner"
         ]
         return {"owner": self.scope}
 
@@ -200,7 +200,6 @@ def test_real_player_receiver_preserves_per_player_scope_without_rebinding(monke
 
 
 def test_explicit_incompatible_hook_fails_before_state_rebinding(monkeypatch):
-    import minecraft_mod_ai.construction_behavior_state as mod
     server = "net.minecraft.server.MinecraftServer"
     event_id = "example.Events#SERVER_STEP"
 
@@ -265,7 +264,6 @@ def test_joint_owner_scope_intersects_every_behavior_using_the_variable(monkeypa
 
 
 def test_explicit_source_required_does_not_forge_an_event_or_owner(monkeypatch):
-    from dataclasses import replace
     import minecraft_mod_ai.construction_behavior_state as mod
     monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
 

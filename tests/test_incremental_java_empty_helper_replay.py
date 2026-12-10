@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from minecraft_mod_ai.incremental_java_author import IncrementalJavaBuilder
 from minecraft_mod_ai.incremental_java_dependency_guard import selectable_generated_call
 from test_incremental_java_recovery import _builder
 

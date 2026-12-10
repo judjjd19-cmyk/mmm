@@ -21,6 +21,7 @@ def test_relation_pages_preserve_all_candidates_and_resume_without_model_calls(m
                     for r in payload["edge_adjudication"]}
         source = payload["source_entity"]["entity_id"]
         candidates = payload["ordinary_edges"]
+        assert all(not row["requirement_id"] for row in payload["transfer_evidence"])
         calls.append(candidates)
         observed.extend((source, row["target_id"], row["relation_type"])
                         for row in candidates.values())
@@ -228,3 +229,34 @@ def test_item_transfer_uses_original_evidence_without_copying_text(monkeypatch):
     assert classify("not_required") is None
     with pytest.raises(ValidationError):
         classify("runtime_item_output:invented")
+
+
+def test_non_transfer_proposal_omits_repeated_witness_text_without_losing_source(monkeypatch):
+    quote = "The menu requires a specific control. " * 500
+    context = {
+        "requirement": "Original global brief",
+        "requirements": [{"requirement_id": "r", "requirement": quote}],
+        "design_contexts": [], "entity_ids": ["menu", "control"],
+        "entities": [{"entity_id": name, "kind": "gui",
+                      "requirement_refs": ["r"], "implementation_obligations": []}
+                     for name in ("menu", "control")],
+    }
+    calls = []
+    def generate(_router, _role, messages, **_kw):
+        payload = json.loads(messages[-1]["content"])
+        assert payload["requirements"][0]["requirement"] == quote
+        assert payload["transfer_evidence"] == [
+            {"id": "e0", "requirement_id": "", "text": context["requirement"]}]
+        assert messages[-1]["content"].count(quote) == 1
+        calls.append(payload)
+        return {"relations": []}
+    monkeypatch.setattr(runtime, "generate_fixed_template_value", generate)
+    monkeypatch.setattr(runtime, "deterministic_model_map",
+                        lambda _r, jobs, worker, **_kw: [worker(job) for job in jobs])
+    saved = {}
+    records, _ = runtime._run_relations(object(), "design/content_relation", context, {},
+                                       lambda key, value: saved.__setitem__(key, value))
+    assert records == []
+    assert len(calls) == 2
+    runtime._run_relations(object(), "design/content_relation", context, saved, None)
+    assert len(calls) == 2

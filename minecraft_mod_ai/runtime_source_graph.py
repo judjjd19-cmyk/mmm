@@ -6,7 +6,6 @@ Unresolved consumers carry a stable source-work edge, not a made-up value.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence

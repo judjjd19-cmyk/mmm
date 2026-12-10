@@ -4,6 +4,8 @@ import json
 import pytest
 
 from minecraft_mod_ai.host_callback_body import author_callback_body, parse_expression
+from minecraft_mod_ai.host_typed_callback import CallbackTypedBackend
+from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
 
 
 class OperationRouter:
@@ -21,6 +23,26 @@ def frame(return_type="void"):
             "suffix": "\n}"}
 
 
+def scoped_callback(router, messages, *, frame, **kwargs):
+    compiler = HostTypedMemberCompiler(
+        {}, outer_owner="example.CallbackFixture",
+        target_path="src/main/java/example/CallbackFixture.java",
+    )
+    return author_callback_body(
+        router, messages, frame=frame,
+        typed_backend=CallbackTypedBackend(compiler, owner="CallbackFixture"),
+        **kwargs,
+    )
+
+
+def _bodies(*sources):
+    return OperationRouter([{"implementation": source} for source in sources])
+
+
+def _last_payload(router, index=-1):
+    return json.loads(router.calls[index][2][-1]["content"])
+
+
 @pytest.mark.parametrize("bad", [
     "return true;", "true; target.mutate();", "true; } void rogue() {",
     "() -> { return true; }", "new Object() { void rogue() {} }",
@@ -32,105 +54,104 @@ def test_expression_slot_cannot_contain_statements_or_hidden_members(bad):
 
 
 def test_predicate_return_and_effect_statement_delimiters_are_host_owned():
-    predicate = OperationRouter([{"expression": "target.active"}])
-    assert "return target.active;" in author_callback_body(
+    predicate = _bodies("return target.active;")
+    assert "return target.active;" in scoped_callback(
         predicate, [], data_name="predicate", frame=frame("boolean"), predicate=True)
-    router = OperationRouter([
-        {"action": "call"},
-        {"receiver": "target", "method": "mutate", "arguments": ["1", '"a"']},
-        {"action": "complete"},
-    ])
-    result = author_callback_body(router, [], data_name="effect", frame=frame())
-    assert result == frame()["prefix"] + 'target.mutate(1, "a");' + frame()["suffix"]
-    first_schema = router.calls[0][1]["properties"]["action"]["enum"]
-    assert "return" not in first_schema
-    assert "complete" not in first_schema
-    assert "complete" in router.calls[2][1]["properties"]["action"]["enum"]
+    router = _bodies('target.mutate(1, "a");')
+    result = scoped_callback(router, [], data_name="effect", frame=frame())
+    assert result.startswith(frame()["prefix"])
+    assert result.endswith(frame()["suffix"])
+    assert 'target.mutate(1, "a");' in result
+    assert set(router.calls[0][1]["properties"]) == {"implementation"}
+    assert router.calls[0][1]["additionalProperties"] is False
 
 
 def test_early_return_from_captured_production_cannot_be_an_effect_operation():
-    router = OperationRouter([{"action": "return"}, {"action": "return"}])
-    with pytest.raises(ValueError, match="CALLBACK_OPERATION_INVALID"):
-        author_callback_body(router, [], data_name="replay", frame=frame())
+    router = _bodies("target.mutate(); return;", "target.mutate(); return;")
+    with pytest.raises(ValueError, match="CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED"):
+        scoped_callback(router, [], data_name="replay", frame=frame())
+    assert len(router.calls) == 2
 
 
 def test_host_closes_control_flow_and_names_local_values():
-    router = OperationRouter([
-        {"action": "declare"}, {"expression": "target.value"},
-        {"action": "if"}, {"expression": "mmmValue0 > 0"},
-        {"action": "assign"}, {"target": "target.value", "operator": "+=", "value": "mmmValue0"},
-        {"action": "else"},
-        {"action": "assign"}, {"target": "target.value", "operator": "=", "value": "1"},
-        {"action": "end"}, {"action": "complete"},
-    ])
-    result = author_callback_body(router, [], data_name="flow", frame=frame())
-    assert "var mmmValue0 = target.value;" in result
-    assert "if (mmmValue0 > 0) {" in result
+    router = _bodies("int before = target.value; if (before > 0) { target.value += before; } "
+                     "else { target.value = 1; }")
+    result = scoped_callback(router, [], data_name="flow", frame=frame())
+    assert "int before = target.value;" in result
+    assert "if (before > 0) {" in result
+    assert "target.value += before;" in result
     assert "} else {" in result
     assert result.count("{") == result.count("}")
 
 
 def test_invalid_call_argument_is_corrected_with_rejected_payload_present():
-    rejected = {"receiver": "target", "method": "mutate", "arguments": ["1); return;"]}
-    router = OperationRouter([
-        {"action": "call"}, rejected,
-        {"receiver": "target", "method": "mutate", "arguments": ["1"]},
-        {"action": "complete"},
-    ])
-    result = author_callback_body(router, [], data_name="correction", frame=frame())
+    rejected = "target.mutate(1); return;"
+    router = _bodies(rejected, "target.mutate(1);")
+    result = scoped_callback(router, [], data_name="correction", frame=frame())
     assert "target.mutate(1);" in result
-    assert json.loads(router.calls[2][2][-1]["content"])["rejected_payload"] == rejected
+    assert "return;" not in result
+    assert _last_payload(router)["previous_implementation"] == {"implementation": rejected}
+    assert "CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED" in _last_payload(router)["diagnostic"]
 
 
 def test_predicate_cannot_mutate_canonical_state():
-    router = OperationRouter([
-        {"expression": "State.writeState_value(1) == null"},
-        {"expression": "State.writeState_value(2) == null"},
-    ])
+    router = _bodies("return State.writeState_value(1) == null;",
+                     "return State.writeState_value(2) == null;")
     with pytest.raises(ValueError, match="PREDICATE_STATE_WRITE"):
-        author_callback_body(router, [], data_name="predicate", frame=frame("boolean"), predicate=True)
+        scoped_callback(router, [], data_name="predicate", frame=frame("boolean"), predicate=True)
 
 
-def test_host_receipt_marks_only_executed_effects_and_is_not_model_writable():
-    router = OperationRouter([
-        {"action": "if"}, {"expression": "false"},
-        {"action": "assign"}, {"target": "target.value", "operator": "=", "value": "1"},
-        {"action": "end"}, {"action": "complete"},
-    ])
-    result = author_callback_body(router, [], data_name="receipt", frame=frame("boolean"),
-                                  effect_receipt=True)
-    assert "boolean __mmmHostEffectApplied = false;" in result
-    assert "target.value = 1;\n__mmmHostEffectApplied = true;\n}" in result
-    assert "return __mmmHostEffectApplied;" in result
+def test_host_receipt_marks_only_executed_effects_and_is_not_model_writable(tmp_path):
+    import shutil
+    import subprocess
+    router = _bodies("if (target.active) { target.value = 1; }")
+    result = scoped_callback(router, [], data_name="receipt", frame=frame("boolean"), effect_receipt=True)
+    assert "boolean __mmmTypedEffectApplied = false;" in result
+    assert "target.value = 1;\n__mmmTypedEffectApplied = true;" in result
+    assert "return __mmmTypedEffectApplied;" in result
     with pytest.raises(ValueError, match="HOST_OWNED"):
-        parse_expression("__mmmHostEffectApplied")
+        parse_expression("__mmmTypedEffectApplied")
+    javac, java = shutil.which("javac"), shutil.which("java")
+    assert javac and java, "CI callback proof requires the target JDK"
+    source = tmp_path / "CallbackFixture.java"
+    source.write_text(
+        "public class CallbackFixture { static class Target { boolean active; int value; } "
+        + result + """
+        public static void main(String[] args) {
+            var fixture = new CallbackFixture();
+            var target = new Target();
+            if (fixture.apply(target) || target.value != 0) throw new AssertionError();
+            target.active = true;
+            if (!fixture.apply(target) || target.value != 1) throw new AssertionError();
+        }}
+        """, encoding="utf-8")
+    build = subprocess.run([javac, str(source)], capture_output=True, text=True, timeout=40)
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([java, "-cp", str(tmp_path), "CallbackFixture"],
+                         capture_output=True, text=True, timeout=40)
+    assert run.returncode == 0, run.stderr
 
 
 def test_model_context_contains_semantic_operations_without_host_receipt_source():
-    router = OperationRouter([
-        {"action": "assign"}, {"target": "target.value", "operator": "=", "value": "1"},
-        {"action": "complete"},
-    ])
-    source = author_callback_body(router, [], data_name="receipt_boundary", frame=frame("boolean"), effect_receipt=True)
-    for _, _, messages in router.calls:
-        context = json.loads(messages[-1]["content"])
-        assert all("__mmmHostEffectApplied" not in statement for statement in context["accepted_host_statements"])
-    assert json.loads(router.calls[0][2][-1]["content"])["accepted_host_statements"] == []
-    assert json.loads(router.calls[-1][2][-1]["content"])["accepted_host_statements"] == ["target.value = 1;"]
-    assert "boolean __mmmHostEffectApplied = false;" in source
-    assert "__mmmHostEffectApplied = true;" in source
+    router = _bodies("target.value = 1;")
+    messages = [{"role": "user", "content": json.dumps({
+        "assigned_behavior": {"behavior_id": "b", "intent": "Set the target's value to one"},
+    })}]
+    source = scoped_callback(router, messages, data_name="receipt_boundary",
+                             frame=frame("boolean"), effect_receipt=True)
+    prompt = json.dumps(router.calls[0][2], ensure_ascii=False)
+    assert "Set the target's value to one" in prompt
+    assert "__mmmTypedEffectApplied" not in prompt
+    assert "__mmmHostEffectApplied" not in prompt
+    assert "boolean __mmmTypedEffectApplied = false;" in source
+    assert "__mmmTypedEffectApplied = true;" in source
 
 
 def test_only_assigning_a_local_value_cannot_complete_a_gameplay_effect():
-    router = OperationRouter([
-        {"action": "declare"}, {"expression": "0"},
-        {"action": "assign"}, {"target": "mmmValue0", "operator": "=", "value": "1"},
-        {"action": "complete"}, {"action": "complete"},
-    ])
-    with pytest.raises(ValueError, match="CALLBACK_OPERATION_INVALID"):
-        author_callback_body(router, [], data_name="local_only", frame=frame("boolean"),
-                             effect_receipt=True)
-
+    router = _bodies("int value = 0; value = 1;", "int value = 0; value = 2;")
+    with pytest.raises(ValueError, match="JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED|CALLBACK_TYPED_EFFECT_REQUIRED"):
+        scoped_callback(router, [], data_name="local_only", frame=frame("boolean"),
+                        effect_receipt=True)
 
 
 def test_event_callback_registry_cannot_be_invoked_by_condition():
@@ -144,72 +165,48 @@ def test_event_callback_registry_cannot_be_invoked_by_condition():
 
 
 def test_event_registry_mistake_is_rejected_and_an_actual_condition_is_selected():
-    bad = "example.UseItemCallback.EVENT.interact(player, level, hand) == PASS"
-    router = OperationRouter([
-        {"expression": bad},
-        {"expression": "target.active"},
-    ])
-    result = author_callback_body(
-        router, [], data_name="event_condition",
-        frame=frame("boolean"), predicate=True,
-    )
+    bad = "return example.UseItemCallback.EVENT.interact(player, level, hand) == PASS;"
+    router = _bodies(bad, "return target.active;")
+    result = scoped_callback(router, [], data_name="event_condition", frame=frame("boolean"),
+                             predicate=True)
     assert "return target.active;" in result
     assert "EVENT" not in result
-    correction = json.loads(router.calls[1][2][-1]["content"])
-    assert "CALLBACK_PREDICATE_EVENT_DISPATCH" in correction["last_error"]
+    assert "CALLBACK_PREDICATE_EVENT_DISPATCH" in _last_payload(router)["diagnostic"]
 
 
 def test_compiler_failed_predicate_cannot_be_reaccepted_unchanged():
     original = frame("boolean")["prefix"] + "return target.active;" + frame()["suffix"]
-    router = OperationRouter([
-        {"expression": "target.active"},
-        {"expression": "target.ready"},
-    ])
-    revised = author_callback_body(
+    router = _bodies("return target.active;", "return target.ready;")
+    revised = scoped_callback(
         router, [], data_name="repair_predicate", frame=frame("boolean"),
         predicate=True, rejected_compiler_member=original,
         compiler_diagnostic="Demo.java:4: error: cannot find symbol target.active",
     )
     assert "target.ready" in revised
     assert revised != original
-    retry = json.loads(router.calls[1][2][-1]["content"])
-    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in retry["last_error"]
-    assert "cannot find symbol" in retry["javac_diagnostic"]
-    assert retry["javac_rejected_member"] == original
+    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in _last_payload(router)["diagnostic"]
+    assert "cannot find symbol" in json.dumps(router.calls[0][2])
+    assert "target.active" in json.dumps(router.calls[0][2])
 
 
 def test_compiler_failed_effect_cannot_be_reaccepted_unchanged():
     original = frame()["prefix"] + "target.mutate(1);" + frame()["suffix"]
-    router = OperationRouter([
-        {"action": "call"},
-        {"receiver": "target", "method": "mutate", "arguments": ["1"]},
-        {"action": "complete"},
-    ])
+    router = _bodies("target.mutate(1);", "target.mutate(1);")
     with pytest.raises(ValueError, match="CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED"):
-        author_callback_body(
-            router, [], data_name="repair_effect", frame=frame(),
-            rejected_compiler_member=original,
-            compiler_diagnostic="Demo.java:4: error: cannot find symbol mutate(int)",
-        )
-
+        scoped_callback(router, [], data_name="repair_effect", frame=frame(),
+                        rejected_compiler_member=original,
+                        compiler_diagnostic="Demo.java:4: error: cannot find symbol mutate(int)")
 
 
 def test_compiler_rejected_predicate_with_whitespace_changes_is_still_rejected():
     old = frame("boolean")["prefix"] + "return target.active;" + frame()["suffix"]
-    router = OperationRouter([
-        {"expression": "target . active"},
-        {"expression": "target.ready"},
-    ])
-    result = author_callback_body(
-        router, [], data_name="repair_tokens", frame=frame("boolean"),
-        predicate=True, rejected_compiler_member=old,
-        compiler_diagnostic="Demo.java:1: error: cannot find symbol active",
-    )
+    router = _bodies("return target . active;", "return target.ready;")
+    result = scoped_callback(router, [], data_name="repair_tokens", frame=frame("boolean"),
+                             predicate=True, rejected_compiler_member=old,
+                             compiler_diagnostic="Demo.java:1: error: cannot find symbol active")
     assert "target.ready" in result
     assert len(router.calls) == 2
-    retry = json.loads(router.calls[1][2][-1]["content"])
-    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in retry["last_error"]
-
+    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in _last_payload(router)["diagnostic"]
 
 
 def _verified_messages():
@@ -239,19 +236,34 @@ def _verified_frame(return_type="void"):
             "suffix": "\n}"}
 
 
-def test_verified_callback_method_choice_compiles_from_indexed_abi():
-    router = OperationRouter([
-        {"action": "call"}, {"verified_call_id": "v0"}, {"action": "complete"},
-    ])
-    result = author_callback_body(router, _verified_messages(),
-                                  data_name="verified_effect", frame=_verified_frame())
+def test_verified_callback_method_choice_compiles_from_indexed_abi(tmp_path):
+    import shutil
+    import subprocess
+    from minecraft_mod_ai.host_verified_callback_ops import verified_callback_choices
+    options = verified_callback_choices(_verified_messages(), _verified_frame())
+    assert {row["expression"] for row in options} == {"target.apply(hand)"}
+    router = _bodies("target.apply(hand);")
+    result = scoped_callback(router, _verified_messages(),
+                             data_name="verified_effect", frame=_verified_frame())
     assert "target.apply(hand);" in result
-    options = json.loads(router.calls[1][2][-1]["content"])["verified_candidates"]
-    assert options[0]["expression"] == "target.apply(hand)"
-    assert all("madeUpCall" not in x["expression"] and
-               "unsupported" not in x["expression"] for x in options)
-    assert "method" not in router.calls[1][1]["properties"]
-    assert "receiver" not in router.calls[1][1]["properties"]
+    assert "madeUpCall" not in result
+    javac = shutil.which("javac")
+    assert javac, "CI callback proof requires the target JDK"
+    target = tmp_path / "Target.java"
+    target.write_text("package example; class Target { void apply(Hand hand) {} } class Hand {}",
+                      encoding="utf-8")
+    caller = tmp_path / "CallbackFixture.java"
+    caller.write_text("package example; class CallbackFixture { " + result + " }", encoding="utf-8")
+    compiled = subprocess.run([javac, "-d", str(tmp_path), str(target), str(caller)],
+                              capture_output=True, text=True, timeout=40)
+    assert compiled.returncode == 0, compiled.stderr
+    caller.write_text("package example; class CallbackFixture { "
+                      + result.replace("target.apply(hand)", "target.unsupported(hand)") + " }",
+                      encoding="utf-8")
+    rejected = subprocess.run([javac, "-d", str(tmp_path), str(target), str(caller)],
+                              capture_output=True, text=True, timeout=40)
+    assert rejected.returncode != 0
+    assert "unsupported" in rejected.stderr
 
 
 def test_verified_callback_predicate_choice_is_not_a_java_expression_field():
@@ -313,21 +325,14 @@ def test_callback_api_retrieval_uses_full_index_not_alphabetical_first_page():
 
 
 def test_model_typed_local_declaration_is_lowered_to_host_owned_initializer():
-    # Production failed when the coder repeated "boolean mmmValue0 = false;"
-    # while the host asked for one expression. Recover the parsed initializer.
-    router = OperationRouter([
-        {"action": "declare"}, {"expression": "boolean mmmValue0 = false;"},
-        {"action": "assign"},
-        {"target": "target.active", "operator": "=", "value": "mmmValue0"},
-        {"action": "complete"},
-    ])
-    result = author_callback_body(
-        router, [], data_name="typed_initializer", frame=frame("boolean"),
-        effect_receipt=True)
-    assert "var mmmValue0 = false;" in result
+    # Current scoped-member authoring accepts a typed local, but never an
+    # undeclared class or a model-owned return receipt.
+    router = _bodies("boolean mmmValue0 = false; target.active = mmmValue0;")
+    result = scoped_callback(router, [], data_name="typed_initializer",
+                             frame=frame("boolean"), effect_receipt=True)
+    assert "boolean mmmValue0 = false;" in result
     assert "target.active = mmmValue0;" in result
-    assert "boolean mmmValue0 = false;" not in result
-    assert "__mmmHostEffectApplied = true;" in result
+    assert "__mmmTypedEffectApplied = true;" in result
 
 
 @pytest.mark.parametrize("bad", [
@@ -401,58 +406,39 @@ def test_callback_api_cap_does_not_starve_later_input_owner():
 
 
 def test_repeated_model_authored_receipt_switches_to_a_real_effect_operation():
-    # Captured production shape: the small coder repeatedly tried to declare
-    # the receipt variable reserved to the host instead of implementing an
-    # actual game state change. A safe recovery must not accept the receipt as
-    # evidence or trap the coder in the same invalid 'declare' slot.
-    router = OperationRouter([
-        {"action": "declare"},
-        {"expression": "boolean __mmmHostEffectApplied = false;"},
-        {"expression": "boolean __mmmHostEffectApplied = false;"},
-        {"action": "assign"},
-        {"target": "target.value", "operator": "=", "value": "4"},
-        {"action": "complete"},
-    ])
-    source = author_callback_body(
-        router, [], data_name="receipt_recovery", frame=frame("boolean"),
-        effect_receipt=True,
-    )
-    assert source.count("boolean __mmmHostEffectApplied = false;") == 1
+    bad = "boolean __mmmTypedEffectApplied = false; target.value = 4;"
+    router = _bodies(bad, "target.value = 4;")
+    source = scoped_callback(router, [], data_name="receipt_recovery",
+                             frame=frame("boolean"), effect_receipt=True)
+    assert source.count("boolean __mmmTypedEffectApplied = false;") == 1
     assert "target.value = 4;" in source
-    assert "__mmmHostEffectApplied = true;" in source
-    assert "declare" not in router.calls[3][1]["properties"]["action"]["enum"]
-    assert json.loads(router.calls[3][2][-1]["content"])[
-        "blocked_non_effect_operations"] == ["declare"]
+    assert "__mmmTypedEffectApplied = true;" in source
+    assert "HOST_OWNED_RECEIPT" in _last_payload(router)["diagnostic"]
+    with pytest.raises(ValueError):
+        scoped_callback(_bodies(bad, bad), [], data_name="repeated_receipt",
+                        frame=frame("boolean"), effect_receipt=True)
 
 
 def test_inspected_callback_never_offers_unverified_receiver_method_pair():
-    """Log 34 attempted to fabricate ItemEvents.register(UseOnCallback, ...)."""
+    from minecraft_mod_ai.host_verified_callback_ops import verified_callback_choices
     message = [{"role": "user", "content": json.dumps({
         "verified_event_callback": {
             "event_owner": "net.fabricmc.fabric.api.event.player.FakeItemEvents",
-            "parameters": ["example.Target"],
-            "return_type": "void",
+            "parameters": ["example.Target"], "return_type": "void",
         },
-        # No signed callable mutation from that receiver.
         "callback_input_api": [{
             "verified_class": "example.Target",
             "members": [{"kind": "METHOD", "name": "getValue",
-                         "static": False, "return_type": "int",
-                         "parameters": []}],
+                         "static": False, "return_type": "int", "parameters": []}],
         }],
     })}]
-    class Capture:
-        schema = None
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.schema = parameters
-            raise RuntimeError("captured the host-owned allowed operation enum")
-    router = Capture()
-    with pytest.raises(RuntimeError, match="captured"):
-        author_callback_body(router, message, data_name="runtime_effect",
-                             frame={"kind": "method",
-                                    "prefix": "private void process(example.Target target) {\n",
-                                    "suffix": "\n}"})
-    assert "call" not in router.schema["properties"]["action"]["enum"]
+    f = {"kind": "method", "prefix": "private void process(example.Target target) {\n",
+         "suffix": "\n}"}
+    assert not verified_callback_choices(message, f)
+    router = _bodies("target.register();")
+    with pytest.raises(ValueError, match="CALLBACK_TYPED_BACKEND_REQUIRED"):
+        author_callback_body(router, message, data_name="runtime_effect", frame=f)
+    assert not router.calls
 
 
 def test_verified_fabric_event_registration_is_not_gameplay_effect():

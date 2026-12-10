@@ -341,14 +341,14 @@ def _activate_cuda_runtime_library_path(torch: Any) -> tuple[Path, ...]:
 
     directories = _cuda_runtime_library_dirs(torch)
     current = [
-        part for part in os.environ.get("LD_LIBRARY_PATH", "").split(":") if part
+        part for part in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if part
     ]
     ordered = [str(path) for path in directories]
     for value in current:
         if value not in ordered:
             ordered.append(value)
     if ordered:
-        os.environ["LD_LIBRARY_PATH"] = ":".join(ordered)
+        os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(ordered)
     return directories
 
 

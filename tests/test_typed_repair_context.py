@@ -1,5 +1,4 @@
 """Typed repair evidence must be exact and a failed proof must roll back."""
-import pytest
 
 from minecraft_mod_ai.typed_repair_context import (
     save_typed_repair_context, has_typed_repair_context,

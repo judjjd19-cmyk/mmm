@@ -266,7 +266,19 @@ def test_baseline_receipts_are_objective_stable_and_evaluator_compatible(
     tmp_path: Path,
 ) -> None:
     design = _research_design()
-    compiled = _compile(design, prompt="Research official Fabric compatibility, then add one independently tested item.")
+    prompt = "Research official Fabric compatibility, then add one independently tested item."
+    feature = "add one independently tested item"
+    start = prompt.index(feature)
+    design["authored_plan"] = {
+        "text": "Implement and test the item on the researched Fabric target.",
+        "request_scope": {"requested_prompt": prompt, "requirements": [{
+            "requirement_id": "source_tested_item", "statement": feature,
+            "source_span": {"text": feature, "start": start, "end": start + len(feature)},
+        }]},
+    }
+    module = _module("tested_item")
+    module["config"]["requirement_refs"] = ["source_tested_item"]
+    compiled = _compile(design, prompt=prompt, modules=[module])
     inputs = _baseline_inputs(tmp_path, acceptance_tests=compiled.acceptance_tests)
     first = _compile_call(compiled, design, inputs)
     assert set(first) == {"correctness", "build", "research", "runtime"}
@@ -292,6 +304,14 @@ def test_baseline_receipts_are_objective_stable_and_evaluator_compatible(
         (item["dimension_id"], item["status"], item["reason"])
         for item in report["dimensions"]
     ]
+
+    # The identical independent receipts cannot certify a plan whose
+    # authored source requirement lost its implementation owner.
+    missing = _compile(design, prompt=prompt, modules=[_module("tested_item")])
+    rejected = evaluate_quality_contract(missing.contract, first, PROPOSAL_HASH)
+    correctness = next(row for row in rejected["dimensions"] if row["dimension_id"] == "correctness")
+    assert correctness["status"] == "MISSING"
+    assert "direct implementation bindings" in correctness["reason"]
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,6 @@
 """Source-based admission of vague resource bundles: never skip real assets."""
 from __future__ import annotations
 
-from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest

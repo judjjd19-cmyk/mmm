@@ -66,15 +66,12 @@ def replace_node(builder, node, slot):
 
 def replace_call_head(builder, node):
     """A changed receiver/member needs a fresh exact ABI, never a code string."""
-    from .incremental_java_calls import _is_varargs, _source_parameters
     from .incremental_java_values import author_call_head
     if node["op"] == "register":
         revise_operation(builder, node)
         return
-    before = node.get("call_contract") or {}
     author_call_head(builder, node)
     contract = node["call_contract"]
-    previous, current = _source_parameters(before), _source_parameters(contract)
     # The actual selected overload owns all argument and capture types.
     builder.arguments(node)
     if node.get("result_type") and contract.get("return_type") != "void":

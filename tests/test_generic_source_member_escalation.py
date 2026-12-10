@@ -4,23 +4,21 @@ from __future__ import annotations
 import pytest
 
 from minecraft_mod_ai.host_java_member_escalation import (
+    author_scoped_source_body,
     validate_inspected_native_calls,
 )
-from minecraft_mod_ai.host_java_statement_author import author_java_callback_statements
 
 
 class StallingRouter:
     def __init__(self, partial, replacement):
-        self.partial = iter(partial)
+        self.partial = iter(partial[:1])
         self.replacement = replacement
         self.calls = []
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((data_name, parameters))
-        if "statement" in parameters["properties"]:
-            return {"statement": next(self.partial)}
-        assert "implementation" in parameters["properties"]
-        return {"implementation": self.replacement}
+        assert set(parameters["properties"]) == {"implementation"}
+        return {"implementation": next(self.partial, self.replacement)}
 
     def generate_java_source(self, *args, **kwargs):
         # Indicates that complete-source authoring is supported. Recovery
@@ -54,12 +52,12 @@ def test_generic_escalation_replaces_stalled_partial_statements(record_ref):
     body = 'example.Registry.register(registry, "example:value", thing);'
     router = StallingRouter(
         ["java.lang.System.nanoTime();"] * 3, body)
-    source = author_java_callback_statements(
+    source = author_scoped_source_body(
         router, [], data_name="member", frame=_frame(record_ref),
         require_effect=True)
     assert source == _frame(record_ref)["prefix"] + body + _frame(record_ref)["suffix"]
-    assert len(router.calls) == 4
-    assert router.calls[-1][0] == "member_complete_member_recovery_0"
+    assert len(router.calls) == 2
+    assert router.calls[-1][0] == "member_body_correction"
     assert "implementation" in router.calls[-1][1]["properties"]
 
 
@@ -70,8 +68,8 @@ def test_generic_escalation_replaces_stalled_partial_statements(record_ref):
 ])
 def test_generic_escalation_never_accepts_effect_free_body(bad):
     router = StallingRouter(["java.lang.System.nanoTime();"] * 3, bad)
-    with pytest.raises(ValueError, match="SOURCE_MEMBER_RECOVERY_NO_PROGRESS"):
-        author_java_callback_statements(
+    with pytest.raises(ValueError, match="JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED"):
+        author_scoped_source_body(
             router, [], data_name="member", frame=_frame("any.record[7]"),
             require_effect=True)
 
@@ -101,28 +99,25 @@ def test_recovery_is_replayed_only_after_prejournal_validation(tmp_path):
     context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
     bad = StallingRouter(
         ["java.lang.System.nanoTime();"] * 3, "java.lang.System.nanoTime();")
-    with pytest.raises(ValueError, match="SOURCE_MEMBER_RECOVERY_NO_PROGRESS"):
-        author_java_callback_statements(
+    with pytest.raises(ValueError, match="JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED"):
+        author_scoped_source_body(
             JournaledConstructionRouter(bad, tmp_path, spec, context),
             [], data_name="journal_member", frame=frame, require_effect=True)
 
-    # Only admitted statement rows replay. The previously rejected complete
-    # member is not promoted to a success record.
+    # A rejected complete body is not promoted to a success record.
+    # Only the corrected, validated member is replayable.
     good = StallingRouter(
         ["java.lang.System.nanoTime();"] * 3,
         'example.Registry.register(registry, "example:item", item);')
-    source = author_java_callback_statements(
+    source = author_scoped_source_body(
         JournaledConstructionRouter(good, tmp_path, spec, context),
         [], data_name="journal_member", frame=frame, require_effect=True)
     assert "example.Registry.register" in source
-    assert [name for name, _ in good.calls] == [
-        "journal_member_statement_0_try_0",
-        "journal_member_statement_1_try_0",
-        "journal_member_statement_1_try_1",
-        "journal_member_complete_member_recovery_0",
-    ]
+    assert len(good.calls) == 2
+    assert good.calls[0][0].startswith("journal_member_body")
+    assert "correction" in good.calls[-1][0]
     replay = StallingRouter([], "")
-    assert author_java_callback_statements(
+    assert author_scoped_source_body(
         JournaledConstructionRouter(replay, tmp_path, spec, context),
         [], data_name="journal_member", frame=frame, require_effect=True,
     ) == source
@@ -131,9 +126,6 @@ def test_recovery_is_replayed_only_after_prejournal_validation(tmp_path):
 
 def test_recovery_uses_bounded_member_context_even_for_host_authoring_false():
     import json
-    from minecraft_mod_ai.host_java_member_escalation import (
-        recover_complete_source_member,
-    )
 
     class CaptureRouter:
         def __init__(self):
@@ -169,11 +161,9 @@ def test_recovery_uses_bounded_member_context_even_for_host_authoring_false():
         })},
     ]
     router = CaptureRouter()
-    source = recover_complete_source_member(
+    source = author_scoped_source_body(
         router, messages, data_name="any_record", frame=frame,
         require_effect=True,
-        accepted_statements=["AuthoredProgram.initialize();"],
-        diagnostic="JAVA_CALLBACK_NO_SEMANTIC_PROGRESS",
     )
     assert "example.Registry.register" in source
     transmitted = json.dumps(router.messages)
@@ -182,11 +172,10 @@ def test_recovery_uses_bounded_member_context_even_for_host_authoring_false():
     assert "unrelated prior members" not in transmitted
     assert "AuthoredProgram.initialize" not in transmitted
     assert len(transmitted) < len(large_unrelated_context) // 2
-    assert router.messages[0]["role"] == "system"
+    assert sum(row["role"] == "system" for row in router.messages) == 1
 
 
 def test_complete_member_semantic_correction_commits_only_final_effect():
-    from minecraft_mod_ai.host_java_member_escalation import recover_complete_source_member
 
     class CorrectionRouter:
         def __init__(self):
@@ -205,10 +194,9 @@ def test_complete_member_semantic_correction_commits_only_final_effect():
         "kind": "registry", "purpose": "Register a verified owned value",
     }
     router = CorrectionRouter()
-    result = recover_complete_source_member(
+    result = author_scoped_source_body(
         router, [], data_name="source_member", frame=frame,
-        require_effect=True, accepted_statements=[],
-        diagnostic="JAVA_CALLBACK_NO_SEMANTIC_PROGRESS",
+        require_effect=True,
     )
     assert "example.Registry.register" in result
     assert len(router.calls) == 2
@@ -218,7 +206,6 @@ def test_complete_member_semantic_correction_commits_only_final_effect():
 
 
 def test_complete_member_repeated_invalid_body_aborts_without_success():
-    from minecraft_mod_ai.host_java_member_escalation import recover_complete_source_member
 
     class RepetitionRouter:
         calls = 0
@@ -228,12 +215,11 @@ def test_complete_member_repeated_invalid_body_aborts_without_success():
             return {"implementation": "AuthoredProgram.initialize();"}
 
     router = RepetitionRouter()
-    with pytest.raises(ValueError, match="SOURCE_MEMBER_RECOVERY_NO_PROGRESS"):
-        recover_complete_source_member(
+    with pytest.raises(ValueError, match="JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED"):
+        author_scoped_source_body(
             router, [], data_name="some_member",
             frame=_frame("resources_and_ui.registries[19]"),
-            require_effect=True, accepted_statements=[],
-            diagnostic="no semantic progress")
+            require_effect=True)
     assert router.calls == 2
 
 
@@ -329,9 +315,6 @@ def test_source_member_context_disallows_unrelated_behavior_registrars():
 
 def test_recovery_retains_source_evidence_without_duplicate_api_catalogues():
     import json
-    from minecraft_mod_ai.host_java_member_escalation import (
-        recover_complete_source_member,
-    )
     class EvidenceRouter:
         def __init__(self):
             self.messages = None
@@ -350,16 +333,14 @@ def test_recovery_retains_source_evidence_without_duplicate_api_catalogues():
         "materialized_prerequisite_api": [],
     }
     router = EvidenceRouter()
-    recover_complete_source_member(
+    author_scoped_source_body(
         router, [{"role": "user", "content": json.dumps(payload)}],
-        data_name="source_reg", frame=frame, require_effect=True,
-        accepted_statements=[], diagnostic="source work still missing")
-    scoped = json.loads(router.messages[1]["content"])
-    tail = json.loads(router.messages[-1]["content"])
-    assert "inspected_target_api" in scoped
-    assert "inspected_native_apis" not in tail
-    assert "verified_prerequisite_apis" not in tail
-    assert tail["source_record_ref"] == frame["host_single_source_record"]
+        data_name="source_reg", frame=frame, require_effect=True)
+    payloads = [json.loads(row["content"]) for row in router.messages if row["role"] == "user"]
+    scoped, = [row for row in payloads if "inspected_target_api" in row]
+    assert all("inspected_native_apis" not in row for row in payloads)
+    assert all("verified_prerequisite_apis" not in row for row in payloads)
+    assert scoped["source_platform_record_ref"] == frame["host_single_source_record"]
 
 
 def test_native_arity_checks_variable_arguments_and_ambiguous_simple_owners():
@@ -387,14 +368,14 @@ def test_bound_source_input_is_host_lowered_and_connected():
                  host_required_source_readers=[reader],
                  host_source_input_bindings=source_input_bindings([reader]))
     router = StallingRouter([], 'example.Registry.register(registry, "demo:value", __mmmSourceInput0);')
-    source = author_java_callback_statements(
+    source = author_scoped_source_body(
         router, [], data_name="bound_member", frame=frame, require_effect=True)
     assert "final var __mmmSourceInput0 = SourceProducer.readSourcePart" + suffix + "();" in source
     assert len(router.calls) == 1
     assert "implementation" in router.calls[0][1]["properties"]
     bad = StallingRouter([], 'example.Registry.register(registry, "demo:value", thing);')
-    with pytest.raises(ValueError, match="SOURCE_MEMBER_RECOVERY_NO_PROGRESS"):
-        author_java_callback_statements(
+    with pytest.raises(ValueError, match="SOURCE_.*(INPUT|READ)"):
+        author_scoped_source_body(
             bad, [], data_name="bound_member", frame=frame, require_effect=True)
 
 

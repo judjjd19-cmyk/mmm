@@ -69,6 +69,27 @@ _UI_WORDS = re.compile(
     r"|(?:확인(?:한다|함)?|클릭|버튼|메뉴|선택|구매|판매|명령어|UI)", re.I)
 
 
+# The leading actor/verb identifies an activation, not a condition or a
+# description of an ingredient. A named screen (including Java-style
+# identifiers) is a UI surface only when the primary action targets it.
+_UI_ACTIVATION = re.compile(
+    r"^\s*(?:(?:when|once)\s+)?(?:(?:the|a)\s+)?(?:player|user)\s+"
+    r"(?:(?:explicitly|manually|actively|deliberately)\s+)*"
+    r"(?:confirm(?:s|ed)?|select(?:s|ed)?|choose(?:s)?|submit(?:s|ted)?|"
+    r"press(?:es|ed)?|click(?:s|ed)?)\b", re.I)
+_UI_SURFACE = re.compile(r"\b(?:screen|gui|menu|dialog|button|inventory slot)\b", re.I)
+_GUARD_START = re.compile(r"\b(?:while|provided that|unless|if|after|when)\b", re.I)
+
+
+def _explicit_ui_activation(trigger):
+    match = _UI_ACTIVATION.match(trigger)
+    if match is None:
+        return False
+    target = _GUARD_START.split(trigger[match.end():], maxsplit=1)[0]
+    target = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", target)
+    return bool(_UI_SURFACE.search(target))
+
+
 def occurrence_family(behavior: Mapping | str | None) -> str | None:
     """Identify a physical event only from the original *trigger*, not effects."""
     if isinstance(behavior, Mapping):
@@ -76,6 +97,8 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
     else:
         text = str(behavior or "")
     primary = re.split(r"[;\n]", text, maxsplit=1)[0]
+    if _explicit_ui_activation(primary):
+        return None
     if _BLOCK_USE.search(primary) and not _UI_TARGET.search(primary):
         return "block_use"
     # Do not read a historical resource adjective or a world prerequisite

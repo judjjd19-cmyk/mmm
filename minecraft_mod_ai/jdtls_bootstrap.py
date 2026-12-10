@@ -90,9 +90,13 @@ def _jdk_java(home: Path) -> Path:
     return home / "bin" / executable
 
 
-def _candidate_jdk_homes() -> list[Path]:
+def _candidate_jdk_homes(major: int | None = None) -> list[Path]:
     candidates: list[Path] = []
-    for variable in ("MMM_PROJECT_JAVA_HOME", "JAVA_HOME"):
+    variables = ["MMM_PROJECT_JAVA_HOME", "JAVA_HOME"]
+    if major is not None:
+        variables[1:1] = [f"JAVA_HOME_{major}", f"JAVA_HOME_{major}_X64",
+                          f"JAVA_HOME_{major}_ARM64"]
+    for variable in variables:
         configured = os.environ.get(variable, "").strip()
         if configured:
             candidates.append(Path(configured).expanduser())
@@ -129,7 +133,7 @@ def _candidate_jdk_homes() -> list[Path]:
 
 
 def _find_matching_jdk(major: int) -> Path | None:
-    for home in _candidate_jdk_homes():
+    for home in _candidate_jdk_homes(major):
         java = _jdk_java(home)
         compiler = home / "bin" / ("javac.exe" if os.name == "nt" else "javac")
         if java.is_file() and compiler.is_file() and os.access(java, os.X_OK) and _java_major(str(java)) == major:

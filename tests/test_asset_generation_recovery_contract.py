@@ -69,6 +69,7 @@ def test_removed_image_generation_rejects_before_loading_any_backend(tmp_path):
             raise AssertionError(f"removed generator accessed: {name}")
 
     proposal = SimpleNamespace(assets=(object(),))
+    assert not hasattr(assets, "generate_assets")
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        assets.generate_assets(NeverModel(), proposal, tmp_path, tmp_path)
+        assets.attach_generation_plan(NeverModel(), proposal)
     assert not list(tmp_path.iterdir())

@@ -381,6 +381,26 @@ def _artifact_failure_evidence(job, error, *, stage, validated, dependency_ids):
         })
 
 
+def _artifact_worker_pools(job_count, generation_workers, validation_workers):
+    """One artifact needs one watchdog worker, not separate idle pools."""
+    generation = ThreadPoolExecutor(max_workers=generation_workers,
+                                    thread_name_prefix="mmm-artifact-generate")
+    if job_count == 1:
+        return generation, generation
+    try:
+        validation = ThreadPoolExecutor(max_workers=validation_workers,
+                                        thread_name_prefix="mmm-artifact-validate")
+    except BaseException:
+        generation.shutdown(wait=True, cancel_futures=True)
+        raise
+    return generation, validation
+
+
+def _shutdown_artifact_pools(generation, validation):
+    for pool in dict.fromkeys((generation, validation)):
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def execute_artifact_graph(
     jobs: Iterable[ArtifactJob],
     *,
@@ -515,14 +535,8 @@ def execute_artifact_graph(
             slots -= 1
         return submitted
 
-    generation_pool = ThreadPoolExecutor(
-        max_workers=generation_workers,
-        thread_name_prefix="mmm-artifact-generate",
-    )
-    validation_pool = ThreadPoolExecutor(
-        max_workers=validation_workers,
-        thread_name_prefix="mmm-artifact-validate",
-    )
+    generation_pool, validation_pool = _artifact_worker_pools(
+        len(ordered_jobs), generation_workers, validation_workers)
     try:
         submit_ready(generation_pool)
         while pending_ids or generation_futures or validation_futures:
@@ -660,8 +674,7 @@ def execute_artifact_graph(
         # Cancellation is cooperative. A running worker can still own a
         # target transaction; do not release the graph to the orchestrator
         # (or a replacement producer) until all its workers have exited.
-        generation_pool.shutdown(wait=True, cancel_futures=True)
-        validation_pool.shutdown(wait=True, cancel_futures=True)
+        _shutdown_artifact_pools(generation_pool, validation_pool)
 
     completed_jobs = [job.job_id for job in ordered_jobs]
     receipts = [results[job.job_id] for job in ordered_jobs]

@@ -9,7 +9,6 @@ The byte stream is accepted only when it matches the source-controlled SHA256.
 import hashlib
 import os
 import re
-import shutil
 import urllib.error
 import urllib.request
 from pathlib import Path

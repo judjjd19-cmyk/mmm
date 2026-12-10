@@ -79,6 +79,7 @@ class RuntimeSourcePlanner:
         self.symbols = symbols
         self.members = defaultdict(list)
         self.navigation = defaultdict(list)
+        self.argument_reads = defaultdict(list)
         self.materialized_producers = []
         self._ancestors = {}
         self._plans = {}
@@ -107,6 +108,8 @@ class RuntimeSourcePlanner:
                     self.materialized_producers.append((ref, row))
             elif kind == "FIELD" or not parameter_types(row):
                 self.members[row["owner"]].append((ref, row))
+            else:
+                self.argument_reads[row["owner"]].append((ref, row))
 
     def ancestors(self, kind):
         if kind not in self._ancestors:
@@ -122,6 +125,28 @@ class RuntimeSourcePlanner:
                     if isinstance(parent, str))
             self._ancestors[kind] = seen
         return self._ancestors[kind]
+
+    def _argument_read_paths(self, wanted, input_types):
+        """A parameterized observer must have one actual callback ABI binding.
+
+        No guessed position, fabricated receiver, or default argument. Limit
+        this route to a complete named observation on the original receiver.
+        """
+        from .producer_port_graph import unique_argument_indices
+        for index, kind in enumerate(input_types):
+            other_indices = [i for i in range(len(input_types)) if i != index]
+            other_types = [input_types[i] for i in other_indices]
+            for owner in sorted(self.ancestors(kind)):
+                for ref, row in self.argument_reads.get(owner, ()):
+                    method_words = observation_words(row.get("name"))
+                    if not method_words or method_words != wanted:
+                        continue
+                    arguments = unique_argument_indices(
+                        parameter_types(row), other_types, self.symbols)
+                    if arguments is not None:
+                        yield {"input_index": index, "symbol_refs": [ref],
+                               "argument_indices": [other_indices[i] for i in arguments],
+                               "return_type": row["return_type"]}
 
     def plans(self, name, input_types):
         identity = (name, tuple(input_types))
@@ -172,7 +197,7 @@ class RuntimeSourcePlanner:
                             return True
             return False
 
-        found = []
+        found = list(self._argument_read_paths(wanted, input_types))
         for index, kind in enumerate(input_types):
             queue = deque([(kind, (), observation_words(kind.rsplit(".", 1)[-1]), {kind})])
             while queue:
@@ -375,6 +400,14 @@ def materialize_runtime_sources(router, program, source_plans):
         input_index = choice["input_index"]
         value = program.inputs[input_index] if input_index is not None else None
         operands = [program.inputs[index] for index in choice.get("argument_indices", ())]
+        if value is not None and operands:
+            # Parameterized instance paths are one exact admitted call.
+            # Never silently apply one argument list to an intermediate getter.
+            if len(choice["symbol_refs"]) != 1 or value in operands:
+                raise ValueError("RULE_OBSERVATION_ARGUMENT_PATH_INVALID")
+            for operand in operands:
+                if program.kind(operand) not in PRIMITIVES:
+                    require_receiver(operand)
         prefix = ()
         for ref in choice["symbol_refs"]:
             symbol = program.symbols[ref]
@@ -398,7 +431,7 @@ def materialize_runtime_sources(router, program, source_plans):
                 else:
                     shared[identity] = program.value(
                         "call" if symbol["kind"] == "METHOD" else "field",
-                        [value] if value is not None else operands,
+                        [value, *operands] if value is not None else operands,
                         symbol_ref=ref, purpose="Runtime read: " + name)
             value = shared[identity]
         if choice.get("entity_owner"):

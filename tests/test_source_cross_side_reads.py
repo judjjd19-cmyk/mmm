@@ -1,12 +1,11 @@
 """A split UI read reaches the existing typed transport, not a detached map."""
-from dataclasses import replace
 import json
 import pytest
 from test_source_ui_delivery import fixture
 from minecraft_mod_ai.source_cross_side_reads import (
     _catalogue, _digest, bound_snapshot_delivery, cross_side_ui_routes,
 )
-from minecraft_mod_ai.source_platform_partitions import PARTITION_KEY, record_digest
+from minecraft_mod_ai.source_platform_partitions import record_digest
 from minecraft_mod_ai.source_ui_delivery import presentation_endpoints
 
 

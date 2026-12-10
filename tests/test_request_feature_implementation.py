@@ -17,7 +17,7 @@ def test_zero_entity_feature_remains_executable_work(monkeypatch):
     assert result["_residual_request_features"][0]["statement"] == "Travel to planets"
 
 
-def test_feature_glue_uses_registered_java_and_real_fabric_startup():
+def test_feature_glue_binds_registered_java_and_requires_checked_target_context():
     from minecraft_mod_ai.artifact_job import (
         canonical_main_entrypoints,
         validate_artifact_job_graph,
@@ -58,25 +58,18 @@ def test_feature_glue_uses_registered_java_and_real_fabric_startup():
     get_integrity_authority().types.validate_input(
         "minecraft/event/callback:input", jobs[0].deterministic_inputs["_canonical_inputs"],
     )
-    import json
-
+    import pytest
     from minecraft_mod_ai.canonical_generators import generate_canonical_leaf
 
     class Router:
-        def generate_text(self, role, messages, **kwargs):
-            assert role == "coder"
-            assert "Travel to planets" in messages[-1]["content"]
-            return json.dumps(
-                f"package {spec['bindings']['package_name']}; "
-                f"public final class {spec['bindings']['class_name']} implements net.fabricmc.api.ModInitializer "
-                "{ public void onInitialize() { System.out.println(\"test startup\"); } }"
-            )
+        def generate_structured_data(self, *args, **kwargs):
+            pytest.fail("An unbound target must never start model inference")
 
-    generated = generate_canonical_leaf(jobs[0].deterministic_inputs["_canonical_inputs"],
-                                        leaf_id=jobs[0].canonical_leaf, router=Router(),
-                                        authority=get_integrity_authority())
-    assert "onInitialize" in generated["event_callback_artifact"]
-    assert generated["event_callback_receipt"]["context_id"] == adapter.version_context.context_id
+    with pytest.raises(ValueError, match="CONSTRUCTION_TARGET_CONTEXT_REQUIRED"):
+        generate_canonical_leaf(
+            jobs[0].deterministic_inputs["_canonical_inputs"],
+            leaf_id=jobs[0].canonical_leaf, router=Router(),
+            authority=get_integrity_authority())
 
 
 def test_explicit_gui_feature_uses_existing_screen_without_extra_server_class():

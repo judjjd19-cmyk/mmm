@@ -348,6 +348,20 @@ def _relation_selector(
         validator.validate(saved)
         return dict(saved)
 
+    # Ordinary proposals need the actual source requirements, but have no
+    # transfer-witness enum. Sending every flattened clause a second time
+    # costs a full prefill while contributing no selectable evidence IDs.
+    # Keep the overall brief (which need not occur in the scoped requirements).
+    # The original binding above is unchanged, so validated prior decisions
+    # resume instead of forcing a new model call.
+    prompt_context = selector_context
+    if (selector_id.startswith("relation-sparse-v1:")
+            and not selector_context.get("item_transfer_edges")):
+        prompt_context = {**selector_context, "transfer_evidence": [
+            row for row in selector_context["transfer_evidence"]
+            if not row["requirement_id"]
+        ]}
+
     value = generate_fixed_template_value(
         router,
         "planner",
@@ -362,7 +376,7 @@ def _relation_selector(
             },
             {
                 "role": "user",
-                "content": json.dumps(selector_context, ensure_ascii=False),
+                "content": json.dumps(prompt_context, ensure_ascii=False),
             },
         ),
         response_schema=response_schema,

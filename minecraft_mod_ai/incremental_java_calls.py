@@ -6,7 +6,7 @@ from .incremental_java_navigation import record_navigation_transition
 import re
 
 from .incremental_java_context import _erase, _ground_argument
-from .incremental_java_schema import COUNT, choice, obj
+from .incremental_java_schema import choice, obj
 from .java_operation_ir import parameter_types
 from .incremental_java_dependency_guard import selectable_generated_call
 

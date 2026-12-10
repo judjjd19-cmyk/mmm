@@ -169,22 +169,40 @@ def produce_requirement_design_data(
         _json([requirement, source_name, quote,
                required_java_type, candidates]).encode()
     ).hexdigest()[:20]
-    from .runtime_source_authority import _owned_resource_names_value
-    tables = [entry["record"]["runtime_conversion_table"] for entry in candidates
-              if isinstance(entry["record"].get("runtime_conversion_table"), Mapping)
-              and entry["record"].get("runtime_conversion_table_complete", True)
-              and _owned_resource_names_value(source_name, entry["record"])]
-    # The content graph already chose concrete item identities. A design
-    # producer of this exact named table must not sample them a second time.
-    existing_table = tables[0] if len(tables) == 1 else None
-    root = ("list" if required_java_type == "java.util.List" else "map") if (
-        existing_table is not None and required_java_type in (None, "java.util.Map", "java.util.List")
-    ) else _root_for_type(router, context, required_java_type, identity)
+    from .runtime_source_authority import resolve_owned_design_data_resource
+    from .runtime_data_record_views import (
+        conversion_table_from_record, declared_literal_table, qualified_registry_view,
+    )
+    owned = resolve_owned_design_data_resource(behavior, source_name, None, source_records)
+    record = owned["record"] if owned is not None else {}
+    literal_table = declared_literal_table(source_name, record)
+    conversion_table = conversion_table_from_record(record)
+    partial_table = (conversion_table if not record.get(
+        "runtime_conversion_table_complete", True) else None)
+    existing_table = literal_table if literal_table is not None else (
+        conversion_table if partial_table is None else None)
+    # Fixed mapping identities come from the accepted record, never from
+    # another root/type decision. Incomplete rows require keyed extensions.
+    if partial_table is not None and required_java_type not in (None, "java.util.Map"):
+        raise ValueError("DESIGN_CONVERSION_KEYED_MAP_REQUIRED")
+    if (partial_table is not None or literal_table is not None
+            or qualified_registry_view(source_name, record) is not None):
+        root = "map" if required_java_type in (None, "java.util.Map") else _root_for_type(
+            router, context, required_java_type, identity)
+    else:
+        root = ("list" if required_java_type == "java.util.List" else "map") if (
+            existing_table is not None and required_java_type in (None, "java.util.Map", "java.util.List")
+        ) else _root_for_type(router, context, required_java_type, identity)
     purpose = {
         "type": root,
         "request": quote,
         "source_name": source_name,
         "source_records": candidates,
+        **({"fixed_conversion_rows": partial_table,
+            "extension_contract": "Return exactly these row keys, with typed metadata maps. "
+                                  "Do not author or rename ingredient or result identities. "
+                                  "The host merges the fixed conversion rows."}
+           if partial_table is not None else {}),
         "contract": (
             "Produce ONLY the data's concrete values as bounded typed nodes. "
             "For map/list roots, root_text is empty; each immediate child "
@@ -219,6 +237,9 @@ def produce_requirement_design_data(
             "root_kind") != root:
             raise ValueError("DESIGN_DATA_JOURNAL_ROOT_DRIFT")
         value = _source_data_from_nodes(candidate)
+        if partial_table is not None:
+            from .runtime_data_record_views import extend_conversion_table
+            value = extend_conversion_table(partial_table, value)
         plan = _compile_typed_design_value(
             value, source_name, required_java_type, task=context)
         return {"source_value": value, "java_plan": plan}
@@ -256,6 +277,10 @@ def produce_requirement_design_data(
             publish_complete_tree,
         )
     value = accepted["source_value"]
+    if partial_table is not None:
+        from .runtime_data_record_views import extend_conversion_table
+        if extend_conversion_table(partial_table, value) != value:
+            raise ValueError("DESIGN_CONVERSION_CACHED_IDENTITY_DRIFT")
     plan = _compile_typed_design_value(
         value, source_name, required_java_type, task=context,
     )
@@ -386,13 +411,24 @@ def rebind_requirement_design_data(plan, *, behavior, source_name, source_record
     """Bind an accepted owner value to another read of the same requirement."""
     fact = plan["design_source_receipt"]
     requirement = str(behavior.get("requirement_id") or "")
+    old_name = fact["source_name"]
     verify_design_source_receipt(
-        plan, behavior_id=fact["behavior_id"], source_name=source_name,
+        plan, behavior_id=fact["behavior_id"], source_name=old_name,
         source_requirement_id=requirement, original_source_quote=fact["original_source_quote"],
         source_records=source_records,
     )
+    if old_name != source_name:
+        from .runtime_source_authority import resolve_owned_design_data_resource
+        from .runtime_data_record_views import data_record_view
+        owned = resolve_owned_design_data_resource(behavior, source_name, None, source_records)
+        if (owned is None or owned["record_ref"] not in fact["owned_source_refs"]
+                or data_record_view(source_name, owned["record"]) is None
+                or data_record_view(source_name, owned["record"])
+                   != data_record_view(old_name, owned["record"])):
+            raise ValueError("DESIGN_DATA_ALIAS_OWNER_DRIFT")
     rebound = {
         **fact,
+        "source_name": source_name,
         "behavior_id": str(behavior["behavior_id"]),
         "original_source_quote": str(behavior.get("source_quote") or "").strip(),
     }
@@ -431,6 +467,24 @@ def verify_design_source_receipt(
             raise ValueError("DESIGN_DATA_SOURCE_EVIDENCE_DRIFT")
     root = fact.get("root_kind")
     value = fact["source_value"]
+    if source_records is not None:
+        from .runtime_data_record_views import (
+            conversion_table_from_record, declared_literal_table, extend_conversion_table,
+        )
+        from .runtime_source_authority import _owned_resource_names_value
+        matching = [row["record"] for row in owned
+                    if _owned_resource_names_value(source_name, row["record"])]
+        if len(matching) == 1:
+            table = declared_literal_table(source_name, matching[0])
+            if table is not None and value != table:
+                raise ValueError("DESIGN_LITERAL_TABLE_VALUE_DRIFT")
+            fixed = conversion_table_from_record(matching[0])
+            if fixed is not None:
+                if matching[0].get("runtime_conversion_table_complete", True):
+                    if value != fixed and value != list(fixed.values()):
+                        raise ValueError("DESIGN_CONVERSION_COMPLETE_TABLE_DRIFT")
+                elif extend_conversion_table(fixed, value) != value:
+                    raise ValueError("DESIGN_CONVERSION_FIXED_TABLE_DRIFT")
     actual_root = (
         "map" if isinstance(value, dict)
         else "list" if isinstance(value, list)

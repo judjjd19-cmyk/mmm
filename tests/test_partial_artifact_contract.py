@@ -5,7 +5,6 @@ import hashlib
 import json
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 from minecraft_mod_ai.colab_run_modes import build_result_download_target
 from minecraft_mod_ai.complete_orchestrator import CompletePipelineResult
