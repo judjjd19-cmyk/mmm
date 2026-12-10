@@ -74,6 +74,56 @@ def _next_source_quote_bounds(source, quote, claimed):
     return fallback
 
 
+def _bind_approved_source_quote(scope, requirement, source_text, row, claimed):
+    """Map a quoted approved worksheet clause back to its original source.
+
+    The model authors behavior semantics, not a new provenance owner.
+    Literal user quotes keep their exact intervals. A literal clause of a
+    same-requirement approved worksheet record inherits that requirement's
+    already verified source span. Other owners and invented prose never do.
+    """
+    from .request_scope import _source_quote_bounds
+
+    quote = row["source_quote"]
+    if _next_source_quote_bounds(source_text, quote, claimed) is not None:
+        return row
+    parent = requirement["requirement_id"]
+    span = requirement.get("source_span") or {}
+    prompt = scope.get("requested_prompt")
+    start, end = span.get("start"), span.get("end")
+    if (not isinstance(prompt, str) or type(start) is not int
+            or type(end) is not int or not 0 <= start < end <= len(prompt)
+            or span.get("text") != source_text or prompt[start:end] != source_text
+            or not isinstance(quote, str) or not any(c.isalnum() for c in quote)):
+        return row
+
+    def literal_fields(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from literal_fields(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from literal_fields(item)
+
+    # Only the host's existing per-owner occurrence projection is authority.
+    # Do not search the model's own proposed trigger/effect, other requirements,
+    # retrieval snippets, or arbitrary narrative for a convenient match.
+    matching = [entry["concern"] for entry in scope.get(
+        WORKSHEET_OCCURRENCES, {}).get(parent, ())
+        if isinstance(entry, dict) and isinstance(entry.get("concern"), str)
+        and any(_source_quote_bounds(text, quote) is not None
+                for text in literal_fields(entry.get("record")))]
+    if not matching:
+        return row
+    print("CONSTRUCTION_BEHAVIOR_WORKSHEET_SOURCE_BOUND: " + json.dumps({
+        "requirement_id": parent, "worksheet_concerns": matching,
+        "source_start": start, "source_end": end, "worksheet_quote": quote,
+    }, ensure_ascii=False), flush=True)
+    return {**row, "source_quote": source_text}
+
+
 class _InvalidGroundedBehaviorDecision(ValueError):
     """A syntactically valid model decision is NOT a publishable source fact."""
 
@@ -280,6 +330,8 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
                 row = _validate_native_arguments(candidate, _BEHAVIOR_SCHEMA)
                 if row["status"] != "behavior":
                     return row
+                row = _bind_approved_source_quote(
+                    scope, requirement, source_text, row, anchored)
                 intent, quote = row["intent"].strip(), row["source_quote"]
                 bounds = _next_source_quote_bounds(source_text, quote, anchored)
                 if not intent or not row["effects"].strip() or bounds is None:

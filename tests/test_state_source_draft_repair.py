@@ -199,3 +199,44 @@ def test_collection_scalar_equality_requires_native_owner_and_preserves_real_gua
     code = render_production_state_java(repaired["state_model"], package_name="proof.generated")
     assert "Native update of one record" not in code
     assert "Explicit absence check" in code
+
+def test_deferred_source_accesses_transfer_from_raw_remainder_to_late_real_owner():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    from minecraft_mod_ai.construction_source_remainders import _eligible_remainder
+    sections, scope = fixture()
+    sections = repair_source_state_drafts(sections, scope)
+    scope["behavior_requirements"] = [
+        {"requirement_id": row["requirement_id"], "behavior_id": row["requirement_id"],
+         "state_reads": [], "state_writes": []} for row in scope["requirements"]]
+    raw = BehaviorRequirement("raw", "crop", "Plant the crop", "Plant the crop",
+                              "", "Plant the crop", ("current_season",), (),
+                              "source_preserved_unresolved").to_dict()
+    owner = BehaviorRequirement("actual-native-owner", "crop", "Plant seed", "Plant the crop",
+                                "Player right-clicks a block", "Place the seed").to_dict()
+    scope["behavior_requirements"] = [
+        row for row in scope["behavior_requirements"] if row["requirement_id"] != "crop"
+    ] + [raw, owner]
+    plan = AuthoredPlan("Plant the crop", "Design", structured_sections=sections,
+                        request_scope=scope)
+    before = plan.to_dict()
+    fixed = bind_source_draft_accesses(plan, None)
+    by_id = {row["behavior_id"]: row for row in fixed.request_scope["behavior_requirements"]}
+    assert _eligible_remainder(BehaviorRequirement(**by_id["raw"]))
+    assert by_id["actual-native-owner"]["state_reads"] == ["current_season"]
+    assert by_id["actual-native-owner"]["state_writes"] == []
+    assert plan.to_dict() == before
+    assert bind_source_draft_accesses(fixed, None).to_dict() == fixed.to_dict()
+
+
+def test_unresolved_remainder_without_late_owner_is_not_a_state_producer():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    sections, scope = fixture()
+    sections = repair_source_state_drafts(sections, scope)
+    raw = BehaviorRequirement("raw", "crop", "Plant", "Plant", "", "Plant",
+                              source_status="source_preserved_unresolved").to_dict()
+    scope["behavior_requirements"] = [raw]
+    plan = AuthoredPlan("Plant", "Design", structured_sections=sections, request_scope=scope)
+    fixed = bind_source_draft_accesses(plan, None)
+    assert fixed.request_scope["behavior_requirements"] == [raw]
