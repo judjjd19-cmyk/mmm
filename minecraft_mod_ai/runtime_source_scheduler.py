@@ -1050,7 +1050,8 @@ def execute_missing_runtime_producer(
             table_owner = resolve_owned_design_data_resource(behavior, name, graph.get("binding"), source_records)
             from .runtime_data_record_views import data_record_view
             if (table_owner and (table_owner["record"].get("runtime_conversion_table")
-                                 or data_record_view(name, table_owner["record"]) is not None)
+                                 or data_record_view(name, table_owner["record"],
+                                                     table_owner["record_ref"]) is not None)
                     and requirement in (None, "java.util.Map", "java.util.List")):
                 return produce_requirement_design_data(
                     router, behavior=behavior, source_name=name,

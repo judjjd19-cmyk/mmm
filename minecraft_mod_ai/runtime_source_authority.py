@@ -121,7 +121,7 @@ def _original_source_requires_live_domain(
 
 
 def _owned_resource_names_value(
-    source_name: str, record: Mapping,
+    source_name: str, record: Mapping, record_ref: str | None = None,
 ) -> bool:
     """Match a *named* creative data resource using its declared kind+purpose.
 
@@ -137,7 +137,7 @@ def _owned_resource_names_value(
     from .host_rule_provenance import observation_words
 
     from .runtime_data_record_views import data_record_view
-    if data_record_view(source_name, record) is not None:
+    if data_record_view(source_name, record, record_ref) is not None:
         return True
     expected = observation_words(source_name)
     if not expected:
@@ -207,8 +207,14 @@ def resolve_owned_design_data_resource(
         return None
     mentioned_in_effect = name_words <= effect_words
     from .runtime_data_record_views import (
-        data_record_view, is_registry_record, view_mutation_is_possible,
+        data_record_view, direct_record_view, is_registry_record,
+        record_reference_from_name, view_mutation_is_possible,
     )
+    direct_ref = record_reference_from_name(source_name)
+    if direct_ref is not None and sum(
+            isinstance(entry, Mapping) and entry.get("record_ref") == direct_ref
+            for entry in source_records) != 1:
+        return None
     if (not explicit_static
             and _original_source_requires_live_domain(behavior, source_name)):
         return None
@@ -229,12 +235,20 @@ def resolve_owned_design_data_resource(
                     "runtime", "world", "entity", "player", "inventory"}):
             continue
         explicit = record.get("source_value_name")
-        view = data_record_view(source_name, record)
-        if view is not None and view_mutation_is_possible(behavior, source_name, record):
+        ref = entry["record_ref"]
+        if direct_ref is not None:
+            if (direct_record_view(source_name, record, ref) is None
+                    or original_source_mutates_named_value(behavior, record.get("kind", ""))
+                    or _original_source_requires_live_domain(behavior, record.get("kind", ""))):
+                continue
+        view = data_record_view(source_name, record, ref)
+        if view is not None and view_mutation_is_possible(behavior, source_name, record, ref):
             continue
         if mentioned_in_effect and view is None:
             continue
-        if explicit == source_name:
+        if explicit == source_name or (direct_ref is not None and not explicit):
+            exact.append(entry)
+        elif direct_ref is not None and direct_record_view(explicit, record, ref) is not None:
             exact.append(entry)
         elif not explicit:
             # The canonical worksheet currently contains only kind, purpose
@@ -243,7 +257,7 @@ def resolve_owned_design_data_resource(
             # concept in the existing original-purpose field instead. This
             # does not use the number/order of resources or a shared owner
             # as evidence; every source-name concept must actually be named.
-            if view is not None or _owned_resource_names_value(source_name, record):
+            if view is not None or _owned_resource_names_value(source_name, record, ref):
                 inferred.append(entry)
     # Never break a tie by model ordering or use the only resource in a
     # requirement if its purpose doesn't name the requested source.

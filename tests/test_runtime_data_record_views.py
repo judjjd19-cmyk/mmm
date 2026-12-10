@@ -170,3 +170,121 @@ def test_partial_recipe_producer_merges_before_receipt_and_rejects_drift(monkeyp
                                      source_requirement_id=b["requirement_id"],
                                      original_source_quote=b["source_quote"],
                                      source_records=[recipe_record()])
+
+def test_exact_record_reference_resolves_only_the_declared_owner():
+    from minecraft_mod_ai.runtime_source_authority import resolve_owned_design_data_resource
+    ref = "resources_and_ui.data_resources[4]"
+    record = {"record_ref": ref, "record": {
+        "kind": "energy_distribution_registry", "owner": "server_authoritative",
+        "source_requirement_id": "req-energy",
+        "purpose": "Static table of energy network connections, read-only during gameplay."}}
+    other = {"record_ref": "resources_and_ui.data_resources[5]", "record": {
+        **record["record"], "purpose": "Separate power-source ratings."}}
+    records = [record, other]
+    names = [ref, "server_authoritative." + ref]
+    for name in names:
+        b = behavior(name, owner="req-energy", effect="Read the selected energy table.")
+        assert resolve_owned_design_data_resource(b, name, binding(name), records) == record
+        assert data_record_view(name, record["record"], ref) == "record:" + ref
+        assert resolve_owned_design_data_resource(
+            b, name, binding(name), records + [record]) is None
+        for write in names + ["energy distribution registry"]:
+            assert resolve_owned_design_data_resource(
+                {**b, "runtime_state_writes": [write]}, name, binding(name), records) is None
+        assert resolve_owned_design_data_resource(
+            {**b, "effects": "Update the energy distribution registry every tick"},
+            name, binding(name), records) is None
+        assert resolve_owned_design_data_resource(
+            {**b, "effects": "Update " + ref + " every tick"},
+            name, binding(name), records) is None
+        assert resolve_owned_design_data_resource(
+            {**b, "requirement_id": "req-unrelated"}, name, binding(name), records) is None
+    wrong = "client." + ref
+    assert resolve_owned_design_data_resource(
+        behavior(wrong, owner="req-energy"), wrong, binding(wrong), records) is None
+    missing = "resources_and_ui.data_resources[999]"
+    assert resolve_owned_design_data_resource(
+        behavior(missing, owner="req-energy"), missing, binding(missing), records) is None
+
+
+def test_direct_record_alias_producer_reuses_exact_selected_record(monkeypatch):
+    from minecraft_mod_ai import source_platform_data_compiler
+    from minecraft_mod_ai.host_authored_data_producer import verify_design_source_receipt
+    ref = "resources_and_ui.data_resources[4]"
+    record = {"record_ref": ref, "record": {
+        "kind": "distribution_registry", "owner": "server",
+        "source_requirement_id": "req-power",
+        "purpose": "A static map of energy channels, read-only."}}
+    other = {"record_ref": "resources_and_ui.data_resources[5]", "record": {
+        **record["record"], "purpose": "A completely separate mapping."}}
+    calls = []
+    def author(router, messages, *args, **kwargs):
+        import json
+        payload = json.loads(messages[-1]["content"])
+        assert payload["source_records"] == [record]
+        assert kwargs["fixed_root_kind"] == "map"
+        calls.append(1)
+        return {"root_kind": "map", "root_text": "", "nodes": [
+            {"path": "/channel", "kind": "integer", "text": "8"}]}
+    monkeypatch.setattr(source_platform_data_compiler, "_collect_source_data_pages", author)
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("No duplicate root or alias inference")
+    kwargs = dict(router=NoModel(), callback_params=[], symbols={},
+                  source_records=[record, other], strict_source=True,
+                  allow_source_authoring=True)
+    b1 = behavior(ref, owner="req-power", bid="first", effect="Read the approved mapping.")
+    first = plan_runtime_value(**kwargs, behavior=b1, source_name=ref, binding=binding(ref))
+    alias = "server." + ref
+    b2 = behavior(alias, owner="req-power", bid="second", effect="Read the approved mapping.")
+    second = plan_runtime_value(**kwargs, behavior=b2, source_name=alias,
+                                binding=binding(alias), shared_plan=first,
+                                required_java_type="java.util.Map")
+    assert first["expression"] == second["expression"]
+    assert first["design_source_receipt"]["owned_source_refs"] == [ref]
+    assert second["design_source_receipt"]["owned_source_refs"] == [ref]
+    assert len(calls) == 1
+    verify_design_source_receipt(
+        second, behavior_id=b2["behavior_id"], source_name=alias,
+        source_requirement_id="req-power", original_source_quote=b2["source_quote"],
+        source_records=[record, other])
+    with pytest.raises(ValueError, match="DESIGN_DATA_SOURCE_EVIDENCE_DRIFT"):
+        verify_design_source_receipt(
+            second, behavior_id=b2["behavior_id"], source_name=alias,
+            source_requirement_id="req-power", original_source_quote=b2["source_quote"],
+            source_records=[{**record, "record": {**record["record"], "purpose": "Changed!"}}, other])
+
+def test_materialized_record_ref_reuses_digest_bound_value_without_model():
+    import hashlib
+    import json
+    ref = "resources_and_ui.data_resources[9]"
+    value = {"channel_a": 12, "channel_b": 4}
+    record = {"record_ref": ref, "record": {
+        "kind": "registry", "owner": "server",
+        "source_requirement_id": "req-power",
+        "purpose": "Static mapping of channel ratings.",
+        "source_value": value, "source_value_name": ref,
+        "source_value_origin": "materialized_resource",
+        "source_value_sha256": hashlib.sha256(json.dumps(
+            value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()}}
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Materialized value cannot be sampled again")
+    results = []
+    for name in (ref, "server." + ref):
+        b = behavior(name, owner="req-power", effect="Read the channel ratings.")
+        plan = plan_runtime_value(
+            NoModel(), behavior=b, source_name=name, binding=binding(name),
+            callback_params=[], symbols={}, source_records=[record], strict_source=True,
+            allow_source_authoring=True)
+        assert plan["source_record_ref"] == ref
+        assert plan["provenance"] == "bound_canonical_source_value_unverified"
+        results.append(plan["expression"])
+    assert results[0] == results[1]
+    changed = deepcopy(record)
+    changed["record"]["source_value"]["channel_a"] = 13
+    with pytest.raises(ValueError, match="SOURCE_DATA_MATERIALIZED_DIGEST_MISMATCH"):
+        plan_runtime_value(
+            NoModel(), behavior=b, source_name=name, binding=binding(name),
+            callback_params=[], symbols={}, source_records=[changed], strict_source=True,
+            allow_source_authoring=True)

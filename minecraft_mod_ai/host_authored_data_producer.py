@@ -154,6 +154,13 @@ def produce_requirement_design_data(
     if not callable(getattr(router, "generate_structured_data", None)):
         raise ValueError("DESIGN_DATA_AUTHOR_TRANSPORT_UNAVAILABLE")
     candidates = _owned_data_records(source_records, requirement)
+    from .runtime_data_record_views import direct_record_view, record_reference_from_name
+    direct_ref = record_reference_from_name(source_name)
+    if direct_ref is not None:
+        candidates = [row for row in candidates if direct_record_view(
+            source_name, row["record"], row["record_ref"]) is not None]
+        if len(candidates) != 1:
+            raise ValueError("DESIGN_DATA_EXACT_RECORD_REFERENCE_UNRESOLVED")
     context = {
         "schema": _DATA_SCHEMA,
         "original_source_quote": quote,
@@ -171,9 +178,12 @@ def produce_requirement_design_data(
     ).hexdigest()[:20]
     from .runtime_source_authority import resolve_owned_design_data_resource
     from .runtime_data_record_views import (
-        conversion_table_from_record, declared_literal_table, qualified_registry_view,
+        conversion_table_from_record, declared_literal_table, is_registry_record,
+        qualified_registry_view,
     )
     owned = resolve_owned_design_data_resource(behavior, source_name, None, source_records)
+    if direct_ref is not None and (owned is None or owned["record_ref"] != direct_ref):
+        raise ValueError("DESIGN_DATA_EXACT_RECORD_REFERENCE_UNAUTHORIZED")
     record = owned["record"] if owned is not None else {}
     literal_table = declared_literal_table(source_name, record)
     conversion_table = conversion_table_from_record(record)
@@ -186,7 +196,8 @@ def produce_requirement_design_data(
     if partial_table is not None and required_java_type not in (None, "java.util.Map"):
         raise ValueError("DESIGN_CONVERSION_KEYED_MAP_REQUIRED")
     if (partial_table is not None or literal_table is not None
-            or qualified_registry_view(source_name, record) is not None):
+            or qualified_registry_view(source_name, record) is not None
+            or (direct_ref is not None and is_registry_record(record))):
         root = "map" if required_java_type in (None, "java.util.Map") else _root_for_type(
             router, context, required_java_type, identity)
     else:
@@ -422,9 +433,9 @@ def rebind_requirement_design_data(plan, *, behavior, source_name, source_record
         from .runtime_data_record_views import data_record_view
         owned = resolve_owned_design_data_resource(behavior, source_name, None, source_records)
         if (owned is None or owned["record_ref"] not in fact["owned_source_refs"]
-                or data_record_view(source_name, owned["record"]) is None
-                or data_record_view(source_name, owned["record"])
-                   != data_record_view(old_name, owned["record"])):
+                or data_record_view(source_name, owned["record"], owned["record_ref"]) is None
+                or data_record_view(source_name, owned["record"], owned["record_ref"])
+                   != data_record_view(old_name, owned["record"], owned["record_ref"])):
             raise ValueError("DESIGN_DATA_ALIAS_OWNER_DRIFT")
     rebound = {
         **fact,
@@ -461,6 +472,12 @@ def verify_design_source_receipt(
         raise ValueError("DESIGN_DATA_SOURCE_DIGEST_MISMATCH")
     if source_records is not None:
         owned = _owned_data_records(source_records, source_requirement_id)
+        from .runtime_data_record_views import direct_record_view, record_reference_from_name
+        if record_reference_from_name(source_name) is not None:
+            owned = [row for row in owned if direct_record_view(
+                source_name, row["record"], row["record_ref"]) is not None]
+            if len(owned) != 1:
+                raise ValueError("DESIGN_DATA_EXACT_RECORD_REFERENCE_UNRESOLVED")
         if (fact.get("source_records_sha256") != _sha(owned)
                 or fact.get("owned_source_refs") != sorted(
                     str(row["record_ref"]) for row in owned)):
@@ -473,7 +490,7 @@ def verify_design_source_receipt(
         )
         from .runtime_source_authority import _owned_resource_names_value
         matching = [row["record"] for row in owned
-                    if _owned_resource_names_value(source_name, row["record"])]
+                    if _owned_resource_names_value(source_name, row["record"], row["record_ref"])]
         if len(matching) == 1:
             table = declared_literal_table(source_name, matching[0])
             if table is not None and value != table:
