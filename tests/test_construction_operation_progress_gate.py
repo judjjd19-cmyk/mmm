@@ -1,12 +1,14 @@
 """Guard the production regression: 484405 API candidates, 241 reads, zero nodes."""
 from __future__ import annotations
 
+import pytest
+from jsonschema import Draft202012Validator
+
 from minecraft_mod_ai.construction_operation_choices import (
-    MAX_OPERATION_EVIDENCE_READS,
     operation_context_branches,
     operation_next_schema,
 )
-from minecraft_mod_ai.construction_state import ConstructionState
+from minecraft_mod_ai.construction_state import ConstructionState, PAGE_SIZE
 
 
 def _state():
@@ -45,13 +47,20 @@ def test_operation_selection_does_not_page_global_symbols():
     assert "symbols" in _actions(bind_branches)
 
 
-def test_operation_evidence_has_finite_no_progress_window():
+def test_operation_evidence_cannot_replay_consumed_queries_or_declaration_pages():
     state = _state()
-    for offset in range(MAX_OPERATION_EVIDENCE_READS):
+    for offset in range(6):
         state.requests.add(("symbols", f"symbol_{offset}", 0))
-    assert operation_context_branches(
+    state.lookup_declarations(0)
+    branches = operation_context_branches(
         state, nodes=[], source_units={}, pinned_source="", api_resolution=True,
-    ) == []
+    )
+    assert "declarations" not in _actions(branches)
+    symbol_schema = next(row for row in branches if "symbols" in _actions([row]))
+    validator = Draft202012Validator(symbol_schema)
+    for term in ("symbol_0", "SyMbOl_5"):
+        assert not validator.is_valid({"action": "symbols", "query": term})
+    assert validator.is_valid({"action": "symbols", "query": "new_unread_api"})
 
 
 def test_reconsider_clears_search_window_without_losing_slot_exclusions():
@@ -103,16 +112,32 @@ def test_active_revision_cannot_reselect_identical_revision_forever():
     assert 'call' in _actions(schema['oneOf'])
 
 
-def test_memory_navigation_also_exhausts_same_no_progress_window():
+def test_memory_navigation_requires_recall_before_revisiting_directory_again():
     state = _state()
-    state.operation_reads = MAX_OPERATION_EVIDENCE_READS
-    assert not state.requests
-    assert operation_context_branches(
-        state, nodes=[], source_units={}, pinned_source="", api_resolution=True,
-    ) == []
+    state.operation_reads = 6
     saved = state.export()
     restored = _state()
     restored.restore(saved)
-    assert restored.operation_reads == MAX_OPERATION_EVIDENCE_READS
+    assert restored.operation_reads == 6
     restored.reconsider_operation()
     assert restored.operation_reads == 0
+
+    memory = state.memory
+    memory.remember("source", "declared-source", 0, {
+        "source": [{"signature": f"record_{i}"} for i in range(PAGE_SIZE * 3)],
+    })
+    def visible():
+        return operation_context_branches(
+            state, nodes=[], source_units={}, pinned_source="", api_resolution=True,
+        )
+    memory.select_index(PAGE_SIZE)
+    memory.select_index(0)
+    memory.select_index(PAGE_SIZE)
+    assert "memory_index" not in _actions(visible())
+    assert "recall" in _actions(visible())
+    with pytest.raises(ValueError, match="CONSTRUCTION_MEMORY_INDEX_INVALID"):
+        memory.select_index(0)
+    record = next(row["evidence_id"] for row in memory.catalogue()["records"] if not row["active"])
+    memory.recall(record)
+    assert "memory_index" in _actions(visible())
+    assert memory.records[record]["record"]["signature"] == f"record_{PAGE_SIZE}"

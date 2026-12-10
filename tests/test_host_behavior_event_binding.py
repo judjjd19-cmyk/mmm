@@ -16,23 +16,15 @@ class EventSelector:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         task = json.loads(messages[-1]["content"])
         self.calls.append((data_name, task, parameters))
-        if data_name == "select_verified_fabric_event_index":
-            return {"event_binding": "UNBOUND"}
-        if data_name == "select_verified_fabric_event_owner":
-            return {"event_owner": "test.LifecycleEvents"}
-        if data_name == "select_verified_fabric_event":
-            return {"event_binding": "UNBOUND"}
-        if data_name == "select_verified_fabric_event_owner_alternative_1":
-            assert "test.LifecycleEvents" not in [
-                row["event_owner"] for row in task["verified_event_groups"]]
-            assert task["rejected_event_owners"] == [{
-                "event_owner": "test.LifecycleEvents",
-                "reason": "No event within the selected owner can observe this trigger.",
-            }]
-            return {"event_owner": "test.TickEvents"}
-        if data_name == "select_verified_fabric_event_alternative_1":
-            return {"event_binding": "test.TickEvents#END_LEVEL_TICK"}
-        raise AssertionError("unexpected model request " + data_name)
+        assert data_name == "select_verified_fabric_event_index"
+        offered = parameters["properties"]["event_binding"]["enum"]
+        assert set(offered) == {
+            "UNBOUND", "test.LifecycleEvents#AFTER_SAVE", "test.TickEvents#END_LEVEL_TICK",
+            "test.ItemEvents#USE",
+        }
+        assert task["trigger"] == "A repeating world-time condition"
+        assert all(row["inputs"] and row["result"] == "void" for row in task["verified_hook_index"])
+        return {"event_binding": "test.TickEvents#END_LEVEL_TICK"}
 
 
 def _event(owner, name):
@@ -42,7 +34,7 @@ def _event(owner, name):
             "return_type": "void"}
 
 
-def test_event_owner_search_recovers_from_first_group_unbound():
+def test_complete_hook_index_can_select_tick_after_unrelated_owner():
     router = EventSelector()
     behavior = {"behavior_id": "season-calendar", "trigger": "A repeating world-time condition",
                 "intent": "Check a periodic world-state transition"}
@@ -54,9 +46,6 @@ def test_event_owner_search_recovers_from_first_group_unbound():
     assert result is candidate
     assert [name for name, _, _ in router.calls] == [
         "select_verified_fabric_event_index",
-        "select_verified_fabric_event_owner", "select_verified_fabric_event",
-        "select_verified_fabric_event_owner_alternative_1",
-        "select_verified_fabric_event_alternative_1",
     ]
 
 
@@ -99,34 +88,27 @@ def test_global_index_recovers_time_tick_without_wrong_owner_selection():
     assert len(router.calls) == 1
 
 
-def test_unbound_owner_is_search_uncertainty_not_absence_of_all_hooks():
-    class DecliningOwner:
+@pytest.mark.parametrize("decision", ["UNBOUND", "Invented#NOT_INSPECTED"])
+def test_global_index_failure_does_not_invent_or_fall_back_to_an_arbitrary_hook(decision):
+    class DecliningIndex:
         def __init__(self):
             self.calls = []
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.calls.append(data_name)
-            if data_name == "select_verified_fabric_event_index":
-                return {"event_binding": "UNBOUND"}
-            if data_name == "select_verified_fabric_event_owner":
-                return {"event_owner": "UNBOUND"}
-            if data_name == "select_verified_fabric_event":
-                # A real owner was chosen from inspected callback inputs.
-                return {"event_binding": "test.TickEvents#END_LEVEL_TICK"}
-            raise AssertionError(data_name)
+            assert data_name == "select_verified_fabric_event_index"
+            assert "test.TickEvents#END_LEVEL_TICK" in parameters["properties"]["event_binding"]["enum"]
+            return {"event_binding": decision}
 
-    router = DecliningOwner()
-    usable = _event("test.TickEvents", "END_LEVEL_TICK")
-    lifecycle = _event("test.LifecycleEvents", "AFTER_SAVE")
-    lifecycle["parameters"] = []
-    result = select_behavior_callback(
-        router, {"behavior_id": "arbitrary-world-trigger",
-                 "trigger": "World condition reaches threshold"},
-        [lifecycle, usable],
-    )
-    assert result is usable
-    assert router.calls == [
-        "select_verified_fabric_event_index",
-        "select_verified_fabric_event_owner",
-        "select_verified_fabric_event",
-    ]
+    router = DecliningIndex()
+    with pytest.raises(HostEventBindingError, match="World condition reaches threshold") as failed:
+        select_behavior_callback(
+            router, {"behavior_id": "arbitrary-world-trigger", "trigger": "World condition reaches threshold"},
+            [_event("test.LifecycleEvents", "AFTER_SAVE"), _event("test.TickEvents", "END_LEVEL_TICK")],
+        )
+    report = json.loads(failed.value.failed_response)
+    assert report["event_binding"] == decision
+    if decision == "UNBOUND":
+        assert report["inspected_callback_count"] == 2
+        assert report["source_occurrence_required"] is True
+    assert router.calls == ["select_verified_fabric_event_index"]

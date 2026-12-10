@@ -56,23 +56,31 @@ def test_void_parameter_is_excluded_before_sampling_type_metadata():
 def test_cancelled_event_selection_preserves_accepted_local_and_returns_to_authoring():
     @structured_values
     class Coder:
-        steps = iter(["local", "register", "complete"])
+        steps = iter(["local", "register", "complete", "complete"])
+        completion_prompts = []
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name.endswith("_kind"):
-                return {"op": next(self.steps)}
+                selection = next(self.steps)
+                if selection == "complete":
+                    self.completion_prompts.append(json.loads(messages[-1]["content"]))
+                    assert "complete" not in parameters["properties"]["op"]["enum"]
+                return {"op": selection}
             if data_name.endswith("_register"):
                 return {"event_id": "@cancel"}
             return {"type": "int"}
 
         def value_answer(self, role, messages, *, data_name, source_frame):
             return source_frame["prefix"] + "3" + source_frame["suffix"]
-    builder = _builder(Coder())
+    coder = Coder()
+    builder = _builder(coder)
     # Cancellation preserves earlier work, but does not certify a no-op
     # registrar as implemented. The model must supply a real activation.
     body = []
-    with pytest.raises(Exception, match="complete"):
+    with pytest.raises(RuntimeError, match="INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS"):
         builder.author_block(builder.member, builder.scope, [], body=body)
+    assert len(coder.completion_prompts) == 2
+    assert "COMPLETION_BEFORE_IMPLEMENTATION" in coder.completion_prompts[1]["semantic_diagnostic"]
     assert len(body) == 1 and body[0]["op"] == "local" and body[0]["value"] == "3"
     assert builder.scope["locals"] == [{"name": body[0]["name"], "type": "int"}]
     assert len(builder.program["members"]) == 1

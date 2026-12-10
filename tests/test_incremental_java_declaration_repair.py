@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+
+from incremental_value_model import structured_values
 
 from test_incremental_java_dependency_repair import _setup, _repair
 from test_incremental_java_render import _java, _field
@@ -109,12 +113,13 @@ def test_unknown_record_component_type_can_be_corrected_without_replacing_the_re
 def test_class_completion_can_add_its_missing_interface_override(tmp_path):
     nested = {"id": "nested", "owner": "Demo", "kind": "class", "name": "Listener", "body": [],
               "purpose": "Run an action", "behavior": {},
-              "metadata": {"visibility": "private", "static": True, "superclass": "", "interfaces": ["Runnable"]}}
+              "metadata": {"visibility": "private", "static": True, "superclass": "", "interfaces": ["java.util.function.IntSupplier"]}}
     data = _with_members([], [nested])
     data[3]["symbols"].update({
-        "java.lang.Runnable": {"kind": "CLASS", "owner": "java.lang.Runnable", "access": 0x601},
-        "java.lang.Runnable#run()": {"kind": "METHOD", "owner": "java.lang.Runnable", "name": "run",
-                                     "return_type": "void", "parameters": [], "access": 0x401}})
+        "java.util.function.IntSupplier": {"kind": "CLASS", "owner": "java.util.function.IntSupplier", "access": 0x601},
+        "java.util.function.IntSupplier#getAsInt()": {
+            "kind": "METHOD", "owner": "java.util.function.IntSupplier", "name": "getAsInt",
+            "return_type": "int", "parameters": [], "access": 0x401}})
     data[3]["incremental_state"].pop("api", None)
     from minecraft_mod_ai.incremental_java_author import IncrementalJavaBuilder
     source, _ = IncrementalJavaBuilder(None, data[2], data[4], data[3], data[5], data[1]).render()
@@ -122,6 +127,7 @@ def test_class_completion_can_add_its_missing_interface_override(tmp_path):
     failed = _java(tmp_path, data[0])
     assert failed.returncode != 0 and "does not override abstract method" in failed.stderr
 
+    @structured_values
     class Coder:
         declared = False
 
@@ -132,7 +138,26 @@ def test_class_completion_can_add_its_missing_interface_override(tmp_path):
             if task["current_member"]["kind"] == "class" and not self.declared:
                 self.declared = True
                 return {"op": "override"}
+            if task["current_member"]["kind"] == "method":
+                return {"op": "return"}
             return {"op": "complete"}
+
+        def value_answer(self, role, messages, *, data_name, source_frame):
+            return source_frame["prefix"] + "7" + source_frame["suffix"]
+
     source, program = _repair(Coder(), data, failed.stderr)
-    assert program["members"][-1]["name"] == "run"
-    assert _java(tmp_path, source).returncode == 0
+    assert program["members"][-1]["name"] == "getAsInt"
+    compiled = _java(tmp_path, source, """
+class Harness {
+    public static void main(String[] args) throws Exception {
+        var ctor = Class.forName("sample.Demo$Listener").getDeclaredConstructor();
+        ctor.setAccessible(true);
+        var listener = (java.util.function.IntSupplier) ctor.newInstance();
+        if (listener.getAsInt() != 7) throw new AssertionError("wrong override result");
+    }
+}
+""")
+    assert compiled.returncode == 0, compiled.stderr
+    runtime = subprocess.run([shutil.which("java"), "-cp", str(tmp_path), "sample.Harness"],
+                             text=True, capture_output=True, check=False, timeout=30)
+    assert runtime.returncode == 0, runtime.stderr
