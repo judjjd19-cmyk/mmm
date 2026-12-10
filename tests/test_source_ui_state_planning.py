@@ -504,3 +504,40 @@ def test_finalized_ui_action_is_real_owner_of_shared_source_envelope():
     action_row["state_reads"] = []
     with pytest.raises(ValueError, match="FINALIZED_OWNER_DRIFT"):
         validate_owned_source_remainders(stale, package="demo")
+
+
+
+def test_stale_attached_owner_without_checkpoint_keeps_worksheet_authority(monkeypatch):
+    from contextlib import nullcontext
+    from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
+    from minecraft_mod_ai.construction_planner import WORKSHEET_OCCURRENCES, WORKSHEET_STATE_AUTHORITY
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+
+    original, record = fixture()
+    base = deepcopy(original.request_scope["behavior_requirements"][0])
+    owner = base["behavior_id"]
+    key = action_record_identity(record)
+    original.request_scope[WORKSHEET_OCCURRENCES] = {"feature": [{"concern": "resources_and_ui.interactions", "record": {"trigger": record["trigger"]}}]}
+    original.request_scope[WORKSHEET_STATE_AUTHORITY] = {"variables": [{"name": "known"}]}
+    original.request_scope["requested_prompt"] = base["source_quote"]
+    plan = deepcopy(original)
+    plan.request_scope["behavior_requirements"][0]["state_reads"] = ["wrong old state"]
+    plan.request_scope[PLAN_KEY] = {key: {
+        "behavior_id": owner, "event": source_ui_callback(record, package="demo"),
+        "record_sha256": "old", "decisions": []}}
+    class Checkpoint:
+        def claim(self):
+            return nullcontext()
+        def load(self, requirement):
+            return None
+    monkeypatch.setattr("minecraft_mod_ai.construction_behavior_checkpoint.BehaviorPlanningCheckpoint",
+                        lambda *args: Checkpoint())
+    def author(local, router, *, checkpoint):
+        assert local["requirements"] == [original.request_scope["requirements"][0]]
+        for name in ("requested_prompt", WORKSHEET_OCCURRENCES, WORKSHEET_STATE_AUTHORITY):
+            assert local[name] == original.request_scope[name]
+        return (BehaviorRequirement(**base),)
+    monkeypatch.setattr("minecraft_mod_ai.construction_planner.author_behavior_requirements", author)
+    restored = recover_source_ui_behavior_scope(None, plan, package="demo")
+    assert restored.request_scope["behavior_requirements"][0] == BehaviorRequirement(**base).to_dict()
+    assert restored.request_scope[PLAN_KEY] == {}

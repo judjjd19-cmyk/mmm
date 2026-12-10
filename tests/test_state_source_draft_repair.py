@@ -240,3 +240,32 @@ def test_unresolved_remainder_without_late_owner_is_not_a_state_producer():
     plan = AuthoredPlan("Plant", "Design", structured_sections=sections, request_scope=scope)
     fixed = bind_source_draft_accesses(plan, None)
     assert fixed.request_scope["behavior_requirements"] == [raw]
+
+
+
+def test_legacy_raw_access_restored_before_state_and_source_reconciliation():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    from minecraft_mod_ai.construction_source_remainders import _eligible_remainder
+    from minecraft_mod_ai.state_source_draft_repair import restore_source_draft_remainders
+
+    sections, scope = fixture()
+    sections = repair_source_state_drafts(sections, scope)
+    raw = BehaviorRequirement("legacy-raw", "crop", "Original text", "Original text",
+                              "", "Original text", ("current_season",), (),
+                              "source_preserved_unresolved").to_dict()
+    unknown = {**raw, "behavior_id": "unknown-raw", "state_reads": ["foreign_state"]}
+    actual = BehaviorRequirement("real", "crop", "Plant seed", "Original text",
+                                 "Player uses a seed", "Plant seed",
+                                 ("current_season",)).to_dict()
+    scope["behavior_requirements"] = [raw, unknown, actual]
+    plan = AuthoredPlan("Original text", "Design", structured_sections=sections,
+                        request_scope=scope)
+    before = deepcopy(plan.to_dict())
+    fixed = restore_source_draft_remainders(plan)
+    rows = fixed.request_scope["behavior_requirements"]
+    assert _eligible_remainder(BehaviorRequirement(**rows[0]))
+    assert rows[1:] == [unknown, actual]
+    assert fixed.structured_sections == sections
+    assert plan.to_dict() == before
+    assert restore_source_draft_remainders(fixed) is fixed

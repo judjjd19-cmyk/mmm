@@ -444,7 +444,10 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
             attached.setdefault(parent, set()).add(owner)
     if attached:
         from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
-        from .construction_planner import author_behavior_requirements
+        from .construction_planner import (
+            author_behavior_requirements, WORKSHEET_OCCURRENCES,
+            WORKSHEET_STATE_AUTHORITY,
+        )
         checkpoint = BehaviorPlanningCheckpoint(scope, router)
         with checkpoint.claim():
             for parent, wanted in attached.items():
@@ -453,8 +456,17 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
                 if baseline is None:
                     # No cached original exists. Re-author only this original
                     # requirement; do not offer the stale UI graph as evidence.
-                    local = {"requirements": [requirement],
-                             "requested_prompt": scope.get("requested_prompt")}
+                    # The checkpoint may be absent after a source-provenance
+                    # upgrade. Keep the same approved authority when restoring
+                    # one owner; otherwise a legitimate worksheet quote can
+                    # be rejected again as foreign to the original language.
+                    local = {
+                        key: deepcopy(scope[key]) for key in (
+                            "requested_prompt", WORKSHEET_OCCURRENCES,
+                            WORKSHEET_STATE_AUTHORITY,
+                        ) if key in scope
+                    }
+                    local["requirements"] = [requirement]
                     baseline = author_behavior_requirements(local, router, checkpoint=checkpoint)
                 original = {row.behavior_id: row.to_dict() for row in baseline}
                 if not wanted <= original.keys():

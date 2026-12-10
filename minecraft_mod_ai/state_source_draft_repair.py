@@ -247,44 +247,64 @@ def assert_source_draft_owners(sections, scope, owners):
             raise ValueError("STATE_SOURCE_DRAFT_OWNER_UNBOUND: " + ref)
 
 
-def bind_source_draft_accesses(plan, router):
-    """Carry source-required state accesses into the actual behavior ABI."""
-    from dataclasses import replace
-    from .construction_ownership import assign_behavior_records
+def _source_draft_records(sections):
+    grouped = {}
+    for concern, index, row in _rows(sections):
+        if SOURCE_DRAFT in row:
+            grouped.setdefault(row["source_requirement_id"], []).append({
+                "record_ref": f"state_model.{concern}[{index}]", "record": row})
+    return grouped
 
-    records = [(f"state_model.{concern}[{index}]", row)
-               for concern, index, row in _rows(plan.structured_sections)
-               if SOURCE_DRAFT in row]
-    if not records:
+
+def restore_source_draft_remainders(plan):
+    """Undo only legacy permissions copied onto a non-executable raw envelope.
+
+    Run before any state/registry inference. The immutable worksheet draft
+    remains the authority for these accesses, and is not consumed here.
+    """
+    from dataclasses import replace
+
+    grouped = _source_draft_records(plan.structured_sections)
+    if not grouped:
         return plan
     scope = deepcopy(plan.request_scope)
-    behaviors = scope.get("behavior_requirements", ())
-    grouped = {}
-    for ref, row in records:
-        grouped.setdefault(row["source_requirement_id"], []).append({
-            "record_ref": ref, "record": row})
-    by_id = {row["behavior_id"]: row for row in behaviors}
-    for owner, items in grouped.items():
-        # A previously saved raw remainder may contain precisely the
-        # state accesses that this function used to attach too early.
-        # Recover the original envelope only when those accesses can
-        # all be accounted for by the immutable deferred draft records.
+    changed = False
+    for row in scope.get("behavior_requirements", ()):
+        items = grouped.get(row.get("requirement_id"))
+        if not items or row.get("source_status") != "source_preserved_unresolved":
+            continue
         required_by_field = {
             field: {name for item in items for name in item["record"][SOURCE_DRAFT][required]}
             for field, required in (("state_reads", "required_state_reads"),
                                     ("state_writes", "required_state_writes"))
         }
-        owned = [row for row in behaviors if row.get("requirement_id") == owner]
-        for row in owned:
-            if (row.get("source_status") == "source_preserved_unresolved"
-                    and not row.get("trigger") and not row.get("event_binding")
-                    and not row.get("runtime_state_reads") and not row.get("runtime_state_writes")
-                    and str(row.get("intent") or "").strip() == str(row.get("source_quote") or "").strip()
-                    and str(row.get("effects") or "").strip() == str(row.get("source_quote") or "").strip()
-                    and all(set(row.get(field) or ()) <= names
-                            for field, names in required_by_field.items())):
-                for field in required_by_field:
+        if (not row.get("trigger") and not row.get("event_binding")
+                and not row.get("runtime_state_reads") and not row.get("runtime_state_writes")
+                and str(row.get("intent") or "").strip() == str(row.get("source_quote") or "").strip()
+                and str(row.get("effects") or "").strip() == str(row.get("source_quote") or "").strip()
+                and all(set(row.get(field) or ()) <= names
+                        for field, names in required_by_field.items())):
+            for field in required_by_field:
+                if row.get(field):
                     row[field] = []
+                    changed = True
+    return replace(plan, request_scope=scope) if changed else plan
+
+
+def bind_source_draft_accesses(plan, router):
+    """Carry source-required state accesses into the actual behavior ABI."""
+    from dataclasses import replace
+    from .construction_ownership import assign_behavior_records
+
+    plan = restore_source_draft_remainders(plan)
+    grouped = _source_draft_records(plan.structured_sections)
+    if not grouped:
+        return plan
+    scope = deepcopy(plan.request_scope)
+    behaviors = scope.get("behavior_requirements", ())
+    by_id = {row["behavior_id"]: row for row in behaviors}
+    for owner, items in grouped.items():
+        owned = [row for row in behaviors if row.get("requirement_id") == owner]
         candidates = [row for row in owned
                       if row.get("source_status", "grounded") == "grounded"]
         if not candidates:
