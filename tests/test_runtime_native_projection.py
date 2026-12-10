@@ -129,3 +129,21 @@ def test_inventory_does_not_guess_missing_or_ambiguous_recipe_source():
     symbols = abi()
     symbols.pop(STACK + "#getCount")
     assert inventory_ingredient_snapshot(b, name, params(), symbols, recipes(), None) is None
+
+@pytest.mark.parametrize("name", [
+    "clicked block identifier and stone predicate",
+    "target block key and check stone",
+    "stone type test with selected block identity",
+])
+def test_native_projection_is_independent_of_source_sentence(name):
+    b = behavior(name, "Player clicks stone", "Read the targeted block.")
+    plan = target_tile_snapshot(b, name, params(), abi(), None)
+    assert plan is not None
+    assert plan["key_types"] == {"block_id": "java.lang.String", "is_stone": "boolean"}
+    assert ".getBlock() == " + BLOCKS + ".STONE" in plan["expression"]
+
+
+def test_projection_does_not_drop_unrelated_source_fields():
+    name = "clicked block identifier and stone predicate and player inventory"
+    b = behavior(name, "Player clicks stone", "Read the targeted block.")
+    assert target_tile_snapshot(b, name, params(), abi(), None) is None

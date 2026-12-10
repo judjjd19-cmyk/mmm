@@ -406,3 +406,66 @@ def test_state_binding_cache_cannot_redirect_declared_state(tmp_path, monkeypatc
     assert behavior["state_reads"] == ["credits"]
     assert behavior.get("runtime_state_reads", []) == []
     assert "credits" not in resolved.request_scope["behavior_state_bindings"]
+
+def test_writer_declared_before_lexically_earlier_alias(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    p = plan(reads=["Charge"], writes=["charge"])
+    router = BindingRouter(new_state_decisions())
+    result = reconcile_behavior_state(router, p)
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["state_reads"] == row["state_writes"] == ["charge"]
+    assert not row.get("runtime_state_reads")
+    assert len(router.calls) == 3
+    replay = reconcile_behavior_state(BindingRouter(), p)
+    assert replay.to_dict() == result.to_dict()
+
+
+def test_existing_runtime_alias_is_restored_without_model():
+    p = plan(variables=[variable("work_progress", "int") | {"owner": "block"}])
+    behavior = p.request_scope["behavior_requirements"][0]
+    ref = "block.work_progress"
+    behavior["runtime_state_reads"] = [ref]
+    p.request_scope["behavior_state_bindings"] = {
+        ref: {"original_name": ref, "binding": "world_state", "observation": ref,
+              "semantic_status": "host_classified_unbound_read"},
+    }
+    router = BindingRouter()
+    result = reconcile_behavior_state(router, p)
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["state_reads"] == ["work_progress"]
+    assert row["runtime_state_reads"] == []
+    assert result.request_scope["behavior_state_bindings"][ref]["binding"] == "canonical_state"
+    assert router.calls == []
+
+
+def test_qualified_field_declares_exact_owner_and_reuses_field():
+    p = plan(reads=["WorkProgress"], writes=["block.work_progress"])
+    router = BindingRouter([{"binding": "new_scalar_state"}, {"type": "int"},
+                            {"unit": "steps"}, {"default": "0"}, {"domain": "nonnegative"}])
+    result = reconcile_behavior_state(router, p)
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["state_reads"] == row["state_writes"] == ["work_progress"]
+    fields = result.structured_sections["state_model"]["specification"]["variables"]
+    assert fields[-1] == {"name": "work_progress", "owner": "block", "type": "int",
+                          "unit": "steps", "default": "0", "domain": "nonnegative"}
+
+
+def test_qualified_field_cannot_select_same_name_on_other_scope():
+    from minecraft_mod_ai.construction_behavior_state import _canonical_targets
+    fields = [variable("work_progress", "int") | {"owner": "player"}]
+    assert _canonical_targets("block.work_progress", fields) == ()
+    assert _canonical_targets("player.work_progress", fields) == ("work_progress",)
+
+
+def test_pinned_runtime_observation_is_not_promoted():
+    p = plan()
+    row = p.request_scope["behavior_requirements"][0]
+    row["runtime_state_reads"] = ["credits"]
+    p.request_scope["behavior_state_bindings"] = {
+        "credits": {"original_name": "credits", "binding": "world_state",
+                    "observation": "credits", "semantic_status": "host_classified_unbound_read",
+                    "verified_symbol_ref": "actual:live:getCredits"},
+    }
+    result = reconcile_behavior_state(BindingRouter(), p)
+    assert result.request_scope["behavior_requirements"][0]["runtime_state_reads"] == ["credits"]
+    assert result.request_scope["behavior_requirements"][0]["state_reads"] == []

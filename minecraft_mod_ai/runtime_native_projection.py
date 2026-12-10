@@ -30,10 +30,13 @@ _REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
 _IDS = {"net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceLocation"}
 _ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 _JAVA_IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
-_TARGET = re.compile(
-    r"^target\s+tile\s+id\s+and\s+whether\s+it\s+is\s+an?\s+([a-z _-]+)$",
-    re.IGNORECASE,
-)
+# Roles describe the projection, not a particular sentence or game feature.
+_TARGET_ROLES = {"target", "targeted", "clicked", "selected"}
+_POSITION_ROLES = {"tile", "block", "position", "coordinate", "coordinates"}
+_ID_ROLES = {"id", "identifier", "identity", "key"}
+_PREDICATE_ROLES = {"whether", "predicate", "matches", "flag", "test", "check", "is"}
+_PROJECTION_WORDS = (_TARGET_ROLES | _POSITION_ROLES | _ID_ROLES | _PREDICATE_ROLES
+                     | {"it", "its", "type", "at", "with", "for", "that"})
 # Platform vocabulary, not an authored game's identifier. All selected
 # constants must actually occur in the target version's Blocks ABI.
 _VANILLA_BLOCK_TERMS = {"tilled soil": "farmland"}
@@ -118,20 +121,40 @@ class _NativeProjectionAbi:
 
 def target_tile_snapshot(behavior, name, params, symbols, required_type, planner=None):
     """Read the actual clicked world position and a checked native block test."""
-    match = _TARGET.fullmatch(name.strip())
-    if (not match or required_type not in (None, "java.util.Map")
+    if (required_type not in (None, "java.util.Map")
             or name in (behavior.get("runtime_state_writes") or ())):
         return None
-    noun = " ".join(match[1].casefold().replace("-", " ").replace("_", " ").split())
-    noun = noun.removesuffix(" tile")
-    platform_name = _VANILLA_BLOCK_TERMS.get(noun, noun)
+    # Discover the complete projection from atomic roles and an inspected
+    # native constant. No magic source sentence, user feature name or
+    # prompt-specific item is an implementation contract.
+    words = observation_words(name)
+    raw_words = set(re.findall(r"[a-z0-9]+", name.casefold()))
+    if not (words & _TARGET_ROLES and words & _POSITION_ROLES
+            and words & _ID_ROLES and (words | raw_words) & _PREDICATE_ROLES):
+        return None
+    wanted = words - _PROJECTION_WORDS
+    if not wanted:
+        return None
     trigger = observation_words(behavior.get("trigger", ""))
-    if not (observation_words(noun) <= trigger or observation_words(platform_name) <= trigger):
-        return None
-    field = platform_name.upper().replace(" ", "_")
-    if not _JAVA_IDENT.fullmatch(field):
-        return None
     abi = _NativeProjectionAbi(params, symbols, planner)
+    matches = set()
+    for (owner, field), rows in abi.index.items():
+        if owner != _BLOCKS or not isinstance(field, str) or not _JAVA_IDENT.fullmatch(field):
+            continue
+        if not any(row.get("kind") == "FIELD" and row.get("return_type") == _BLOCK
+                   for _, row in rows):
+            continue
+        platform_name = field.casefold().replace("_", " ")
+        terms = [platform_name, *(alias for alias, target in _VANILLA_BLOCK_TERMS.items()
+                                  if target == platform_name)]
+        for noun in terms:
+            domain = observation_words(noun) - _POSITION_ROLES
+            if domain == wanted and (domain <= trigger
+                                     or observation_words(platform_name) <= trigger):
+                matches.add((field, noun))
+    if len(matches) != 1:
+        return None
+    field, noun = next(iter(matches))
     level, hit = abi.receiver(_LEVEL), abi.receiver(_HIT)
     if level is None or hit is None:
         return None
@@ -151,10 +174,11 @@ def target_tile_snapshot(behavior, name, params, symbols, required_type, planner
     dimension = f"{level['name']}.dimension().{identifier['name']}().toString()"
     block = f"{level['name']}.getBlockState({pos}).getBlock()"
     predicate_key = "is_" + noun.replace(" ", "_")
+    identity_key = "tile_id" if "tile" in words else "block_id"
     expression = (
-        f'java.util.Map.of("tile_id", {dimension} + ":" + {pos}.asLong(), '
+        f'java.util.Map.of("{identity_key}", {dimension} + ":" + {pos}.asLong(), '
         f'"{predicate_key}", {block} == {_BLOCKS}.{field})')
-    return abi.plan(expression, {"tile_id": "java.lang.String", predicate_key: "boolean"},
+    return abi.plan(expression, {identity_key: "java.lang.String", predicate_key: "boolean"},
                     [], native_projection="clicked_dimension_position_and_block")
 
 

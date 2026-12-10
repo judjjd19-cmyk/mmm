@@ -34,15 +34,33 @@ def _identifier_parts(value):
     return tuple(re.findall(r"[^\W_]+", spaced.casefold()))
 
 
+def _explicit_state_identity(reference):
+    """A qualified state path is an owner and a stable field, never prose.
+
+    The owner vocabulary is the same contract exposed to the callback
+    compiler. In particular a block field is not a world-wide scalar.
+    """
+    from .structured_state_runtime import CALLBACK_STATE_REACHABLE_SCOPES
+    match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)[.:]([A-Za-z_][A-Za-z0-9_]{0,127})",
+                         str(reference))
+    if match and match[1] in CALLBACK_STATE_REACHABLE_SCOPES:
+        return match[1], match[2]
+    return None
+
+
 def _canonical_targets(reference, variables):
     parts = _identifier_parts(reference)
     if not parts:
         return ()
     matches = set()
+    qualified = _explicit_state_identity(reference)
     for row in variables:
         name = _identifier_parts(row["name"])
         owner = _identifier_parts(row.get("owner", ""))
-        if parts == name or (owner and parts == owner + name):
+        if qualified:
+            if row.get("owner") == qualified[0] and name == _identifier_parts(qualified[1]):
+                matches.add(row["name"])
+        elif parts == name or (owner and parts == owner + name):
             matches.add(row["name"])
     return tuple(sorted(matches))
 
@@ -124,6 +142,9 @@ def _validate_replayed_binding(reference, binding, variables):
             raise ValueError("BEHAVIOR_STATE_NEW_SCALAR_INVALID: " + reference)
         if not _valid_state_owner(row.get("owner")):
             raise ValueError("BEHAVIOR_STATE_OWNER_CONTROL_LABEL: " + reference)
+        qualified = _explicit_state_identity(reference)
+        if qualified is not None and (row.get("owner"), row.get("name")) != qualified:
+            raise ValueError("BEHAVIOR_STATE_QUALIFIED_OWNER_DRIFT: " + reference)
     elif kind == "registry_collection":
         if not isinstance(binding.get("producer"), dict):
             raise ValueError("REGISTRY_COLLECTION_STATE_OWNER_DRIFT: " + reference)
@@ -176,7 +197,8 @@ def _choose_group(router, fields, context):
 
 def _choose_verified_owner(router, schema, context, row, variables):
     """Choose a known runtime scope; never ask for an unconstrained label."""
-    owners = ["server", "player", "world", "entity"]
+    from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
+    owners = list(dict.fromkeys(["server", "player", "world", "entity", *CALLBACK_STATE_SCOPE_CHOICES]))
     for variable in variables:
         owner = variable.get("owner")
         if _valid_state_owner(owner) and owner not in owners:
@@ -189,7 +211,9 @@ def _choose_verified_owner(router, schema, context, row, variables):
 
 def _declare_missing_scalar(router, name, context, variables):
     """Compile one host-owned scalar declaration from verified field decisions."""
-    target_name = (name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
+    qualified = _explicit_state_identity(name)
+    target_name = (qualified[1] if qualified is not None else
+                   name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
                    else "state_" + hashlib.sha256(name.encode()).hexdigest()[:20])
     if target_name in {row["name"] for row in variables}:
         raise ValueError("BEHAVIOR_STATE_IDENTIFIER_COLLISION: " + name)
@@ -198,15 +222,21 @@ def _declare_missing_scalar(router, name, context, variables):
     from .registry_projection_contract import collection_type
     if collection_type(name, None):
         schema["type"] = {"type": "string", "enum": ["list"]}
-    owners = ["server", "player", "world", "entity"]
+    from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
+    owners = list(dict.fromkeys(["server", "player", "world", "entity", *CALLBACK_STATE_SCOPE_CHOICES]))
     for variable in variables:
         owner = variable.get("owner")
         if _valid_state_owner(owner) and owner not in owners:
             owners.append(owner)
-    row.update(_choose_group(router, {
-        "owner": {**schema["owner"], "enum": owners},
-        "type": schema["type"],
-    }, {**context, "fixed_variable": row, "permitted_owners": owners}))
+    if qualified is not None:
+        row["owner"] = qualified[0]
+        row["type"] = _choose(router, "type", schema["type"],
+                              {**context, "fixed_variable": row})
+    else:
+        row.update(_choose_group(router, {
+            "owner": {**schema["owner"], "enum": owners},
+            "type": schema["type"],
+        }, {**context, "fixed_variable": row, "permitted_owners": owners}))
     row.update(_choose_group(router, {
         "unit": schema["unit"],
         "default": state_variable_default_schema(row["type"]),
@@ -349,6 +379,48 @@ def _migrate_legacy_native_scalars(scope, sections):
     return removed
 
 
+def _restore_declared_runtime_aliases(scope, variables):
+    """Promote only provisional observations with exact declared identities.
+
+    This uses the canonical field table, not a model's similar-sounding
+    label. Pinned native observations and native owner fields remain live.
+    """
+    bindings = scope.get("behavior_state_bindings", {})
+    known = {row["name"] for row in variables}
+    changed = False
+    for behavior in scope.get("behavior_requirements", ()):
+        for field, runtime_field in (("state_reads", "runtime_state_reads"),
+                                     ("state_writes", "runtime_state_writes")):
+            canonical = list(behavior.get(field, ()))
+            remaining = []
+            for name in behavior.get(runtime_field, ()):
+                prior = bindings.get(name)
+                provisional = (isinstance(prior, dict)
+                               and prior.get("binding") == "world_state"
+                               and prior.get("semantic_status") == "host_classified_unbound_read"
+                               and not prior.get("verified_symbol_ref"))
+                if provisional and not _runtime_owned_state_reference(name):
+                    targets = _canonical_targets(name, variables)
+                    if len(targets) > 1:
+                        raise ValueError("BEHAVIOR_STATE_CANONICAL_IDENTIFIER_AMBIGUOUS: " + name)
+                    if len(targets) == 1:
+                        prior = {"original_name": name, "binding": "canonical_state",
+                                 "state_name": targets[0],
+                                 "semantic_status": "host_verified_identifier_match"}
+                        bindings[name] = prior
+                if (isinstance(prior, dict) and prior.get("binding") == "canonical_state"
+                        and prior.get("state_name") in known
+                        and not _runtime_owned_state_reference(name)):
+                    canonical.append(prior["state_name"])
+                    changed = True
+                else:
+                    remaining.append(name)
+            if len(remaining) != len(behavior.get(runtime_field, ())):
+                behavior[field] = list(dict.fromkeys(canonical))
+                behavior[runtime_field] = remaining
+    return changed
+
+
 def reconcile_behavior_state(router, plan):
     """Return a resolved plan; never mutate the saved user design in place.
 
@@ -393,7 +465,7 @@ def reconcile_behavior_state(router, plan):
     # exact canonical owner has been accepted. Normalize that reference using
     # the audited binding before the no-unresolved-state fast return. Never
     # guess a canonical owner solely from a similar native observation name.
-    restored_canonical = False
+    restored_canonical = _restore_declared_runtime_aliases(scope, variables)
     saved_bindings = scope.get("behavior_state_bindings", {})
     for behavior in behaviors:
         for field, runtime_field in (("state_reads", "runtime_state_reads"),
@@ -428,7 +500,7 @@ def reconcile_behavior_state(router, plan):
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     checkpoint = BehaviorPlanningCheckpoint(scope, router)
-    identity = _digest({"schema": "mmm/behavior-state-bindings-v5",
+    identity = _digest({"schema": "mmm/behavior-state-bindings-v6",
                         "variables": variables, "behaviors": behaviors})
     path = (checkpoint.root / "state-bindings" / (identity + ".json")
             if checkpoint.enabled else None)
@@ -446,7 +518,10 @@ def reconcile_behavior_state(router, plan):
         decision_router = (router.router if isinstance(
             router, JournaledConstructionRouter) else router)
         prior_bindings = scope.get("behavior_state_bindings", {})
-        for name in sorted(uses):
+        # Resolve declarations before their consumers; lexical sorting can
+        # otherwise freeze a read-only alias before its writer exists.
+        for name in sorted(uses, key=lambda ref: (
+                not any(use["access"] == "state_writes" for use in uses[ref]), ref)):
             prior = prior_bindings.get(name)
             binding = prior if prior is not None else accepted.get(name)
             if prior is not None and name in accepted and accepted[name] != prior:
@@ -497,6 +572,7 @@ def reconcile_behavior_state(router, plan):
     validate_structured_state_section(specification)
     sections["state_model"] = section
     scope["behavior_state_bindings"] = {**scope.get("behavior_state_bindings", {}), **accepted}
+    _restore_declared_runtime_aliases(scope, variables)
     typed_plan = (_rebind_state_stores(plan, sections)
                   if variables != original_variables else plan.typed_plan_ir)
     print("CONSTRUCTION_BEHAVIOR_STATE_BOUND: " + json.dumps({

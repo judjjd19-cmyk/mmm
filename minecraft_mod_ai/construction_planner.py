@@ -84,6 +84,30 @@ class _InvalidGroundedBehaviorDecision(ValueError):
 
 
 WORKSHEET_OCCURRENCES = "approved_worksheet_occurrences"
+WORKSHEET_STATE_AUTHORITY = "approved_state_access_contract"
+
+
+def _worksheet_state_authority(plan):
+    """Project existing declared sources into a closed state-access vocabulary.
+
+    This is a planning input, not an invented producer. Native observations
+    stay separate from mod-owned fields and independently declared data.
+    """
+    from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
+    sections = plan.structured_sections
+    variables = sections.get("state_model", {}).get("specification", {}).get("variables", ())
+    resources = sections.get("resources_and_ui", {}).get("specification", {}).get("data_resources", ())
+    return {
+        "schema": "mmm/behavior-state-access-v1",
+        "supported_owner_scopes": list(CALLBACK_STATE_SCOPE_CHOICES),
+        "variables": [{key: row[key] for key in ("name", "owner", "type", "domain",
+                                                 "source_requirement_id") if key in row}
+                      for row in variables if isinstance(row, dict)],
+        "resources": [{"record_ref": f"resources_and_ui.data_resources[{index}]",
+                       **{key: row[key] for key in ("kind", "owner", "purpose", "source_requirement_id")
+                          if key in row}}
+                      for index, row in enumerate(resources) if isinstance(row, dict)],
+    }
 
 
 def bind_worksheet_occurrence_contracts(plan):
@@ -119,14 +143,21 @@ def bind_worksheet_occurrence_contracts(plan):
                 record["server_action"] = record["server_action"].get("intent", "")
             contracts.setdefault(owner, []).append({
                 "concern": section + "." + concern, "record": record})
-    if not contracts or scope.get(WORKSHEET_OCCURRENCES) == contracts:
+    authority = _worksheet_state_authority(plan)
+    occurrence_changed = bool(contracts) and scope.get(WORKSHEET_OCCURRENCES) != contracts
+    if not occurrence_changed and scope.get(WORKSHEET_STATE_AUTHORITY) == authority:
         return plan
     updated = deepcopy(scope)
-    for key in ("behavior_requirements", "behavior_state_bindings",
-                "source_ui_behavior_plan", "behavior_source_remainders",
-                "behavior_owned_source_remainders", "behavior_state_scope_joins"):
-        updated.pop(key, None)
-    updated[WORKSHEET_OCCURRENCES] = contracts
+    # Preserve accepted activation/effect contracts when only state authority
+    # changes; reconciliation can rebind exact stored identifiers without
+    # destroying unrelated behavior work.
+    if occurrence_changed:
+        for key in ("behavior_requirements", "behavior_state_bindings",
+                    "source_ui_behavior_plan", "behavior_source_remainders",
+                    "behavior_owned_source_remainders", "behavior_state_scope_joins"):
+            updated.pop(key, None)
+        updated[WORKSHEET_OCCURRENCES] = contracts
+    updated[WORKSHEET_STATE_AUTHORITY] = authority
     return replace(plan, request_scope=updated)
 
 
@@ -155,6 +186,14 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
         "The concrete interaction trigger and effect or lifecycle boundary "
         "determine semantics; a coarse integration event label is not authority "
         "to introduce an unrelated event. Retain complete guards and effects. "
+        "For each state_reads/state_writes entry use exactly one atomic value. "
+        "For an existing mod-owned variable use its exact approved name, or "
+        "owner.name from approved_state_access_contract; use the same identifier "
+        "in all readers and writers. A new mod-owned field with a real writer "
+        "may be declared as supported_owner_scope.field_name. Do not combine "
+        "several fields in a sentence or classify a declared field as a native "
+        "observation. Keep native observations and read-only resource references "
+        "as separate atomic obligations. Do not invent source owners. "
         "Do not write code.")},
         {"role": "user", "content": json.dumps({
             "requirement_id": parent,
@@ -162,6 +201,7 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
             "source_text": source_text,
             "source_recovery": bool(requirement.get("source_recovery")),
             "approved_worksheet_occurrences": scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, []),
+            "approved_state_access_contract": scope.get(WORKSHEET_STATE_AUTHORITY, {}),
             "remaining_source_text": [item[2] for item in remaining],
             # The host keeps the entire accepted requirement ledger.
             # Dropping entries after 16 made later decisions forget

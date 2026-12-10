@@ -45,13 +45,16 @@ def _scope_mutex(key):
 
 
 def _worksheet_cache_identity(scope):
-    value = scope.get("approved_worksheet_occurrences")
-    return {"approved_worksheet_occurrences": value} if value else {}
+    # State declarations and resource ownership are part of behavior
+    # inference, not an interchangeable prompt decoration.
+    return {key: scope[key] for key in (
+        "approved_worksheet_occurrences", "approved_state_access_contract",
+    ) if scope.get(key)}
 
 
 def _legacy_checkpoint_path(root, context):
     # Legacy checkpoints never captured the approved worksheet contract.
-    if context.get("approved_worksheet_occurrences"):
+    if context.get("approved_worksheet_occurrences") or context.get("approved_state_access_contract"):
         return None
     return root / (_digest({"schema": _LEGACY_SCHEMA, **context}) + ".json")
 

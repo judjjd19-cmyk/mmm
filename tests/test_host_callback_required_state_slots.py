@@ -34,12 +34,7 @@ def effect_frame(*, declared=("credits",), required=("credits",)):
 
 
 def test_required_state_write_is_lowered_with_exact_owner_and_before_receipt_return():
-    router = Router([
-        {"action": "assign"},
-        {"target": "target.amount", "operator": "=", "value": "5"},
-        {"action": "complete"},
-        {"expression": "19L"},
-    ])
+    router = Router([{"value": 19}])
     source = author_callback_body(
         router, [], data_name="ship_purchase", frame=effect_frame(),
         effect_receipt=True,
@@ -68,13 +63,7 @@ def test_write_into_different_state_cannot_satisfy_original_obligation():
 
 
 def test_model_does_not_choose_writable_state_identifier():
-    router = Router([
-        {"action": "assign"},
-        {"target": "target.amount", "operator": "=", "value": "5"},
-        {"action": "complete"},
-        {"expression": "21L"},
-        {"expression": "22L"},
-    ])
+    router = Router([{"value": 21}, {"value": 22}])
     source = author_callback_body(
         router, [], data_name="two_state", frame=effect_frame(
             declared=("credits", "ship_level"), required=("credits", "ship_level")),
@@ -93,13 +82,21 @@ def test_late_required_state_writer_never_bypasses_an_effect_condition():
     # brace, so an effect hidden behind if(false) still changed canonical
     # state. Reject the semantic ownership mismatch rather than silently
     # converting a conditional effect into an unconditional one.
-    router = Router([{"action": "if"}, {"action": "if"}])
-    with pytest.raises(ValueError, match="CALLBACK_OPERATION_INVALID"):
-        author_callback_body(
-            router, [], data_name="conditional_purchase",
-            frame=effect_frame(), effect_receipt=True,
+    from minecraft_mod_ai.host_callback_body import (
+        _complete_required_state_effects, _required_state_write_slots,
+    )
+    frame = effect_frame()
+    router = Router([])
+    statements = ["boolean __mmmHostEffectApplied = false;",
+                  "if (false) {", "target.amount = 5;", "}"]
+    with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_WRITE_CONTROL_FLOW_UNRESOLVED"):
+        _complete_required_state_effects(
+            router, [], data_name="conditional_purchase", frame=frame,
+            statements=statements, semantic_statements=statements[1:],
+            receipt_name="__mmmHostEffectApplied", effect_receipt=True,
+            slots=_required_state_write_slots(frame),
         )
-    assert not any("required_state_credits" in name for name in router.calls)
+    assert router.calls == []
 
 
 
@@ -113,12 +110,7 @@ def test_required_writer_ignores_context_overload_and_exposes_exact_value_type()
     slot = _required_state_write_slots(frame)["credits"]
     assert slot["value_type"] == "long"
     assert "(long value)" in slot["signature"]
-    router = Router([
-        {"action": "assign"},
-        {"target": "target.amount", "operator": "=", "value": "5"},
-        {"action": "complete"},
-        {"expression": "25L"},
-    ])
+    router = Router([{"value": 25}])
     author_callback_body(router, [], data_name="typed_write", frame=frame,
                          effect_receipt=True)
     request = None
@@ -132,12 +124,7 @@ def test_required_writer_ignores_context_overload_and_exposes_exact_value_type()
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
     import json
-    capture = CaptureRouter([
-        {"action": "assign"},
-        {"target": "target.amount", "operator": "=", "value": "5"},
-        {"action": "complete"},
-        {"expression": "25L"},
-    ])
+    capture = CaptureRouter([{"value": 25}])
     author_callback_body(capture, [], data_name="typed_write", frame=frame,
                          effect_receipt=True)
     assert request["required_java_value_type"] == "long"
