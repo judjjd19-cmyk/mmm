@@ -9,6 +9,18 @@ from minecraft_mod_ai.source_transfer_intent import (
 from minecraft_mod_ai import fixed_template_generation as fixed
 
 
+def _page(schema, values):
+    from jsonschema import Draft202012Validator
+
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == set(schema["properties"])
+    if "classification" in schema["properties"]:
+        assert set(schema["properties"]) == {"classification"}
+    result = {key: values[key] for key in schema["required"]}
+    Draft202012Validator(schema).validate(result)
+    return result
+
+
 @pytest.mark.parametrize("source", [
     "Add a crop system where each season unlocks different crops.",
     "Add recipes that deduct ingredients and give finished dishes.",
@@ -31,27 +43,27 @@ def test_ordinary_state_updates_and_saving_do_not_prove_identity_copy(monkeypatc
 
 def test_positive_nonrespawn_copy_requires_source_quote_and_distinct_owners(monkeypatch):
     source = "On character replacement, copy the old avatar's gold to the new avatar."
-    def fake(*_args, **_kwargs):
-        return {
+    def fake(*_args, response_schema, **_kwargs):
+        return _page(response_schema, {
             "classification": "other_state_transfer",
             "source_quote": "copy the old avatar's gold to the new avatar",
             "old_runtime_owner": "old avatar",
             "new_runtime_owner": "new avatar",
             "copied_state": "gold",
-        }
+        })
     monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
     assert classify_source_transfer_intent(object(), source) == "other_state_transfer"
 
 
 def test_positive_claim_cannot_invent_source_authority(monkeypatch):
-    def fake(*_args, **_kwargs):
-        return {
+    def fake(*_args, response_schema, **_kwargs):
+        return _page(response_schema, {
             "classification": "other_state_transfer",
             "source_quote": "copy the old avatar into the new avatar",
             "old_runtime_owner": "old avatar",
             "new_runtime_owner": "new avatar",
             "copied_state": "gold",
-        }
+        })
     monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
     with pytest.raises(ValueError, match="SOURCE_PROOF_INVALID"):
         classify_source_transfer_intent(
@@ -63,13 +75,13 @@ def test_positive_claim_cannot_copy_to_same_runtime_owner(monkeypatch):
     source = "Move existing state to another user on replacement."
     monkeypatch.setattr(
         fixed, "generate_fixed_template_value",
-        lambda *_a, **_k: {
+        lambda *_a, response_schema, **_k: _page(response_schema, {
             "classification": "other_state_transfer",
             "source_quote": source,
             "old_runtime_owner": "same user",
             "new_runtime_owner": "same user",
             "copied_state": "balance",
-        },
+        }),
     )
     with pytest.raises(ValueError, match="SOURCE_PROOF_INVALID"):
         classify_source_transfer_intent(object(), source)
@@ -101,8 +113,7 @@ def test_planner_source_gate_zeroes_false_transfer_counts_without_erasing_other_
     monkeypatch.setattr(design, "_author_section", author)
     monkeypatch.setattr(design, "normalize_structured_sections", lambda row: row)
     design.author_structured_sections(
-        object(), "The original user request may have many features",
-        feature={"requirement_id": "r1", "statement": "Seasonal farming"},
+        object(), "Seasonal farming",
     )
     assert observed_source == ["Seasonal farming"]
     assert captured[0]["transfers"] == 0
@@ -136,8 +147,7 @@ def test_planner_source_gate_preserves_required_real_transfer_when_count_model_s
     )
     monkeypatch.setattr(design, "normalize_structured_sections", lambda row: row)
     design.author_structured_sections(
-        object(), "A source requirement",
-        feature={"requirement_id": "r2", "statement": "Copy state across replacement owners"},
+        object(), "Copy state across replacement owners",
     )
     assert captured[0]["transfers"] == 1
 
@@ -147,13 +157,13 @@ def test_source_quote_must_come_from_original_user_text_not_model_summary(monkey
     original = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
     monkeypatch.setattr(
         fixed, "generate_fixed_template_value",
-        lambda *_a, **_kw: {
+        lambda *_a, response_schema, **_kw: _page(response_schema, {
             "classification": "other_state_transfer",
             "source_quote": summary,
             "old_runtime_owner": "prior world owner",
             "new_runtime_owner": "new world owner",
             "copied_state": "crop state",
-        },
+        }),
     )
     with pytest.raises(ValueError, match="SOURCE_PROOF_INVALID"):
         classify_source_transfer_intent(
@@ -168,13 +178,13 @@ def test_source_only_prompt_carries_original_span_without_draft_worksheet(monkey
     def fake(_router, _role, messages, *, response_schema, **_kwargs):
         import json
         observed.append(json.loads(messages[-1]["content"]))
-        return {
+        return _page(response_schema, {
             "classification": "player_respawn_transfer",
             "source_quote": original,
             "old_runtime_owner": "old player",
             "new_runtime_owner": "new player",
             "copied_state": "experience",
-        }
+        })
     monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
     assert classify_source_transfer_intent(
         object(), summary, original_source_excerpt=original,
@@ -217,14 +227,14 @@ def test_transfer_semantics_accept_multiple_unrelated_runtime_contexts(
 ):
     # The contract is structural and does not depend on named game objects.
     statement = f"Copy {payload} from {source} into {target}."
-    def fake(*_a, **_kw):
-        return {
+    def fake(*_a, response_schema, **_kw):
+        return _page(response_schema, {
             "classification": "other_state_transfer",
             "source_quote": statement,
             "old_runtime_owner": source,
             "new_runtime_owner": target,
             "copied_state": payload,
-        }
+        })
     monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
     assert classify_source_transfer_intent(object(), statement) == "other_state_transfer"
 
@@ -234,13 +244,13 @@ def test_prompt_includes_no_prior_gameplay_regression_fixtures(monkeypatch):
     seen = []
     def fake(_router, _role, messages, *, response_schema, **_kw):
         seen.append(messages[0]["content"].lower())
-        return {
+        return _page(response_schema, {
             "classification": "other_state_transfer",
             "source_quote": source,
             "old_runtime_owner": "context A",
             "new_runtime_owner": "context B",
             "copied_state": "counter X",
-        }
+        })
     monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
     assert classify_source_transfer_intent(object(), source) == "other_state_transfer"
     assert all(

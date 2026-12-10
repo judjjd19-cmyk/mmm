@@ -250,21 +250,24 @@ def test_saved_record_set_is_revalidated_before_any_model_call(monkeypatch):
         runtime.run_record_template(None, IDENTIFIER, **kwargs)
 
 
-def test_record_set_count_is_finitely_bounded_before_record_jobs(monkeypatch):
-    _patch_count(monkeypatch, 17)
-    _patch_records(
-        monkeypatch,
-        [],
-        failure=AssertionError("out-of-range count must not schedule record generation"),
-    )
-
-    with pytest.raises(ValueError, match="outside 0..16"):
-        runtime.run_record_template(
-            None,
-            IDENTIFIER,
-            context={},
-            allowed_refs=set(),
+@pytest.mark.parametrize("value, minimum", [(-1, 0), (1, 2)])
+def test_record_set_rejects_invalid_cardinality_before_record_jobs(monkeypatch, value, minimum):
+    _patch_count(monkeypatch, value)
+    calls = _patch_records(monkeypatch, [], failure=AssertionError("must not schedule a record"))
+    with pytest.raises(ValueError, match=f"below {minimum}"):
+        bounded.run_bounded_record_template(
+            None, IDENTIFIER, context={}, allowed_refs=set(), minimum_count=minimum,
         )
+    assert calls == []
+
+
+def test_record_set_is_not_arbitrarily_capped_at_sixteen(monkeypatch):
+    _patch_count(monkeypatch, 17)
+    records = [_record(index) for index in range(17)]
+    calls = _patch_records(monkeypatch, records)
+    result = runtime.run_record_template(None, IDENTIFIER, context={}, allowed_refs=set())
+    assert result["records"] == records
+    assert len(calls) == 17
 
 
 def test_invalid_record_set_is_never_checkpointed_as_complete(monkeypatch):
