@@ -29,8 +29,11 @@ def test_colab_uses_gitlab_and_safe_main_update():
     notebook = json.loads((ROOT / "M.M.M_Make_Mincraft_Mode_Colab.ipynb").read_text(encoding="utf-8"))
     install = _cell(notebook, 2)
     assert 'https://gitlab.com/judjjd19/mmm.git' in install
-    assert "GitLab main commit" in install
-    assert "--ff-only" in install
+    assert '"fetch", "--no-tags", "origin", REPO_REF' in install
+    assert '"rev-parse", "FETCH_HEAD"' in install
+    assert '"checkout", "--detach", EXPECTED_COMMIT' in install
+    assert 'USED_COMMIT != EXPECTED_COMMIT' in install
+    assert "COLAB_SOURCE_REF_DRIFT" in install
     assert '"clean", "-fd"' not in install
     assert '"reset", "--hard"' not in install
     assert "restore_gradle_archives" not in install

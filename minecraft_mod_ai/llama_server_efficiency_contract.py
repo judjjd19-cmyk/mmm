@@ -177,6 +177,21 @@ def _tool_action_token_budget(config: Any) -> int:
     return max(2048, min(8192, context // 4))
 
 
+def _reusable_managed_url(autotune_module: Any, config: Any) -> str | None:
+    # Native-fit reuse belongs to the launcher: it validates the model and the
+    # projector required by this request, not just that the process is alive.
+    if autotune_module._uses_native_fit(config):
+        return None
+    with autotune_module._AUTOTUNE_LOCK:
+        process = autotune_module._MANAGED_PROCESS
+        if process is None or process.poll() is not None:
+            return None
+        url = autotune_module._MANAGED_URL
+        if not url:
+            raise RuntimeError("managed llama-server process has no URL")
+        return str(url)
+
+
 def install(autotune_module: Any, hardware_policy_module: Any) -> None:
     """Install native llama-server efficiency primitives owned by this module only.
 
@@ -376,18 +391,7 @@ def install(autotune_module: Any, hardware_policy_module: Any) -> None:
 
         @wraps(current_ensure)
         def ensure_managed_server_first(config: Any, request: Any) -> str:
-            if autotune_module._uses_native_fit(config):
-                # The managed owner must check the model and required projector
-                # before reusing a native-fit process; a live URL alone is not enough.
-                return current_ensure(config, request)
-            with autotune_module._AUTOTUNE_LOCK:
-                process = autotune_module._MANAGED_PROCESS
-                if process is not None and process.poll() is None:
-                    url = autotune_module._MANAGED_URL
-                    if url:
-                        return str(url)
-                    raise RuntimeError("managed llama-server process has no URL")
-            return current_ensure(config, request)
+            return _reusable_managed_url(autotune_module, config) or current_ensure(config, request)
 
         ensure_managed_server_first._mmm_managed_server_fast_path = True  # type: ignore[attr-defined]
         autotune_module.ensure_tuned_server = ensure_managed_server_first
