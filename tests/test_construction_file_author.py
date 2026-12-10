@@ -14,14 +14,12 @@ from pathlib import Path
 
 import pytest
 
+from minecraft_mod_ai import construction_coverage as _real_coverage
 from minecraft_mod_ai import java_region_parser as _real_java_parser
 
 
 def load_author(monkeypatch, tmp_path):
     root_name = 'minecraft_mod_ai'
-    pkg = types.ModuleType(root_name)
-    pkg.__path__ = [str(Path(__file__).resolve().parents[1] / root_name)]
-    monkeypatch.setitem(sys.modules, root_name, pkg)
     def dependency(name, **attributes):
         obj = types.ModuleType(root_name + '.' + name)
         obj.__dict__.update(attributes)
@@ -66,7 +64,8 @@ def load_author(monkeypatch, tmp_path):
     dependency('construction_project_compile', verify_java_source_with_dependencies=lambda source,**kw:
                compile_unit(source,classpath=kw['context']['java_classpath'],
                             java_version=kw['context']['target']['java_version'], filename=kw['filename']))
-    dependency('construction_coverage',record_authored_source_calls=lambda *a, **k: observations.append(('coverage',a)))
+    coverage = dependency('construction_coverage', **vars(_real_coverage))
+    coverage.record_authored_source_calls = lambda *a, **k: observations.append(('coverage',a))
 
     module_path = Path(__file__).resolve().parents[1] / 'minecraft_mod_ai' / 'construction_file_author.py'
     spec = importlib.util.spec_from_file_location(root_name+'.construction_file_author',module_path)
@@ -456,10 +455,20 @@ def test_module_binding_values_reach_the_complete_file_author(monkeypatch, tmp_p
     bindings = {'module_config_json': [{'key': 'max_health', 'value': 100.0},
                                      {'key': 'movement_speed', 'value': 0.25}]}
     context['binding_pages'] = bindings
-    router = Router([GOOD])
+    from minecraft_mod_ai import first_pass_java_source
+
+    prompts = []
+    def author_complete_unit(router, unit, messages, **kwargs):
+        assert unit["language"] == "java"
+        prompts.append(json.loads(messages[1]["content"]))
+        return GOOD
+    monkeypatch.setattr(first_pass_java_source, "compose_first_pass_java", author_complete_unit)
+    spec["language"] = "java"
+    router = Router([])
     assert create(module, context, spec, router) == GOOD
-    prompt = json.loads(router.calls[0][1][1]['content'])
-    assert prompt['construction_bindings'] == bindings
+    assert router.calls == []
+    assert len(prompts) == 1
+    assert prompts[0]["construction_bindings"] == bindings
 
 
 def test_feature_entrypoint_keeps_gameplay_api_intent(monkeypatch, tmp_path):
@@ -560,13 +569,12 @@ def test_compiler_diagnostic_precedes_placeholder_when_both_are_broken(monkeypat
     """Do not mask a fake Minecraft method behind a generic TODO exception."""
     module, context, spec, observations = load_author(monkeypatch, tmp_path)
     source = BAD.replace('INVALID_API()', 'INVALID_API(); throw new UnsupportedOperationException()')
-    router = Router([source, GOOD])
-    assert create(module, context, spec, router) == GOOD
-    assert 'compiled' in [row[0] for row in observations]
-    repair = json.loads(router.calls[1][1][-1]['content'])
-    assert 'cannot find symbol INVALID_API' in repair['error']
-    assert 'CONSTRUCTION_FILE_UNIMPLEMENTED_PLACEHOLDER' not in repair['error']
-    assert repair['previous_source'] == source.rstrip() + '\n'
+    # Exercise the production verification boundary, not the removed
+    # whole-file repair transport. The first error must be the javac result.
+    with pytest.raises(ValueError, match="cannot find symbol INVALID_API") as error:
+        module._verify_full_source(source, spec, context, package="demo", name="ModUnit")
+    assert "CONSTRUCTION_FILE_UNIMPLEMENTED_PLACEHOLDER" not in str(error.value)
+    assert ("compiled", source) in observations
 
 
 def test_registry_author_prompt_scopes_feature_goal_to_leaf(monkeypatch, tmp_path):

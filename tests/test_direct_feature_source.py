@@ -85,6 +85,24 @@ class SourceCoder:
         return {"implementation": body}
 
 
+@pytest.fixture
+def scoped_source_transport(monkeypatch):
+    """Exercise host scaffolding with its checked member-body transport.
+
+    Typed operation selection is covered separately by the production-entry
+    test below; these tests compile and execute the assembled Java scaffold.
+    """
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+
+    def author(self, router, messages, *, data_name, frame, require_effect, **kwargs):
+        return author_scoped_source_body(
+            router, messages, data_name=data_name, frame=frame, require_effect=require_effect,
+        )
+
+    monkeypatch.setattr(HostTypedMemberCompiler, "author", author)
+
+
 def _run_java(tmp_path, source):
     java = shutil.which("java")
     if java is None:
@@ -135,7 +153,7 @@ def _run_java(tmp_path, source):
     "Player reaches a location and initiates a claim",
     "A location becomes eligible for automatic claiming",
 ])
-def test_direct_source_authors_new_state_and_event_code_before_any_existing_site(trigger, tmp_path):
+def test_direct_source_authors_new_state_and_event_code_before_any_existing_site(trigger, tmp_path, scoped_source_transport):
     behavior, spec, context = _fixture()
     behavior["trigger"] = trigger
     coder = SourceCoder()
@@ -149,7 +167,7 @@ def test_direct_source_authors_new_state_and_event_code_before_any_existing_site
                for row in registrar_task["declared_member_api"])
 
 
-def test_direct_registrar_name_uses_the_canonical_behavior_identifier():
+def test_direct_registrar_name_uses_the_canonical_behavior_identifier(scoped_source_transport):
     behavior, spec, context = _fixture()
     behavior["behavior_id"] = " new_gameplay "
     expected = "registerBehavior" + hashlib.sha256(b"new_gameplay").hexdigest()[:20]
