@@ -4,10 +4,18 @@ Templates are ropes, flattened once, so deeply nested graphs do not require
 Python recursion or quadratic storage for intermediate source strings.
 """
 from __future__ import annotations
-from .construction_type_contracts import owner_package
 
-from .java_operation_ir import (JavaOperations, EXPRESSIONS, STATEMENTS, identifier,
-                                qualified_name, parameter_records, parameter_types, java_literal)
+from .construction_type_contracts import owner_package
+from .java_operation_ir import (
+    EXPRESSIONS,
+    STATEMENTS,
+    JavaOperations,
+    identifier,
+    java_literal,
+    parameter_records,
+    parameter_types,
+    qualified_name,
+)
 
 
 def _join(separator, values):
@@ -59,11 +67,23 @@ def render_task_member(task, nodes, symbols, *, body_only=False, host_source=Fal
         if op in {"call", "field", "new"}:
             row = graph.symbol(attrs["symbol_ref"])
             if op == "new":
+                # A parameterized host field supplies a Java target type.
+                # Preserve inference for an inspected generic constructor
+                # owner rather than assigning a raw instance to that field.
+                owner_class = symbols.get(row["owner"], {})
+                diamond = (
+                    body_only and host_source and graph.declaration["kind"] == "FIELD"
+                    and key in graph.roots
+                    and "<" in graph.declaration.get("generic_return_type", "")
+                    and bool(owner_class.get("type_parameters"))
+                )
                 if row.get('enclosing_instance_type'):
                     enclosing = values.pop(0)
                     receiver = ('((', row['enclosing_instance_type'], ') ', enclosing, ').new ', identifier(row['owner'].rsplit('.', 1)[-1]))
                 else:
                     receiver = ("new ", qualified_name(row["owner"]))
+                if diamond:
+                    receiver = (receiver, "<>")
             elif row.get("static"):
                 receiver = qualified_name(row.get("host_render_owner", row["owner"]) if host_source else row["owner"])
             else:

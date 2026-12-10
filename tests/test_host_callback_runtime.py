@@ -37,20 +37,16 @@ def test_nonvoid_callback_executes_effect_only_between_predicate_and_success(tmp
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name == "select_verified_fabric_event":
                 return {"event_binding": hook + "#EVENT"}
-            if "_predicate_" in data_name:
-                return {"expression": "target.active"}
-            if "_operation_0_if_" in data_name or "_operation_0_foreach_" in data_name:
-                return {"expression": "target.allowEffect" if effect_container == "if" else "target.entries"}
-            if "_operation_1_assign_" in data_name:
-                return {"target": "target.effects", "operator": "+=", "value": "1"}
-            if "_operation_0_" in data_name:
-                return {"action": effect_container}
-            if "_operation_1_" in data_name:
-                return {"action": "assign"}
-            if "_operation_2_" in data_name:
-                return {"action": "end"}
-            if "_operation_3_" in data_name:
-                return {"action": "complete"}
+            if data_name.endswith("_typed_condition_scoped_value_body"):
+                assert set(parameters["properties"]) == {"implementation"}
+                return {"implementation": "return target.active;"}
+            if data_name.endswith("_scoped_effect_body"):
+                assert set(parameters["properties"]) == {"implementation"}
+                return {"implementation": (
+                    "if (target.allowEffect) { target.effects += 1; }"
+                    if effect_container == "if" else
+                    "for (int entry : target.entries) { target.effects += entry; }"
+                )}
             if data_name.startswith("select_callback_result_"):
                 return {"expression": "example.Result." + (
                     "PASS" if data_name.endswith("unhandled") else "SUCCESS")}

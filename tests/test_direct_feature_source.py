@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from typing import ClassVar
 
 import pytest
 
@@ -39,7 +40,7 @@ def _fixture():
 class SourceCoder:
     """Deterministic model transport; Java planning/rendering remains production code."""
 
-    units = [
+    units: ClassVar = [
         {"kind": "field", "name": "claimed", "purpose": "Store claimed location ids"},
         {"kind": "method", "name": "claim", "purpose": "Record a new eligible location"},
         {"kind": "method", "name": "claimCount", "purpose": "Expose the number of claimed locations"},
@@ -136,7 +137,7 @@ def _run_java(tmp_path, source):
     classes = tmp_path / "classes"
     compiled = subprocess.run(
         [java, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-d", str(classes), *files],
-        capture_output=True, text=True, timeout=30)
+        capture_output=True, text=True, timeout=30, check=False)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     # Capture ONLY application stdout after main starts. Some Colab JVMs
     # print cgroup/startup diagnostics on process stdout before main(), which
@@ -144,7 +145,7 @@ def _run_java(tmp_path, source):
     gameplay_stdout = tmp_path / "gameplay-stdout.txt"
     run = subprocess.run([java, "-cp", str(classes), "example.Harness",
                           str(gameplay_stdout)],
-                         capture_output=True, text=True, timeout=30)
+                         capture_output=True, text=True, timeout=30, check=False)
     assert run.returncode == 0, run.stdout + run.stderr
     assert gameplay_stdout.read_text(encoding="utf-8") == "claims=2"
 
@@ -177,8 +178,8 @@ def test_direct_registrar_name_uses_the_canonical_behavior_identifier(scoped_sou
 
 
 def test_production_entrypoint_does_not_run_capability_or_proof_planning(tmp_path, monkeypatch):
-    from test_incremental_java_pipeline import production_fixture
     from test_incremental_java_author import OperationCoder
+    from test_incremental_java_pipeline import production_fixture
     build = production_fixture(tmp_path, monkeypatch)
     coder = OperationCoder()
     source = build(coder)
@@ -210,26 +211,59 @@ def test_direct_registration_compiler_error_is_sent_back_to_the_source_writer():
     assert "example.GameEvents.register" in repaired
 
 
-def test_direct_field_initializer_can_be_repaired_without_rewriting_the_class():
+def test_direct_field_initializer_can_be_repaired_without_rewriting_the_class(monkeypatch, tmp_path):
+    from test_host_typed_member_author import cls, node
+
+    from minecraft_mod_ai import construction_author
     from minecraft_mod_ai.direct_feature_repair import repair_direct_feature_member
 
     source = ("package example;\npublic class Feature {\n"
               "private final java.util.Set<String> claimed = missing();\n"
               "public int claimCount() {return claimed.size();}\n}\n")
+    java_set, hash_set = "java.util.Set", "java.util.HashSet"
+    ctor = hash_set + "#<init>()"
+    symbols = {name: cls(name) for name in ("java.lang.Object", "java.lang.String", java_set)}
+    symbols[hash_set] = cls(hash_set)
+    symbols[hash_set]["interfaces"] = [java_set]
+    from minecraft_mod_ai.java_generic_signature import generic_contract
 
-    class RepairCoder:
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            task = json.loads(messages[-1]["content"])
-            assert "missing();" in task["current_member"]
-            assert source_frame["kind"] == "field"
-            return source_frame["prefix"] + "new java.util.HashSet<>()" + source_frame["suffix"]
+    symbols[hash_set].update(generic_contract(
+        "<E:Ljava/lang/Object;>Ljava/util/AbstractSet<TE;>;Ljava/util/Set<TE;>;", "CLASS"))
+    symbols[ctor] = {"kind": "CONSTRUCTOR", "owner": hash_set, "name": "<init>",
+                     "parameters": [], "return_type": "void", "access": 1}
+    symbols[java_set + "#size()"] = {
+        "kind": "METHOD", "owner": java_set, "name": "size",
+        "parameters": [], "return_type": "int", "access": 1025}
 
+    def choose_initializer(_router, task, context):
+        assert "cannot find symbol" in task.intent
+        assert "missing();" in task.intent
+        declared = context["symbols"][task.owner_symbol]
+        assert declared["kind"] == "FIELD"
+        assert declared["name"] == "claimed"
+        verified_ctor = next(key for key, row in context["symbols"].items()
+                             if row["kind"] == "CONSTRUCTOR" and row["owner"] == hash_set)
+        graph = [node("initializer", "new", hash_set, symbol_ref=verified_ctor)]
+        context["completion_validator"](graph)
+        return graph
+
+    monkeypatch.setattr(construction_author, "author_task_operations", choose_initializer)
     repaired = repair_direct_feature_member(
-        RepairCoder(), source, "Feature.java:3: error: cannot find symbol\nmissing();",
+        object(), source, "Feature.java:3: error: cannot find symbol\nmissing();",
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
-                 "symbols": {}, "owner": "example.Feature", "api_evidence": {}, "attempt": 1})
-    assert "private final java.util.Set<String> claimed = new java.util.HashSet<>();" in repaired
-    assert "public int claimCount() {return claimed.size();}" in repaired
+                 "symbols": symbols, "owner": "example.Feature",
+                 "api_evidence": {"target_api": [symbols[hash_set], symbols[ctor]]}, "attempt": 1})
+    original, revised = source.splitlines(), repaired.splitlines()
+    assert original[:2] == revised[:2] and original[3:] == revised[3:]
+    assert revised[2] == "private final java.util.Set<String> claimed = new java.util.HashSet<>();"
+    java = shutil.which("java")
+    assert java, "JDK required to compile the actual repaired field"
+    path = tmp_path / "Feature.java"
+    path.write_text(repaired, encoding="utf-8")
+    compiled = subprocess.run([java, "-m", "jdk.compiler/com.sun.tools.javac.Main",
+                               "-Xlint:unchecked", "-Werror", "-d", str(tmp_path), str(path)],
+                              capture_output=True, text=True, timeout=30, check=False)
+    assert compiled.returncode == 0, compiled.stderr
 
 
 def test_direct_repair_and_no_progress_retry_keep_behavior_and_existing_ui_contract():
@@ -301,8 +335,9 @@ def test_direct_compile_includes_existing_qualified_ui_source_without_proof_rece
 
 
 def test_production_direct_compiler_stages_qualified_dependency_without_receipts(tmp_path, monkeypatch):
-    from minecraft_mod_ai.construction_project_compile import verify_java_source_with_dependencies
-
+    from minecraft_mod_ai.construction_project_compile import (
+        verify_java_source_with_dependencies,
+    )
     from minecraft_mod_ai.java_lsp import _resolve_project_java_home
     # Exercise the actual target JDK, not a Unix shell named javac on Windows.
     jdk = _resolve_project_java_home(17, require_compiler=True)
