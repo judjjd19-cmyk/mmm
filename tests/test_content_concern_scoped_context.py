@@ -13,8 +13,8 @@ def _section():
 def test_each_driver_keeps_all_its_source_rows_without_entire_worksheet_in_prompt():
     records = _section()
     records["assets"] = [
-        {"kind": "item", "purpose": "ore icon " + "A" * 400},
-        {"kind": "block", "purpose": "ore tile " + "B" * 400},
+        {"kind": "item", "production_owner": "ore_item", "purpose": "ore icon " + "A" * 400},
+        {"kind": "block", "production_owner": "ore_block", "purpose": "ore tile " + "B" * 400},
     ]
     records["interactions"] = [
         {"trigger": "interact", "server_action": "mine a block", "client_feedback": "ore acquired"},
@@ -38,7 +38,7 @@ def test_each_driver_keeps_all_its_source_rows_without_entire_worksheet_in_promp
 
 def test_unrelated_concern_does_not_change_existing_content_identity():
     records = _section()
-    records["assets"] = [{"kind": "item", "purpose": "ore icon"}]
+    records["assets"] = [{"kind": "item", "production_owner": "ore_item", "purpose": "ore icon"}]
     section = {"resources_and_ui": {"specification": records, "constraint_evidence_refs": []}}
     before = content_request_catalog(section, requested_prompt="make ore")
     records["interactions"] = [
@@ -55,14 +55,26 @@ def test_huge_unrelated_authored_prerequisites_cannot_expand_model_context():
     import json
 
     records = _section()
-    records["assets"] = [{"kind": "item", "purpose": "ore collection icon"}]
-    huge = {"specification": {"unrelated_records": [
-        {"description": "unrelated prerequisite " + "x" * 150_000}
-    ]}}
+    records["assets"] = [{"kind": "item", "production_owner": "ore_item", "purpose": "ore collection icon"}]
+    huge = "unrelated prerequisite " + "x" * 150_000
     structured = {
         "resources_and_ui": {"specification": records, "constraint_evidence_refs": []},
-        "persistence": huge,
-        "authority_and_network": huge,
+        "persistence": {
+            "specification": {
+                **{key: [] for key in DETAIL_RECORDS["persistence"]},
+                "stored_state": [{"state": huge, "owner": "world", "scope": "world"}],
+                "inapplicable_concerns": [],
+            },
+            "constraint_evidence_refs": [],
+        },
+        "authority_and_network": {
+            "specification": {
+                **{key: [] for key in DETAIL_RECORDS["authority_and_network"]},
+                "decisions": [{"decision": huge, "authoritative_side": "server"}],
+                "inapplicable_concerns": [],
+            },
+            "constraint_evidence_refs": [],
+        },
     }
     catalog = content_request_catalog(structured, requested_prompt="mine ore")
     asset = next(x for x in catalog["requirements"]
