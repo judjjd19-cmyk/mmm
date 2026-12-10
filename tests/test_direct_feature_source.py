@@ -188,27 +188,69 @@ def test_production_entrypoint_does_not_run_capability_or_proof_planning(tmp_pat
     assert len(coder.requests) + len(coder.expression_requests) == count
 
 
+def _repair_event_api():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+
+    return java_api_declarations(
+        "package example; public class GameEvents { public static void outdated() {} "
+        "public static void register() {} }", path="src/main/java/example/GameEvents.java")
+
+
+class TypedRegistrationCoder:
+    """Choose only callable IDs from the verified binding schema."""
+
+    def __init__(self, choices, expected_context):
+        self.choices = iter(choices)
+        self.expected_context = expected_context
+        self.context_seen = False
+        self.rejected = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        assert role == "coder"
+        prompt = json.loads(messages[-1]["content"])
+        if data_name == "construction_operation_next":
+            repair = prompt["authoring_contract"]["compiler_repair"]
+            for key, value in self.expected_context.items():
+                assert repair[key] == value
+            self.context_seen = True
+            if observation := (prompt.get("operation_observation") or {}):
+                self.rejected.append(observation.get("diagnostic", ""))
+            self.method = next(self.choices)
+            if self.method == "complete":
+                return {"action": "complete", "purpose": "The checked callback is complete"}
+            if self.method == "revise":
+                assert any("CONSTRUCTION_TYPED_MEMBER_COMPILER_NO_PROGRESS" in row for row in self.rejected)
+                return {"action": "revise_node", "node_ref": "operation_0",
+                        "purpose": "Use the materialized GameEvents.register method"}
+            return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
+                    "purpose": f"Use the materialized GameEvents.{self.method} method"}
+        assert data_name == "construction_operation_bind"
+        symbol = next(branch["properties"]["symbol_ref"]["const"]
+                      for branch in parameters["oneOf"]
+                      if "#" + self.method + "(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
+        return {"action": "api", "symbol_ref": symbol, "input_purposes": [],
+                "intended_contribution": "Register the verified event callback"}
+
+
 def test_direct_registration_compiler_error_is_sent_back_to_the_source_writer():
     from minecraft_mod_ai.direct_feature_repair import repair_direct_feature_member
 
     behavior, _, _ = _fixture()
     name = "registerBehavior" + hashlib.sha256(behavior["behavior_id"].encode()).hexdigest()[:20]
-    source = "package example;\npublic class Feature {\nprivate void " + name + "() {\nmissing();\n}\n}\n"
-
-    class RepairCoder:
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            task = json.loads(messages[-1]["content"])
-            assert "cannot find symbol" in task["javac_diagnostic"]
-            assert "missing();" in task["current_member"]
-            return source_frame["prefix"] + "example.GameEvents.register(value -> {});" + source_frame["suffix"]
-
+    member = "private void " + name + "() {\nmissing();\n}"
+    source = "package example;\npublic class Feature {\n" + member + "\n}\n"
+    diagnostic = "Feature.java:4: error: cannot find symbol\nmissing();"
+    coder = TypedRegistrationCoder(["register", "complete"], {
+        "assigned_behaviors": [behavior], "javac_diagnostic": diagnostic, "current_member": member})
     repaired = repair_direct_feature_member(
-        RepairCoder(), source, "Feature.java:4: error: cannot find symbol\nmissing();",
+        coder, source, diagnostic,
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
                  "symbols": {}, "owner": "example.Feature", "api_evidence": {},
+                 "prerequisite_api": [_repair_event_api()],
                  "attempt": 1, "behaviors": [behavior]})
+    assert coder.context_seen
     assert "missing();" not in repaired
-    assert "example.GameEvents.register" in repaired
+    assert "example.GameEvents.register();" in repaired
 
 
 def test_direct_field_initializer_can_be_repaired_without_rewriting_the_class(monkeypatch, tmp_path):
@@ -271,36 +313,28 @@ def test_direct_repair_and_no_progress_retry_keep_behavior_and_existing_ui_contr
 
     behavior, _, _ = _fixture()
     name = "registerBehavior" + hashlib.sha256(behavior["behavior_id"].encode()).hexdigest()[:20]
-    source = "package example;\npublic class Feature {\nprivate void " + name + "() {\nmissing();\n}\n}\n"
+    member = "private void " + name + "() {\nexample.GameEvents.outdated();\n}"
+    source = "package example;\npublic class Feature {\n" + member + "\n}\n"
     requirements = {"original_feature_goal": "Claim eligible locations",
                     "implementation_requirements": "Keep the existing selected-location action",
                     "retained_typed_behavior": {"ui_owned_records": [{"action": "select_location"}]},
                     "owned_runtime_records": [{"name": "selected_location"}]}
     binding = {"selected_location": {"binding": "typed_input"}}
-
-    class RepairCoder:
-        calls = 0
-
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            self.calls += 1
-            task = json.loads(messages[-1]["content"])
-            assert task["assigned_behaviors"] == [behavior]
-            assert task["runtime_state_bindings"] == binding
-            for key, value in requirements.items():
-                assert task[key] == value
-            if self.calls == 1:
-                return source_frame["prefix"] + "missing();" + source_frame["suffix"]
-            return source_frame["prefix"] + "example.GameEvents.register(value -> {});" + source_frame["suffix"]
-
-    coder = RepairCoder()
+    diagnostic = "Feature.java:4: error: cannot find symbol\nexample.GameEvents.outdated();"
+    coder = TypedRegistrationCoder(
+        ["outdated", "complete", "revise", "register", "complete"],
+        {**requirements, "assigned_behaviors": [behavior], "runtime_state_bindings": binding,
+         "current_member": member, "javac_diagnostic": diagnostic})
     repaired = repair_direct_feature_member(
-        coder, source, "Feature.java:4: error: cannot find symbol\nmissing();",
+        coder, source, diagnostic,
         context={"filename": "Feature.java", "target_path": "src/main/java/example/Feature.java",
                  "symbols": {}, "owner": "example.Feature", "api_evidence": {},
+                 "prerequisite_api": [_repair_event_api()],
                  "attempt": 1, "behaviors": [behavior], "runtime_state_bindings": binding,
                  "implementation_context": requirements})
-    assert "missing();" not in repaired
-    assert coder.calls == 2
+    assert any("CONSTRUCTION_TYPED_MEMBER_COMPILER_NO_PROGRESS" in row for row in coder.rejected)
+    assert "outdated();" not in repaired
+    assert repaired.count("example.GameEvents.register();") == 1
 
 
 def test_direct_compile_includes_existing_qualified_ui_source_without_proof_receipts(tmp_path):

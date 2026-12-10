@@ -5,10 +5,13 @@ import hashlib
 import json
 import re
 
-from .java_member_diagnostics import (
-    _failing_member, _first_compiler_error, member_compiler_errors, _host_declared_neighbor_signatures,
-)
 from .host_java_imports import host_add_verified_imports
+from .java_member_diagnostics import (
+    _failing_member,
+    _first_compiler_error,
+    _host_declared_neighbor_signatures,
+    member_compiler_errors,
+)
 from .java_region_parser import _parse
 
 
@@ -70,13 +73,29 @@ def repair_direct_feature_member(router, source, diagnostic, *, context):
         frame["host_state_access"] = list(context["state_access"])
     focused = member_compiler_errors(diagnostic, filename, node)
     payload = _repair_payload(context, source, original, frame, focused)
-    from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+    # This context describes the existing member and its constraints. It
+    # cannot add a callable API; executable evidence still comes from the
+    # verified symbol and prerequisite inventories below.
+    repair_contract = {key: payload[key] for key in (
+        "original_feature_goal", "implementation_requirements", "retained_typed_behavior",
+        "owned_runtime_records", "assigned_behaviors", "runtime_state_bindings",
+        "target_path", "javac_diagnostic", "current_member",
+    )}
+    repair_identity = hashlib.sha256(json.dumps(
+        repair_contract, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+    from .host_typed_member_author import (
+        HostTypedMemberCompiler,
+        parsed_member_inventory,
+    )
     from .java_region_parser import _name
     declarations, headers = parsed_member_inventory(source)
     compiler = HostTypedMemberCompiler(context["symbols"], outer_owner=context["owner"],
         target_path=context["target_path"], prerequisites=context.get("prerequisite_api", ()),
         state_contracts=context.get("state_access", ()),
-        authoring_contract=(context.get("source_api_context") or {}).get("authoring_contract", {}))
+        authoring_contract={
+            **(context.get("source_api_context") or {}).get("authoring_contract", {}),
+            "compiler_repair": repair_contract,
+        })
     fingerprint = hashlib.sha256((original + focused).encode()).hexdigest()[:16]
     revised = compiler.author(router, [{"role": "user", "content": json.dumps(
             payload, ensure_ascii=False, default=str)}],
@@ -84,6 +103,7 @@ def repair_direct_feature_member(router, source, diagnostic, *, context):
         frame=frame, owner=_name(node.parent.parent, raw),
         purpose=context.get("original_requirement") or "Preserve the original member behavior and resolve the actual compiler diagnostic.",
         declarations=declarations, class_headers=headers, rejected_source=original,
+        validation_identity=repair_identity,
         require_effect=frame["kind"] == "method" and bool(re.search(r"\bvoid\s+\w+\s*\(", frame["prefix"])))
     updated = (raw[:node.start_byte] + revised.encode() + raw[node.end_byte:]).decode()
     updated = re.sub(r"(?m)^import\s+(?:static\s+)?[\w.$*]+\s*;\s*\n", "", updated)
