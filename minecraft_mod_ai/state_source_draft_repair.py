@@ -23,12 +23,12 @@ def guard_nonboolean_refs(expr, types):
     if kind == "not":
         return guard_nonboolean_refs(expr.get("term") or expr.get("operand")
                                      or expr.get("left"), types)
-    if kind == "state_ref":
+    if kind in {"state_ref", "context_ref"}:
         name = expr.get("name")
         return [name] if name in types and types[name] != "boolean" else []
     if kind == "literal" and not isinstance(expr.get("value"), bool):
         return ["nonboolean literal"]
-    if kind in {"number", "empty_map", "empty_list", "arithmetic", "enum_cycle"}:
+    if kind in {"number", "empty_map", "empty_list", "arithmetic", "enum_cycle", "call"}:
         return [kind]
     return []
 

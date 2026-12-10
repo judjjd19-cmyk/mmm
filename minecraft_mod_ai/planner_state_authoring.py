@@ -1000,55 +1000,53 @@ def _author_state_condition(
     on_additional_call: Any = None,
 ) -> dict[str, Any]:
     del count
-    # The complete expression is one semantic decision. Splitting the operator
-    # and operands across independent calls loses their shared meaning.
+    from functools import partial
+    from .state_predicate_authoring import (
+        invalid_predicates, legacy_bad_predicate, predicate_schema, repair_predicate,
+    )
+    from .structured_output import StructuredOutputValidationError
+
+    # The decoder constructs a predicate, not an arbitrary expression.
+    # Preserve complete valid comparisons as one decision. Repair only the
+    # missing relationship of legacy malformed operands with a finite choice.
     schema = {
         "type": "object",
-        "properties": {"expression": state_expr_schema(symbols)},
+        "properties": {"expression": predicate_schema(symbols)},
         "required": ["expression"],
         "additionalProperties": False,
     }
-    raw = _author_condition_object(
-        router, prompt, concern=concern, field=field, index=index,
-        current=current, symbols=symbols, schema=schema,
-        instruction=(
-            "Author the complete condition as canonical typed expression IR. "
-            "Include every actual predicate, together with its operands and operator. "
-            "Use state_ref for a declared stored variable and context_ref only "
-            "for a genuine event/runtime input. Use literal for fixed strings "
-            "and boolean constants. Use kind=number with a decimal-string value for fixed "
-            "numeric thresholds. Ordered comparisons require numeric operands; never "
-            "compare counts or measurements to booleans, null, or string literals. "
-            "Do not compare a value with itself as a "
-            "substitute for a real condition. If there is no guard, use "
-            "the literal true. Do not invent extra conditions."
-        ),
-        description="Author one complete state condition.",
-    )
-    result = _normalize_state_context_keywords(raw["expression"])
-    from .state_source_draft_repair import guard_nonboolean_refs
-    types = {name: row.get("type") for name, row in symbols.variables.items()}
-    invalid = guard_nonboolean_refs(result, types)
-    if invalid:
-        if on_additional_call is not None:
-            on_additional_call()
-        repaired = _author_condition_object(
-            router, prompt, concern=concern, field=field, index=index,
-            current={**current, "rejected_expression": result}, symbols=symbols,
-            schema=schema,
+    decide = partial(_author_condition_object, router, prompt, concern=concern,
+                     field=field, index=index, symbols=symbols)
+    try:
+        raw = decide(
+            current=current, schema=schema,
             instruction=(
-                "The rejected expression uses nonboolean values directly as predicates: "
-                + repr(invalid) + ". Reauthor the actual boolean guard. Compare stored "
-                "state to its declared values where required. If activation is already "
-                "fully determined by the fixed trigger and there is no separate "
-                "eligibility condition, return literal true. Never replace a required "
-                "predicate with truthiness or invent a new runtime input."
+                "Author the complete condition as canonical typed expression IR. "
+                "Include every actual predicate, together with its operands and operator. "
+                "Use state_ref for a declared stored variable and context_ref only "
+                "for a genuine event/runtime input. Use literal for fixed strings "
+                "and boolean constants. Use kind=number with a decimal-string value for fixed "
+                "numeric thresholds. Ordered comparisons require numeric operands; never "
+                "compare counts or measurements to booleans, null, or string literals. "
+                "Do not compare a value with itself as a "
+                "substitute for a real condition. If there is no guard, use "
+                "the literal true. Do not invent extra conditions."
             ),
-            description="Repair one nonboolean state predicate before accepting it.",
+            description="Author one complete state condition.",
         )
-        result = _normalize_state_context_keywords(repaired["expression"])
-        if guard_nonboolean_refs(result, types):
-            raise ValueError("STATE_GUARD_NONBOOLEAN_PREDICATE: " + repr(result))
+        result = _normalize_state_context_keywords(raw["expression"])
+    except StructuredOutputValidationError as exc:
+        # Existing providers/checkpoints can still emit the old grammar.
+        # Do not restart the full planning transaction or blindly retry it.
+        result = legacy_bad_predicate(exc, symbols)
+        if result is None:
+            raise
+        result = _normalize_state_context_keywords(result)
+    if invalid_predicates(result, symbols):
+        result = repair_predicate(
+            result, symbols=symbols, decide=decide, current=current,
+            charge=on_additional_call)
+        result = _normalize_state_context_keywords(result)
     validate_state_expr_ir(result, symbols=symbols)
     return _validate_and_repair_complete_guard(result, router=router, prompt=prompt,
         concern=concern, field=field, index=index, current=current, symbols=symbols,
