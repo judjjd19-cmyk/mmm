@@ -1,13 +1,20 @@
 """Source-owned cyclic time contract: no keyword routing or guessed API data."""
+import json
+
 import pytest
+from jsonschema import Draft202012Validator
 
 from minecraft_mod_ai.host_clock_schedule import (
-    CLOCK_SCHEDULE_CONTRACT, CLOCK_SCHEDULE_SCHEMA,
-    clock_schedule_sources, clock_time_sources,
-    materialize_clock_schedule, lower_clock_boundary_predicate,
+    CLOCK_SCHEDULE_CONTRACT,
+    CLOCK_SCHEDULE_SCHEMA,
+    clock_schedule_sources,
+    clock_time_sources,
+    lower_clock_boundary_predicate,
+    materialize_clock_schedule,
 )
 from minecraft_mod_ai.source_runtime_values import (
-    collection_predicate_options, plan_runtime_value,
+    collection_predicate_options,
+    plan_runtime_value,
 )
 
 
@@ -51,8 +58,10 @@ def test_invalid_cyclic_schedules_rejected_before_java(schedule):
 
 
 def test_closed_typed_schedule_schema_and_unverified_provenance():
-    from minecraft_mod_ai.model_output_atomicity_contract import _assert_closed_object_schemas
     from minecraft_mod_ai.llama_schema_transport import project_llama_transport_schema
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        _assert_closed_object_schemas,
+    )
     _assert_closed_object_schemas(CLOCK_SCHEDULE_SCHEMA)
     schema = project_llama_transport_schema(CLOCK_SCHEDULE_SCHEMA)
     assert schema["additionalProperties"] is False
@@ -116,13 +125,25 @@ class FormatRouter:
         if data_name.startswith("runtime_value_clock_schedule_"):
             return {"cycle_ticks": 64, "start_offsets": [0, 16, 32, 48]}
         if data_name.startswith("runtime_value_config_paged_"):
-            assert "json_value" not in parameters["properties"]
-            assert parameters["properties"]["nodes"]["maxItems"] == 3
-            return {
+            # A root page selects a whole container shape. Its continuation
+            # is a host-bound map, with the accepted key already recorded.
+            variants = parameters.get("anyOf", [parameters])
+            assert all(set(variant["properties"]) == {"root_kind", "root_text", "nodes", "has_more"}
+                       and variant["additionalProperties"] is False for variant in variants)
+            selected, = [variant for variant in variants
+                         if variant["properties"]["root_kind"].get("const") == "map"]
+            assert selected["properties"]["nodes"]["x-mmm-token-budgeted-array"] is True
+            request = json.loads(messages[-1]["content"])
+            assert request["container_keys"] == []
+            first = request["accepted_sibling_count"] == 0
+            assert request["accepted_map_keys"] == ([] if first else ["alpha"])
+            response = {
                 "root_kind": "map", "root_text": "",
-                "nodes": [{"key": "alpha", "kind": "integer", "text": "2"}],
-                "has_more": False,
+                "nodes": [{"key": "alpha" if first else "beta", "kind": "integer", "text": "2"}],
+                "has_more": first,
             }
+            Draft202012Validator(parameters).validate(response)
+            return response
         raise AssertionError(data_name)
 
 
@@ -134,6 +155,8 @@ def test_same_prompt_and_source_name_can_select_distinct_typed_formats():
     ordinary = plan_runtime_value(first, **args)
     cyclic = plan_runtime_value(second, **args)
     assert "source_contract" not in ordinary
+    assert [name.rsplit("_", 1)[-1] for name, _ in first.calls
+            if name.startswith("runtime_value_config_paged_")] == ["0", "1"]
     assert cyclic["source_contract"] == CLOCK_SCHEDULE_CONTRACT
     assert any(name.startswith("runtime_value_format_") for name, _ in first.calls)
     assert any(name.startswith("runtime_value_format_") for name, _ in second.calls)
@@ -155,8 +178,7 @@ def test_prompt_keywords_cannot_force_a_cyclic_schedule(text, name):
 
 
 def test_clock_predicate_routes_by_explicit_contract_not_trigger_text(monkeypatch):
-    from minecraft_mod_ai import host_callback_body
-    from minecraft_mod_ai import host_native_occurrence_predicate
+    from minecraft_mod_ai import host_callback_body, host_native_occurrence_predicate
     monkeypatch.setattr(host_native_occurrence_predicate,
                         "predicate_from_scoped_messages", lambda *args: None)
     monkeypatch.setattr(host_callback_body, "_validate_state", lambda *args: None)
@@ -187,8 +209,7 @@ def test_clock_predicate_routes_by_explicit_contract_not_trigger_text(monkeypatc
 
 
 def test_unbound_clock_selection_fails_without_guessing_numeric_input(monkeypatch):
-    from minecraft_mod_ai import host_callback_body
-    from minecraft_mod_ai import host_native_occurrence_predicate
+    from minecraft_mod_ai import host_callback_body, host_native_occurrence_predicate
     monkeypatch.setattr(host_native_occurrence_predicate,
                         "predicate_from_scoped_messages", lambda *args: None)
     class Router:
@@ -213,8 +234,7 @@ def test_generic_map_lowerer_rejects_typed_schedule_directly():
 
 
 def test_event_only_true_cannot_short_circuit_materialized_schedule(monkeypatch):
-    from minecraft_mod_ai import host_callback_body
-    from minecraft_mod_ai import host_native_occurrence_predicate
+    from minecraft_mod_ai import host_callback_body, host_native_occurrence_predicate
     monkeypatch.setattr(host_native_occurrence_predicate,
                         "predicate_from_scoped_messages", lambda *args: "true")
     monkeypatch.setattr(host_callback_body, "_validate_state", lambda *args: None)
@@ -239,8 +259,7 @@ def test_event_only_true_cannot_short_circuit_materialized_schedule(monkeypatch)
 
 
 def test_ordinary_event_predicate_remains_independent_of_typed_schedules(monkeypatch):
-    from minecraft_mod_ai import host_callback_body
-    from minecraft_mod_ai import host_native_occurrence_predicate
+    from minecraft_mod_ai import host_callback_body, host_native_occurrence_predicate
     monkeypatch.setattr(host_native_occurrence_predicate,
                         "predicate_from_scoped_messages", lambda *args: "true")
     monkeypatch.setattr(host_callback_body, "_validate_state", lambda *args: None)
