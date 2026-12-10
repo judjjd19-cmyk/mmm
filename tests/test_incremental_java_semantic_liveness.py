@@ -348,21 +348,36 @@ def test_repair_related_declaration_pagination_cycle_is_bounded():
 
 
 def test_repeated_switch_cases_have_finite_structural_limit():
-    from minecraft_mod_ai.incremental_java_operations import _switch
+    from minecraft_mod_ai.incremental_java_operations import _MAX_SWITCH_CASES, _switch
 
     class Builder:
         path = []
         scope = {"switch_depth": 0, "locals": []}
-        def enabled(self, _suffix):
-            return True
-        def expression(self, _slot):
-            return "1"
+        labels = 0
+
+        def enabled(self, suffix):
+            return suffix == "case"
+
+        def expression(self, slot, expected_type=None):
+            self.last_value_type = "int"
+            if slot == "selector":
+                assert expected_type is None
+                return "1"
+            assert (slot, expected_type) == ("label", "int")
+            self.labels += 1
+            return str(self.labels)
+
         def author_block(self, _member, _scope, _path):
             return []
+
         member = {"id": "m1", "kind": "method"}
 
+    builder = Builder()
+    node = {"id": "n1", "op": "switch"}
     with pytest.raises(RuntimeError, match="JAVA_STRUCTURED_SECTION_EXHAUSTED: switch_cases"):
-        _switch(Builder(), {"id": "n1", "op": "switch"})
+        _switch(builder, node)
+    assert builder.labels == len(node["cases"]) == _MAX_SWITCH_CASES
+    assert all(case["label"] == str(i) for i, case in enumerate(node["cases"], 1))
 
 
 def test_repeated_catch_clauses_have_finite_structural_limit():
