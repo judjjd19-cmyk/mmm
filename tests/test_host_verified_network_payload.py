@@ -101,3 +101,47 @@ def test_legacy_semantic_contract_requires_one_closed_field_authoring(monkeypatc
                                                   package="demo", name="Result")
     assert len(calls) == 1
     assert "record Payload(int field_count, String field_status)" in source
+
+
+def test_legacy_payload_uses_journaled_planner_without_raw_source_api(tmp_path, monkeypatch):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
+        lambda: "payload-transport-test")
+    config, contract = spec("client_to_server", {})
+    config["bindings"]["module_config_json"] = json.dumps({
+        "direction": "client_to_server", "packet_name": "selection",
+        "implementation_obligations": ["Transmit a selected index and label."],
+    })
+    source_spec = {"language": "java", "target_path": "src/main/java/demo/Selection.java"}
+    context = {"target": {"loader": "fabric", "minecraft": "26.2"},
+               "prerequisite_hashes": {}, "authoring_contract": {}}
+
+    class Backend:
+        calls = 0
+
+        def generate_text(self, role, messages, **kwargs):
+            self.calls += 1
+            assert role == "planner"
+            assert kwargs["enable_tools"] is False
+            assert kwargs["response_format"] == "json"
+            assert "fields" in kwargs["response_schema"]["properties"]
+            return json.dumps({"mode": "data", "fields": [
+                {"name": "index", "type": "int"},
+                {"name": "label", "type": "string"},
+            ]})
+
+    backend = Backend()
+    router = JournaledConstructionRouter(backend, tmp_path, source_spec, context)
+    assert not hasattr(router, "generate_text")
+    first = host.verified_network_payload_source(router, config, contract, symbols(),
+                                                 package="demo", name="Selection")
+    assert backend.calls == 1
+    assert "serverboundPlay().register(TYPE, CODEC)" in first
+    assert "record Payload(int field_index, String field_label)" in first
+    replay = Backend()
+    router = JournaledConstructionRouter(replay, tmp_path, source_spec, context)
+    assert host.verified_network_payload_source(router, config, contract, symbols(),
+                                                package="demo", name="Selection") == first
+    assert replay.calls == 0
