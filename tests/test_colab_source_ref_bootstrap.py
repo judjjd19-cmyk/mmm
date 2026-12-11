@@ -44,18 +44,19 @@ def test_colab_default_executes_merged_main_not_a_frozen_repair_branch():
 
 
 
-def test_open_colab_revalidates_current_main_before_planning_and_building():
-    """A stale open notebook cannot spend 1200 model calls using old engine code."""
+def test_open_colab_admits_current_main_and_pins_approved_plan_for_build():
+    """New runs require fresh main; an admitted run must not mix revisions."""
     plan = _cell_source("# @title 5. 플랜 준비")
     build = _cell_source("# @title 6. 제작 또는 Audit")
     ast.parse(plan)
     ast.parse(build)
     assert "module.assert_setup_state(" in plan
-    assert "module.assert_checkout_contains_current_main(REPO_DIR, USED_COMMIT)" in plan
-    assert plan.index("module.assert_checkout_contains_current_main(") < plan.index(
-        "session = CompleteModAISession("
-    )
-    assert "module.assert_checkout_contains_current_main(REPO_DIR, USED_COMMIT)" in build
-    assert build.index("module.assert_checkout_contains_current_main(") < build.index(
-        "session.build("
-    )
+    assert "module.begin_colab_plan_run(" in plan
+    assert plan.index("module.begin_colab_plan_run(") < plan.index("session = CompleteModAISession(")
+    assert plan.index("module.seal_colab_plan_run(") > plan.index("FINAL_PLAN_PATH = dialog.plan_path")
+    assert "module.assert_checkout_contains_current_main(" not in build
+    assert "module.assert_colab_plan_run(" in build
+    assert build.index("module.assert_colab_plan_run(") < build.index("session.build(")
+    bootstrap = _cell_source('REPO_DIR = Path("/content/mmm-gitlab")')
+    assert "PLAN_RUN_SNAPSHOT = None" in bootstrap
+    assert "PLAN_RUN_SNAPSHOT = None" in plan

@@ -1136,6 +1136,116 @@ def assert_checkout_contains_current_main(
     return main_sha
 
 
+def _colab_plan_run_context(
+    state: Mapping[str, Any], repo_dir: str | Path, used_commit: str,
+    run_configuration: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Bind the run to the exact installed source and in-process setup."""
+    checkout = Path(repo_dir).resolve()
+    receipt = state.get("receipt")
+    if (not isinstance(receipt, Mapping)
+            or receipt.get("used_commit") != used_commit
+            or receipt.get("process_id") != os.getpid()
+            or not state.get("setup_fingerprint")
+            or receipt.get("setup_fingerprint") != state["setup_fingerprint"]
+            or _git_head(checkout) != used_commit
+            or _tracked_changes(checkout)):
+        raise RuntimeError("COLAB_PLAN_RUN_SETUP_DRIFT: rerun setup and load the saved plan")
+    return {
+        "repo_dir": str(checkout),
+        "used_commit": used_commit,
+        "process_id": os.getpid(),
+        "setup_receipt_sha256": hashlib.sha256(_canonical_json(receipt).encode()).hexdigest(),
+        "run_configuration": json.loads(_canonical_json(run_configuration)),
+    }
+
+
+def begin_colab_plan_run(
+    state: Mapping[str, Any], *, repo_dir: str | Path, used_commit: str,
+    run_configuration: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Require current main at admission, then pin one immutable run revision."""
+    context = _colab_plan_run_context(state, repo_dir, used_commit, run_configuration)
+    main_sha = assert_checkout_contains_current_main(repo_dir, used_commit)
+    return {"schema": "mmm/colab-plan-run-v1", "context": context,
+            "main_at_admission": main_sha}
+
+
+def _assert_colab_plan_run_context(
+    admission: Mapping[str, Any], state: Mapping[str, Any], *,
+    repo_dir: str | Path, used_commit: str, run_configuration: Mapping[str, Any],
+) -> None:
+    if (not isinstance(admission, Mapping)
+            or admission.get("schema") != "mmm/colab-plan-run-v1"
+            or admission.get("context") != _colab_plan_run_context(
+                state, repo_dir, used_commit, run_configuration)):
+        raise RuntimeError("COLAB_PLAN_RUN_CONTEXT_DRIFT: rerun setup and load the saved plan")
+    main_sha = admission.get("main_at_admission")
+    if (not isinstance(main_sha, str) or len(main_sha) != 40
+            or any(c not in "0123456789abcdef" for c in main_sha)):
+        raise RuntimeError("COLAB_PLAN_RUN_ADMISSION_MISSING")
+    try:
+        ancestry = subprocess.run(
+            ["git", "-C", str(Path(repo_dir).resolve()), "merge-base",
+             "--is-ancestor", main_sha, used_commit],
+            check=False, capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("COLAB_PLAN_RUN_ADMISSION_UNVERIFIED") from exc
+    if ancestry.returncode != 0:
+        raise RuntimeError("COLAB_PLAN_RUN_ADMISSION_UNVERIFIED")
+
+
+def _colab_plan_identity(plan_path: str | Path, proposal: Any) -> dict[str, str]:
+    path = Path(plan_path).expanduser().resolve()
+    if not path.is_file() or not callable(getattr(proposal, "to_dict", None)):
+        raise RuntimeError("COLAB_PLAN_RUN_PLAN_MISSING: reload the approved saved plan")
+    payload = proposal.to_dict()
+    if not isinstance(payload, Mapping):
+        raise RuntimeError("COLAB_PLAN_RUN_PROPOSAL_INVALID")
+    return {
+        "plan_path": str(path),
+        "plan_sha256": _file_sha256(path),
+        "proposal_sha256": hashlib.sha256(_canonical_json(payload).encode()).hexdigest(),
+    }
+
+
+def seal_colab_plan_run(
+    admission: Mapping[str, Any], state: Mapping[str, Any], *,
+    repo_dir: str | Path, used_commit: str, run_configuration: Mapping[str, Any],
+    plan_path: str | Path, proposal: Any,
+) -> dict[str, Any]:
+    """Bind the actual saved file and the approved in-memory build input."""
+    _assert_colab_plan_run_context(admission, state, repo_dir=repo_dir,
+        used_commit=used_commit, run_configuration=run_configuration)
+    sealed = {**admission, "plan": _colab_plan_identity(plan_path, proposal)}
+    print("COLAB_PLAN_SOURCE_PINNED: git=" + used_commit
+          + " main_at_admission=" + admission["main_at_admission"]
+          + " plan_sha256=" + sealed["plan"]["plan_sha256"], flush=True)
+    return sealed
+
+
+def assert_colab_plan_run(
+    sealed: Mapping[str, Any], state: Mapping[str, Any], *,
+    repo_dir: str | Path, used_commit: str, run_configuration: Mapping[str, Any],
+    plan_path: str | Path, proposal: Any,
+) -> None:
+    """Build only the same admitted plan on the same installed revision.
+
+    A newer remote main is not a change to this already-admitted checkout.
+    Never fetch/reset/upgrade the engine under an approved in-memory plan.
+    A new run (including Execute recovery) still requires fresh-main admission.
+    """
+    _assert_colab_plan_run_context(sealed, state, repo_dir=repo_dir,
+        used_commit=used_commit, run_configuration=run_configuration)
+    if sealed.get("plan") != _colab_plan_identity(plan_path, proposal):
+        raise RuntimeError("COLAB_PLAN_RUN_PLAN_DRIFT: reload the approved saved plan")
+    print("COLAB_BUILD_SOURCE_PINNED: git=" + used_commit
+          + " main_at_admission=" + sealed["main_at_admission"]
+          + " plan_sha256=" + sealed["plan"]["plan_sha256"]
+          + " status=PASS; new runs require current main", flush=True)
+
+
 def setup_colab_runtime(
     *,
     repo_dir: str | Path,

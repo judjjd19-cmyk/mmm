@@ -84,3 +84,70 @@ def test_colab_setup_calls_freshness_gate_before_installing_dependencies():
     assert source.index("assert_checkout_contains_current_main(checkout, commit)") < (
         source.index("_install_project(local_profile=local_profile)")
     )
+
+
+
+def _run_inputs(checkout, commit):
+    import os
+    from types import SimpleNamespace
+    from tools.colab_runtime_setup import begin_colab_plan_run, seal_colab_plan_run
+
+    state = {"setup_fingerprint": "test-install", "receipt": {
+        "used_commit": commit, "process_id": os.getpid(),
+        "setup_fingerprint": "test-install",
+    }}
+    config = {"run_mode": "Full", "minecraft_version": "26.2"}
+    arguments = {"repo_dir": checkout, "used_commit": commit, "run_configuration": config}
+    admission = begin_colab_plan_run(state, **arguments)
+    plan = checkout.parent / "approved.json"
+    plan.write_text('{"feature":"test"}', encoding="utf-8")
+    proposal = SimpleNamespace(to_dict=lambda: {"feature": "test"})
+    sealed = seal_colab_plan_run(admission, state, **arguments, plan_path=plan, proposal=proposal)
+    return state, arguments, sealed, plan, proposal
+
+
+def test_remote_push_between_plan_and_build_keeps_admitted_revision(tmp_path):
+    from tools.colab_runtime_setup import assert_colab_plan_run, begin_colab_plan_run
+
+    checkout, _, commit = _history(tmp_path)
+    state, arguments, sealed, plan, proposal = _run_inputs(checkout, commit)
+    # A different writer pushes to main while the planner is working.
+    writer = tmp_path / "writer"
+    _git("clone", str(tmp_path / "origin.git"), str(writer))
+    _git("config", "user.name", "writer", cwd=writer)
+    _git("config", "user.email", "writer@example.invalid", cwd=writer)
+    (writer / "engine.py").write_text("version = 3\n", encoding="utf-8")
+    _git("commit", "-am", "new main", cwd=writer)
+    _git("push", "origin", "main", cwd=writer)
+    assert _git("rev-parse", "HEAD", cwd=checkout) == commit
+    assert_colab_plan_run(sealed, state, **arguments, plan_path=plan, proposal=proposal)
+    # A new admission is still forbidden until the new source is installed.
+    with pytest.raises(RuntimeError, match="COLAB_SOURCE_BEHIND_MAIN"):
+        begin_colab_plan_run(state, **arguments)
+    assert _git("rev-parse", "HEAD", cwd=checkout) == commit
+
+
+def test_pinned_build_rejects_changed_plan_and_runtime(tmp_path):
+    from types import SimpleNamespace
+    from tools.colab_runtime_setup import assert_colab_plan_run
+
+    checkout, old, commit = _history(tmp_path)
+    state, arguments, sealed, plan, proposal = _run_inputs(checkout, commit)
+    check = lambda **overrides: assert_colab_plan_run(
+        sealed, state, **{**arguments, "plan_path": plan, "proposal": proposal, **overrides})
+    with pytest.raises(RuntimeError, match="PLAN_DRIFT"):
+        check(proposal=SimpleNamespace(to_dict=lambda: {"feature": "different"}))
+    with pytest.raises(RuntimeError, match="CONTEXT_DRIFT"):
+        check(run_configuration={"run_mode": "Execute"})
+    original = plan.read_bytes()
+    plan.write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="PLAN_DRIFT"):
+        check()
+    plan.write_bytes(original)
+    (checkout / "engine.py").write_text("dirty", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="SETUP_DRIFT"):
+        check()
+    _git("checkout", "--", "engine.py", cwd=checkout)
+    _git("checkout", "--detach", old, cwd=checkout)
+    with pytest.raises(RuntimeError, match="SETUP_DRIFT"):
+        check()
