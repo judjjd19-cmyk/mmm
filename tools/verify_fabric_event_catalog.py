@@ -107,7 +107,11 @@ def _probe_callback_result(messages, parameters, data_name):
     if set(properties) == {"implementation"}:
         result = _PROBE_NEUTRAL_VALUES.get(payload["verified_callback"]["return_type"], "null")
         return {"implementation": f"return {result};"}
-    choices = properties["expression"].get("enum")
+    return _probe_expression_result(payload, properties["expression"], data_name)
+
+
+def _probe_expression_result(payload, schema, data_name):
+    choices = schema.get("enum")
     if choices:
         return {"expression": choices[-1 if data_name.endswith("_handled") else 0]}
     return {"expression": _PROBE_NEUTRAL_VALUES.get(payload["verified_callback"]["return_type"], "null")}
