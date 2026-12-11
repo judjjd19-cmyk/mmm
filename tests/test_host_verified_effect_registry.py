@@ -95,6 +95,33 @@ def test_missing_exact_category_cannot_change_approved_semantics():
         render("neutral", "#112233", symbols=rows, beneficial=False)
 
 
+def test_effect_retry_keeps_accepted_category_and_reopens_rejected_color(tmp_path, monkeypatch):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
+        lambda: "effect-publication")
+    answers = iter(["unresolved", "neutral", "unresolved", "#b7A202"])
+
+    class Backend:
+        def generate_text(self, role, messages, **kwargs):
+            return json.dumps(next(answers))
+
+    def generate():
+        router = JournaledConstructionRouter(
+            Backend(), tmp_path, {"side": "COMMON"},
+            {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}})
+        return render(None, None, router=router)
+
+    with pytest.raises(ValueError, match="CATEGORY_UNRESOLVED"):
+        generate()
+    with pytest.raises(ValueError, match="COLOR_UNRESOLVED"):
+        generate()
+    source = generate()
+    assert CATEGORY + ".NEUTRAL, 0xB7A202" in source
+    assert generate() == source
+
+
 def test_registry_source_compiles_and_produces_distinct_values_via_loader(tmp_path):
     # A real javac/java execution against independent registry fixtures verifies
     # the producer and startup path, not Minecraft gameplay.

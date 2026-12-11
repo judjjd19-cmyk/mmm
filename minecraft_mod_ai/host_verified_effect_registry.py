@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 
 from .content_design_contract import content_property_value_constraints
+from .fixed_template_generation import generate_accepted_planner_value
 from .host_verified_registry_value import (
     _class, _field, verified_subclass_constructor, registry_value_expression,
 )
@@ -22,6 +23,12 @@ _JAVA_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _NAMESPACE = re.compile(r"[a-z0-9_.-]+")
 _PATH = re.compile(r"[a-z0-9_./-]+")
 _COLOR = re.compile(r"#?[0-9A-Fa-f]{6}")
+
+
+def _accepted_color(color):
+    if not isinstance(color, str) or not _COLOR.fullmatch(color):
+        raise ValueError("HOST_EFFECT_COLOR_UNRESOLVED")
+    return color.removeprefix("#").upper()
 
 
 def _properties(router, config, source, categories):
@@ -49,9 +56,13 @@ def _properties(router, config, source, categories):
             if beneficial is not None and set(options) == {"beneficial"}:
                 category = "beneficial"
             else:
-                from .fixed_template_generation import generate_fixed_template_value
-                category = generate_fixed_template_value(
-                    router, "planner", (
+                def accept_category(value):
+                    if value not in options:
+                        raise ValueError("HOST_EFFECT_CATEGORY_UNRESOLVED")
+                    return value
+
+                category = generate_accepted_planner_value(
+                    router, (
                         {"role": "system", "content": (
                             "Resolve the category of the already approved status effect "
                             "from its source obligations and properties. Select only a "
@@ -60,31 +71,26 @@ def _properties(router, config, source, categories):
                         {"role": "user", "content": json.dumps(
                             {"source": source, "properties": config}, ensure_ascii=False)},
                     ), response_schema={"type": "string", "enum": [*options, "unresolved"]},
-                    enable_tools=False, description="Bind the effect category to the target ABI.",
+                    accept=accept_category, description="Bind the effect category to the target ABI.",
                 )
-                if category not in options:
-                    raise ValueError("HOST_EFFECT_CATEGORY_UNRESOLVED")
     if beneficial is not None and (category == "beneficial") != beneficial:
         raise ValueError("HOST_EFFECT_CATEGORY_CONFLICT")
     color = config.get("color")
-    if not isinstance(color, str) or not _COLOR.fullmatch(color):
-        # No arbitrary default for a missing/malformed design property.
-        from .fixed_template_generation import generate_fixed_template_value
-        color = generate_fixed_template_value(
-            router, "planner", (
-                {"role": "system", "content": (
-                    "Resolve only the RGB color of this approved status effect. "
-                    "Use its design evidence, not a default or an unrelated mechanic. "
-                    "Return unresolved if it cannot be grounded.")},
-                {"role": "user", "content": json.dumps(
-                    {"source": source, "properties": config}, ensure_ascii=False)},
-            ), response_schema={"type": "string", "minLength": 7, "maxLength": 10,
-                                "pattern": r"^(?:#[0-9A-Fa-f]{6}|unresolved)$"},
-            enable_tools=False, description="Resolve the typed effect color.",
-        )
-    if not isinstance(color, str) or not _COLOR.fullmatch(color):
-        raise ValueError("HOST_EFFECT_COLOR_UNRESOLVED")
-    return category, color.removeprefix("#").upper()
+    if isinstance(color, str) and _COLOR.fullmatch(color):
+        return category, _accepted_color(color)
+    color = generate_accepted_planner_value(
+        router, (
+            {"role": "system", "content": (
+                "Resolve only the RGB color of this approved status effect. "
+                "Use its design evidence, not a default or an unrelated mechanic. "
+                "Return unresolved if it cannot be grounded.")},
+            {"role": "user", "content": json.dumps(
+                {"source": source, "properties": config}, ensure_ascii=False)},
+        ), response_schema={"type": "string", "minLength": 7, "maxLength": 10,
+                            "pattern": r"^(?:#[0-9A-Fa-f]{6}|unresolved)$"},
+        accept=_accepted_color, description="Resolve the typed effect color.",
+    )
+    return category, color
 
 
 def verified_effect_registry_source(router, spec, contract, symbols, *,

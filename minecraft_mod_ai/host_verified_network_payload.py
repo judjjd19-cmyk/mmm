@@ -110,6 +110,16 @@ def _direction(config):
     return result
 
 
+def _checked_fields(fields, codecs):
+    names = set()
+    for field, kind in fields:
+        if (not isinstance(field, str) or not _FIELD_NAME.fullmatch(field)
+                or field in names or not isinstance(kind, str) or kind not in codecs):
+            raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_INVALID: " + repr((field, kind)))
+        names.add(field)
+    return fields
+
+
 def _semantic_fields(router, config, source, codecs):
     """Return ordered (wire name, verified type) pairs, not source code.
 
@@ -126,71 +136,67 @@ def _semantic_fields(router, config, source, codecs):
             fields = [(row["name"], row["type"]) for row in raw]
         else:
             raise ValueError("HOST_NETWORK_PAYLOAD_FIELDS_INVALID")
-    else:
-        obligations = config.get("implementation_obligations")
-        if (not isinstance(obligations, list) or not obligations
-                or any(not isinstance(x, str) or not x.strip() for x in obligations)):
-            raise ValueError("HOST_NETWORK_PAYLOAD_SOURCE_REQUIRED")
-        from .fixed_template_generation import generate_fixed_template_value
-        from .model_output_atomicity_contract import effective_structured_output_token_ceiling
-        from .token_budgeted_text import token_budgeted_array
-        from jsonschema import Draft202012Validator
-        schema = {
-            "type": "object", "additionalProperties": False,
-            "required": ["mode", "fields"],
-            "properties": {
-                "mode": {"type": "string", "enum": ["data", "signal", "unresolved"]},
-                "fields": token_budgeted_array({
-                    "type": "object", "additionalProperties": False,
-                    "required": ["name", "type"],
-                    "properties": {
-                        "name": {"type": "string", "minLength": 1, "maxLength": 48,
-                                 "pattern": "^[a-z][a-z0-9_]{0,47}$"},
-                        "type": {"type": "string", "enum": list(codecs)},
-                    },
-                }),
-            },
-        }
-        # The host's existing token-budgeted array reserves the real decoder
-        # budget instead of multiplying a conservative escaped-string bound
-        # by an arbitrary fixed field count. Partial JSON cannot be accepted.
-        ceiling = effective_structured_output_token_ceiling(schema)
-        value = generate_fixed_template_value(
-            router, "planner", (
-                {"role": "system", "content": (
-                    "Bind the data contract of this one already approved packet. "
-                    "Return every transmitted field required by its own obligations, "
-                    "in wire order, choosing only verified codec types. Do not copy "
-                    "fields of other packets from the shared original source. "
-                    "Do not choose a direction, Java code, registry name, event or "
-                    "new behavior. Use signal only for an explicitly data-free "
-                    "notification. Use unresolved if fields are ambiguous, exceed "
-                    "the schema capacity, or cannot be represented by the verified "
-                    "types; never omit required fields or invent defaults."
-                )},
-                {"role": "user", "content": json.dumps({
-                    "packet": config.get("packet_name"),
-                    "direction": _direction(config),
-                    "obligations": obligations,
-                    "source": source,
-                }, ensure_ascii=False)},
-            ), response_schema=schema, enable_tools=False,
-            description="Bind one packet's semantic field contract.",
-            output_token_ceiling=ceiling,
-        )
-        Draft202012Validator(schema).validate(value)
+        return _checked_fields(fields, codecs)
+
+    obligations = config.get("implementation_obligations")
+    if (not isinstance(obligations, list) or not obligations
+            or any(not isinstance(x, str) or not x.strip() for x in obligations)):
+        raise ValueError("HOST_NETWORK_PAYLOAD_SOURCE_REQUIRED")
+    from .fixed_template_generation import generate_accepted_planner_value
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+    from .token_budgeted_text import token_budgeted_array
+    schema = {
+        "type": "object", "additionalProperties": False,
+        "required": ["mode", "fields"],
+        "properties": {
+            "mode": {"type": "string", "enum": ["data", "signal", "unresolved"]},
+            "fields": token_budgeted_array({
+                "type": "object", "additionalProperties": False,
+                "required": ["name", "type"],
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 48,
+                             "pattern": "^[a-z][a-z0-9_]{0,47}$"},
+                    "type": {"type": "string", "enum": list(codecs)},
+                },
+            }),
+        },
+    }
+    # The host's existing token-budgeted array reserves the real decoder
+    # budget instead of multiplying a conservative escaped-string bound
+    # by an arbitrary fixed field count. Partial JSON cannot be accepted.
+    ceiling = effective_structured_output_token_ceiling(schema)
+
+    def accept(value):
         if (value["mode"] == "unresolved"
                 or (value["mode"] == "data" and not value["fields"])
                 or (value["mode"] == "signal" and value["fields"])):
             raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_CONTRACT_UNRESOLVED")
         fields = [(row["name"], row["type"]) for row in value["fields"]]
-    names = set()
-    for field, kind in fields:
-        if (not isinstance(field, str) or not _FIELD_NAME.fullmatch(field)
-                or field in names or not isinstance(kind, str) or kind not in codecs):
-            raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_INVALID: " + repr((field, kind)))
-        names.add(field)
-    return fields
+        return _checked_fields(fields, codecs)
+
+    return generate_accepted_planner_value(
+        router, (
+            {"role": "system", "content": (
+                "Bind the data contract of this one already approved packet. "
+                "Return every transmitted field required by its own obligations, "
+                "in wire order, choosing only verified codec types. Do not copy "
+                "fields of other packets from the shared original source. "
+                "Do not choose a direction, Java code, registry name, event or "
+                "new behavior. Use signal only for an explicitly data-free "
+                "notification. Use unresolved if fields are ambiguous, exceed "
+                "the schema capacity, or cannot be represented by the verified "
+                "types; never omit required fields or invent defaults."
+            )},
+            {"role": "user", "content": json.dumps({
+                "packet": config.get("packet_name"),
+                "direction": _direction(config),
+                "obligations": obligations,
+                "source": source,
+            }, ensure_ascii=False)},
+        ), response_schema=schema, accept=accept,
+        description="Bind one packet's semantic field contract.",
+        output_token_ceiling=ceiling,
+    )
 
 
 def verified_network_payload_source(router, spec, contract, symbols, *,

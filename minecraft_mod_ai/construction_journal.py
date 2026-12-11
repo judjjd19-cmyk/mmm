@@ -222,7 +222,7 @@ class JournaledConstructionRouter:
 
     def generate_planner_template(
         self, messages, *, response_schema, output_token_ceiling=None,
-        allow_repair_reasoning=False,
+        allow_repair_reasoning=False, accept=None,
     ):
         """Journal schema-bound planner data, never expose a raw source route."""
         from jsonschema import Draft202012Validator
@@ -242,7 +242,7 @@ class JournaledConstructionRouter:
             value = envelope["value"]
             _reject_undeclared_fields(_json(value), schema)
             Draft202012Validator(schema).validate(value)
-            return value
+            return value if accept is None else accept(value)
 
         def infer(backend):
             effective_messages = messages

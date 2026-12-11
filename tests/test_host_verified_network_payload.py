@@ -145,3 +145,41 @@ def test_legacy_payload_uses_journaled_planner_without_raw_source_api(tmp_path, 
     assert host.verified_network_payload_source(router, config, contract, symbols(),
                                                 package="demo", name="Selection") == first
     assert replay.calls == 0
+
+
+@pytest.mark.parametrize("rejected", [
+    {"mode": "unresolved", "fields": []},
+    {"mode": "data", "fields": []},
+    {"mode": "signal", "fields": [{"name": "count", "type": "int"}]},
+    {"mode": "data", "fields": [
+        {"name": "count", "type": "int"}, {"name": "count", "type": "string"},
+    ]},
+])
+def test_rejected_payload_decision_can_recover_after_restart(tmp_path, monkeypatch, rejected):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
+        lambda: "payload-publication")
+    config, contract = spec("server_to_client", {})
+    config["bindings"]["module_config_json"] = json.dumps({
+        "direction": "server_to_client", "packet_name": "result",
+        "implementation_obligations": ["Send the result count."],
+    })
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    answers = iter([rejected, {"mode": "data", "fields": [{"name": "count", "type": "int"}]}])
+
+    class Backend:
+        def generate_text(self, role, messages, **kwargs):
+            return json.dumps(next(answers))
+
+    def generate():
+        router = JournaledConstructionRouter(Backend(), tmp_path, config, context)
+        return host.verified_network_payload_source(
+            router, config, contract, symbols(), package="demo", name="Result")
+
+    with pytest.raises(ValueError, match="HOST_NETWORK_PAYLOAD_FIELD"):
+        generate()
+    accepted = generate()
+    assert "record Payload(int field_count)" in accepted
+    assert generate() == accepted

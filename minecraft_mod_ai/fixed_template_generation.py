@@ -619,7 +619,22 @@ def generate_fixed_template_value(
     return json.loads(validated)
 
 
-__all__ = ["generate_fixed_template_value"]
+def generate_accepted_planner_value(
+    router, messages, *, response_schema, accept, description="", output_token_ceiling=None,
+):
+    """Apply the consumer's semantic check before a planner decision can be saved."""
+    journaled = getattr(router, "generate_planner_template", None)
+    if callable(journaled):
+        return journaled(messages, response_schema=response_schema, accept=accept,
+                         output_token_ceiling=output_token_ceiling)
+    value = generate_fixed_template_value(
+        router, "planner", messages, response_schema=response_schema, enable_tools=False,
+        description=description, output_token_ceiling=output_token_ceiling,
+    )
+    return accept(value)
+
+
+__all__ = ["generate_fixed_template_value", "generate_accepted_planner_value"]
 
 def _architecture_impl__structured_text_transport_required(_ctx):
     (router, role) = _ctx
