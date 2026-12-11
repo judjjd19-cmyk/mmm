@@ -171,14 +171,16 @@ def author_ui_recipient_bindings(router, plan, *, prior=None, budget=None):
 
 def plan_ui_delivery_contracts(plan, *, minecraft_version):
     from .source_platform_partitions import PARTITION_KEY
+    from .source_behavior_presentation import presentation_records
     return ui_delivery_contracts(plan.structured_sections, minecraft_version=minecraft_version,
         recipient_bindings=plan.content_design.get(RECIPIENT_BINDING_KEY, {}),
         asset_partitions=plan.content_design.get(PARTITION_KEY, {}),
-        state_bindings=plan.request_scope.get("behavior_state_bindings", {}))
+        state_bindings=plan.request_scope.get("behavior_state_bindings", {}),
+        behavior_records=presentation_records(plan))
 
 
 def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=None, asset_partitions=None,
-                          state_bindings=None):
+                          state_bindings=None, behavior_records=()):
     """Derive only fully grounded, owner-safe, change-triggered UI routes.
 
     A recipient is matched to the *exact* production_owner of a declared
@@ -300,6 +302,8 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
     from .source_cross_side_reads import cross_side_ui_routes
     result.update(cross_side_ui_routes(
         sections, asset_partitions or {}, recipient_bindings, result, state_bindings=state_bindings))
+    from .source_behavior_presentation import snapshot_routes
+    result.update(snapshot_routes(sections, behavior_records, state_bindings=state_bindings))
     return result
 
 

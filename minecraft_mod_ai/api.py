@@ -392,7 +392,9 @@ def _production_proposal(
             or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
                    for binding in saved_ir.get("event_bindings", ()))))
         from .request_scope_coverage import needs_saved_scope_review
+        from .source_behavior_presentation import needs_behavior_side_authoring
         reasons = {
+            "RECOVERY_ROUTE_PRESENTATION_OWNERS": needs_behavior_side_authoring(authored),
             "RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state": stale_relations,
             "RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan": stale_remainders,
             "RECOVERY_RECOMPILE_NATIVE_INTERACTION_OWNERS": stale_native,

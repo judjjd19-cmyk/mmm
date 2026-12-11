@@ -701,9 +701,12 @@ def bind_inspected_behavior_occurrences(router, plan):
 
     projections = {row["behavior_id"]: row for row in collection_writes(
         scope, plan.structured_sections).values()}
+    from .source_behavior_presentation import presentation_behavior_ids
+    client_owned = presentation_behavior_ids(scope)
     changed = False
     for behavior in behaviors:
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
+                or behavior.get("behavior_id") in client_owned
                 or behavior.get("behavior_id") in ui_events
                 or behavior.get("source_site_ref")
                 or behavior.get("source_status") == "source_preserved_unresolved"

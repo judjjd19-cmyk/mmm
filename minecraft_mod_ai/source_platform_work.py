@@ -153,6 +153,12 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
                     for assigned_side in sides)
             elif partition is not None:
                 raise ValueError("SOURCE_PLATFORM_PARTITION_BACKEND_UNAVAILABLE: " + record_ref)
+    from .source_behavior_presentation import presentation_records
+    for item in presentation_records(plan):
+        row = item["record"]
+        if _registered_source_job(context, PRESENTATION_LEAF):
+            work.append(SourcePlatformRecord(item["record_ref"],
+                row["source_requirement_id"], "CLIENT", row))
     # A synchronization worksheet row is not itself a packet capability.
     # Only a typed-state/recipient policy with verified ownership is handled
     # by the host packet backend. Every other row remains an executable

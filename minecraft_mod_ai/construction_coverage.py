@@ -83,6 +83,8 @@ def record_constructed_requirement(project_root, spec, source, *, materialized_s
         by_task = {row["task_id"]: row for row in all_tasks}
         for requirement in group:
             children = [row for row in behaviors if row["requirement_id"] == requirement]
+            if not children:
+                continue
             child_ids = {row["behavior_id"] for row in children}
             task_ids = {row["task_id"] for row in all_tasks if row.get("behavior_id") in child_ids}
             pending = list(task_ids)
@@ -211,6 +213,57 @@ def requirement_completion(receipt, runtime_evidence):
             "missing_behavior_ids": sorted(expected - successes)}
 
 
+def record_constructed_presentation(project_root, spec, source, *, materialized_sha256):
+    """Record only real client source publication, never a fabricated playtest."""
+    if spec.get("side") != "CLIENT":
+        return
+    rows = json.loads((spec.get("bindings") or {}).get("source_platform_records_json") or "[]")
+    source_sha = _digest(source.encode("utf-8"))
+    if source_sha != materialized_sha256:
+        raise ValueError("CONSTRUCTION_COVERAGE_OUTPUT_HASH_MISMATCH")
+    for item in rows:
+        row = item["record"].get("source_behavior")
+        if row is None:
+            continue
+        bid = row["behavior_id"]
+        receipt = {"schema_version": "mmm/construction-coverage-v1",
+                   "requirement_id": row["requirement_id"], "target_path": spec["target_path"],
+                   "source_sha256": source_sha, "status": "RUNTIME_UNVERIFIED",
+                   "behaviors": [{"behavior_id": bid, "intent": row["intent"],
+                                  "trigger": row.get("trigger", ""), "effects": row["effects"],
+                                  "source_status": row.get("source_status", "grounded"),
+                                  "stage": "SOURCE_MATERIALIZED", "runtime_status": "NOT_OBSERVED"}]}
+        path = _safe_source_evidence_path(project_root, "presentation_coverage", bid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name("." + path.name + "." + uuid4().hex + ".tmp")
+        try:
+            temp.write_text(json.dumps(receipt, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+            with model_execution_publication():
+                temp.replace(path)
+        finally:
+            if temp.exists():
+                temp.unlink()
+
+
+def _read_current_coverage(project_root, path, rid, ids):
+    if not path.is_file():
+        return None
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    if (recorded.get("schema_version") != "mmm/construction-coverage-v1"
+            or recorded.get("requirement_id") != rid
+            or {x["behavior_id"] for x in recorded["behaviors"]} != ids):
+        return None
+    root = Path(project_root).resolve()
+    untrusted_target = root / recorded["target_path"]
+    target = untrusted_target.resolve()
+    if (not target.is_relative_to(root) or not target.is_file()
+            or any(node.is_symlink() for node in (untrusted_target, *untrusted_target.parents)
+                   if node != root and node.is_relative_to(root))
+            or _digest(target.read_bytes()) != recorded["source_sha256"]):
+        return None
+    return recorded
+
+
 def summarize_construction_coverage(project_root, request_scope, runtime_receipts=()):
     """Aggregate exact per-child evidence from immutable source hashes.
 
@@ -236,12 +289,34 @@ def summarize_construction_coverage(project_root, request_scope, runtime_receipt
         for row in receipt.get("construction_behavior_observations", ()):
             if isinstance(row, dict):
                 observations.append(row)
+    from .source_behavior_presentation import presentation_behavior_ids
+    client_ids = presentation_behavior_ids(request_scope)
     summaries = []
     delegated_ui = []
     for requirement in requirements:
         rid = requirement["requirement_id"]
         ids = expected.get(rid, set())
         path = _coverage_path(project_root, rid)
+        client_children = ids & client_ids
+        if client_children:
+            common_children = ids - client_children
+            parts = [(path, common_children)] if common_children else []
+            parts.extend((_safe_source_evidence_path(project_root, "presentation_coverage", bid), {bid})
+                         for bid in sorted(client_children))
+            recorded_parts = [_read_current_coverage(project_root, item, rid, children)
+                              for item, children in parts]
+            matching = [row for row in observations if row.get("requirement_id") == rid]
+            results = [requirement_completion(item, matching) for item in recorded_parts if item is not None]
+            verified = {bid for item in results for bid in item["verified_behavior_ids"]}
+            review = {bid for item in results for bid in item["source_review_required_ids"]}
+            missing_source = any(item is None for item in recorded_parts)
+            summaries.append({"requirement_id": rid,
+                              "status": ("SOURCE_NOT_MATERIALIZED" if missing_source else
+                                         "VERIFIED" if verified == ids else "RUNTIME_UNVERIFIED"),
+                              "verified_behavior_ids": sorted(verified),
+                              "source_review_required_ids": sorted(review),
+                              "missing_behavior_ids": sorted(ids - verified)})
+            continue
         # Interface-only features can be owned by the existing Typed/UI
         # graph. The general authored coverage gate checks those separately.
         if requirement.get("implementation_role") == "interface" and not path.exists():

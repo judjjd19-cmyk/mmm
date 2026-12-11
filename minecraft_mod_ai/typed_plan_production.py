@@ -1376,7 +1376,8 @@ def validate_typed_plan_generation_contract(
     named_ui = ui_delivery_contracts(structured, minecraft_version=str(config.get("minecraft_version") or ""),
         recipient_bindings=config.get("typed_ui_recipient_bindings", {}),
         asset_partitions=config.get("typed_ui_asset_partitions", {}),
-        state_bindings=config.get("typed_sync_state_bindings", {}))
+        state_bindings=config.get("typed_sync_state_bindings", {}),
+        behavior_records=config.get("typed_behavior_presentation_records", ()))
     if named_ui and raw_network_sync is None:
         raw_network_sync = normalize_typed_network_sync_config({})
     network_sync_needs_state = False
@@ -1606,7 +1607,8 @@ def generate_typed_plan_module(
     named_ui = ui_delivery_contracts(structured, minecraft_version=str(config.get("minecraft_version") or ""),
         recipient_bindings=config.get("typed_ui_recipient_bindings", {}),
         asset_partitions=config.get("typed_ui_asset_partitions", {}),
-        state_bindings=config.get("typed_sync_state_bindings", {}))
+        state_bindings=config.get("typed_sync_state_bindings", {}),
+        behavior_records=config.get("typed_behavior_presentation_records", ()))
     if named_ui and raw_network_sync is None:
         raw_network_sync = normalize_typed_network_sync_config({})
     network_sync_needs_state = False

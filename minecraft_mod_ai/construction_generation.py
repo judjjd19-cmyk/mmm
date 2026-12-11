@@ -71,7 +71,8 @@ def compose(router, spec, *, source_context=(), construction_context=None,
         target_path=spec['target_path'], allowed_writes=(spec['target_path'],), effects=spec['requirement'])
     behaviors = json.loads(bindings.get('construction_behaviors_json') or '[]')
     if bindings.get('request_feature_entrypoint'):
-        if not isinstance(behaviors, list) or not behaviors:
+        if not isinstance(behaviors, list) or (not behaviors and not json.loads(
+                bindings.get('source_platform_records_json') or '[]')):
             raise ValueError('CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING')
         expected = str(bindings.get('parent_requirement_id') or bindings.get('requirement_id') or '')
         group = json.loads(bindings.get('source_group_requirements_json') or '[]') or [expected]
@@ -85,7 +86,7 @@ def compose(router, spec, *, source_context=(), construction_context=None,
     if task.target_path and task.target_path != spec['target_path']:
         raise ValueError('CONSTRUCTION_TARGET_MISMATCH')
     task = replace(task, target_path=spec['target_path'], allowed_writes=(spec['target_path'],))
-    if bindings.get('request_feature_entrypoint'):
+    if bindings.get('request_feature_entrypoint') and behaviors:
         from .feature_work_order import FeatureWorkOrder
         requirement_id = str(bindings.get('parent_requirement_id')
                              or bindings.get('requirement_id')

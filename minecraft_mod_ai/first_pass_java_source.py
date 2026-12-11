@@ -378,7 +378,8 @@ def compose_first_pass_java(
     recipient_by_name = {unit["name"]: unit for unit in recipient_units}
     task["host_presentation_recipient_units"] = recipient_units
     if host_mode:
-        if bindings.get("request_feature_entrypoint") and not behaviors:
+        if (bindings.get("request_feature_entrypoint") and not behaviors
+                and not json.loads(bindings.get("source_platform_records_json") or "[]")):
             raise ValueError("JAVA_HOST_BEHAVIOR_COVERAGE_MISSING")
         contract = (construction_context or {}).get("authoring_contract") or {}
         if contract.get("canonical_leaf") and contract.get("responsibility") and not bindings.get("request_feature_entrypoint"):
@@ -898,7 +899,7 @@ def compose_first_pass_java(
             unit["name"] = class_name
         units.append(unit)
     if host_mode and bindings.get("request_feature_entrypoint"):
-        if not behaviors:
+        if not behaviors and not json.loads(bindings.get("source_platform_records_json") or "[]"):
             raise ValueError("JAVA_HOST_BEHAVIOR_COVERAGE_MISSING")
         seen_behaviors: set[str] = set()
         for row in behaviors:

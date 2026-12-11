@@ -454,6 +454,10 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             base_dir, spec, source,
             materialized_sha256=materialization["after_sha256"],
         )
+    if materialization is not None and spec.get("bindings", {}).get("source_presentation_entrypoint"):
+        from .construction_coverage import record_constructed_presentation
+        record_constructed_presentation(base_dir, spec, source,
+            materialized_sha256=materialization["after_sha256"])
     host_screen_mode = str(spec.get("bindings", {}).get("host_screen_capability") or "")
     if host_screen_mode:
         validations.append({

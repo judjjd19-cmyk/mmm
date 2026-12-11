@@ -1185,14 +1185,18 @@ def build_authored_design_coverage_receipt(
                         storage_plans=storage_plans, runtime_bindings=runtime_bindings,
                         runtime_plans=runtime_plans, state_contracts=state_contracts, sync_plans=sync_plans)
                 authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
-                coverage = json.loads(_coverage_path(project_root, requirements[0]).read_text(encoding='utf-8'))
+                behavior_rows = json.loads((specification.get("bindings") or {}).get(
+                    "construction_behaviors_json") or "[]")
+                coverage = (json.loads(_coverage_path(project_root, behavior_rows[0]["requirement_id"])
+                                       .read_text(encoding='utf-8')) if behavior_rows else None)
                 source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
                 if (authorship.get('target_path') != relative or authorship.get('source_sha256') != source_sha
                         or authorship.get('schema_version') not in {
                             'mmm/construction-authorship-v1', 'mmm/construction-authorship-v2',
                         }
-                        or coverage.get('target_path') != relative or coverage.get('source_sha256') != source_sha
-                        or coverage.get('requirement_id') not in requirements):
+                        or (coverage is not None and (coverage.get('target_path') != relative
+                            or coverage.get('source_sha256') != source_sha
+                            or coverage.get('requirement_id') not in requirements))):
                     findings.append(f'authored request feature {module_id} has no exact constructed source/entrypoint evidence')
             except (OSError, ValueError, UnicodeError):
                 findings.append(f'authored request feature {module_id} evidence is unavailable or invalid')

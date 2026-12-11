@@ -155,12 +155,18 @@ def compile_request_feature_jobs(
     for record in platform_work:
         platform_by_owner[record.requirement_id, record.side].append(record)
     needs_presentation = any(record.side == "CLIENT" for record in platform_work)
+    presented = {row.record["source_behavior"]["behavior_id"] for row in platform_work
+                 if row.side == "CLIENT" and "source_behavior" in row.record}
     # An existing Typed GUI implementation owns its interface requirement;
     # constructing an additional server callback would duplicate its effects.
     def _owned_interface(feature):
         rid = feature["requirement_id"]
         if platform_by_owner.get((rid, "COMMON")):
             return False
+        children = {row["behavior_id"] for row in plan.request_scope.get("behavior_requirements", ())
+                    if row.get("requirement_id") == rid}
+        if children and children <= presented:
+            return True
         return _content_owns_interface(plan, feature, content_modules) or (
             feature.get("implementation_role") == "interface"
             and bool(platform_by_owner.get((rid, "CLIENT")))
@@ -259,7 +265,8 @@ def compile_request_feature_jobs(
         plan.structured_sections.get("state_model", {}),
         plan.request_scope.get("behavior_state_bindings", {}))
     for row in admitted_behaviors.values():
-        if row.get("requirement_id") in by_requirement and row.get("trigger"):
+        if (row.get("requirement_id") in by_requirement and row.get("trigger")
+                and row["behavior_id"] not in presented):
             native_behaviors[row["requirement_id"]].append(row)
     for rid in by_requirement:
         for row in platform_by_owner[rid, "COMMON"]:
@@ -407,15 +414,17 @@ def compile_request_feature_jobs(
         behavior_rows = [
             admitted_behaviors[row["behavior_id"]]
             for row in plan.request_scope.get("behavior_requirements", ())
-            if row.get("requirement_id") in member_ids
+            if row.get("requirement_id") in member_ids and row["behavior_id"] not in presented
         ]
-        if not behavior_rows:
+        if not behavior_rows and not common_records:
             raise ValueError("CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING: " + rid)
-        bindings["construction_behaviors_json"] = json.dumps(
-            behavior_rows, ensure_ascii=False, separators=(",", ":"))
+        if behavior_rows:
+            bindings["construction_behaviors_json"] = json.dumps(
+                behavior_rows, ensure_ascii=False, separators=(",", ":"))
         required_task_ids = {row["behavior_id"] + ".logic" for row in behavior_rows}
         current_tasks = [task for task in construction_tasks
-                         if set(member_ids).intersection(task.requirement_ids)]
+                         if set(member_ids).intersection(task.requirement_ids)
+                         and task.behavior_id not in presented]
         if not required_task_ids <= {task.task_id for task in current_tasks}:
             raise ValueError("CONSTRUCTION_TASK_GRAPH_MISSING_BEHAVIORS: " + rid)
         bindings["construction_tasks_json"] = json.dumps([
@@ -571,7 +580,8 @@ def compile_request_feature_jobs(
             "transport only. Implement those listeners from their exact inputs and original "
             "conditions without registering them twice or inventing worksheet mutations. "
             "Preserve existing command/action identities and other implemented transactions. "
-            "Use the existing content owner classes; do not duplicate their registrations."
+            "Use the existing content owner classes; do not duplicate their registrations. "
+            "Client presentation behavior owned by a separate client job is not a common callback."
         )
         from .source_action_open_transport import partitioned_action_bindings
         open_bindings = [row for row in partitioned_action_bindings(

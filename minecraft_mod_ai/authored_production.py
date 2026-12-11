@@ -268,6 +268,7 @@ def _compile_new_authored_modules(
     )
     from .source_ui_delivery import plan_ui_delivery_contracts, RECIPIENT_BINDING_KEY
     from .source_platform_partitions import PARTITION_KEY
+    from .source_behavior_presentation import presentation_records
     named_ui = plan_ui_delivery_contracts(plan, minecraft_version=target.get("minecraft_version", ""))
     if named_ui and network_sync_config is None:
         # This is transport infrastructure for source-owned presentation,
@@ -311,6 +312,7 @@ def _compile_new_authored_modules(
             "typed_plan_structured_sections": deepcopy(plan.structured_sections),
             "typed_ui_recipient_bindings": deepcopy(plan.content_design.get(RECIPIENT_BINDING_KEY, {})),
             "typed_ui_asset_partitions": deepcopy(plan.content_design.get(PARTITION_KEY, {})),
+            "typed_behavior_presentation_records": presentation_records(plan),
             "typed_sync_state_bindings": deepcopy(plan.request_scope.get("behavior_state_bindings", {})),
             "typed_state_store": state_store_config,
             "typed_network_sync": network_sync_config,
@@ -1241,6 +1243,8 @@ def compile_authored_design(
         # the event picker can force a bogus global owner or pick an unrelated
         # player action merely to make its receiver types line up.
         plan = reconcile_cross_scope_state_dependencies(router, plan)
+        from .source_behavior_presentation import author_behavior_execution_owners
+        plan = author_behavior_execution_owners(router, plan, adapter=adapter)
         plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
         plan = finalize_source_ui_behavior_scope(plan, package=base.spec.package_name)

@@ -195,7 +195,7 @@ def _atomic_source_spans(record: Mapping) -> tuple[tuple[int, int], ...]:
     """A lossless partition of one worksheet row into independent work slots."""
     purpose = str(record.get("purpose") or "")
     # Already materialized immutable values own one exact checksum-bound slot.
-    if not purpose.strip() or "source_value" in record:
+    if not purpose.strip() or "source_value" in record or "source_behavior" in record:
         return ((0, len(purpose)),)
     points = (0, *_top_level_clause_boundaries(purpose), len(purpose))
     spans = []
