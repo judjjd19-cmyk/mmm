@@ -54,6 +54,12 @@ def prepare_production_actions(router, sections, request_scope, *, budget=None,
     from .source_ui_planning import validated_deferred_ui_interactions, production_checking_sections
 
     identifiers = {row["requirement_id"] for row in request_scope.get("requirements", ())}
+    # A physical screen-open occurrence and a subsequent submitted
+    # transaction have different actors, inputs and execution boundaries.
+    # Separate them before assigning runtime owners or authoring Typed IR.
+    if identifiers and str(minecraft_version) == "26.2":
+        from .source_interaction_partition import partition_interactions
+        sections = partition_interactions(router, sections, identifiers, budget=budget)
     from .state_source_draft_repair import repair_source_state_drafts
     sections = repair_source_state_drafts(sections, request_scope)
     validated_deferred_ui_interactions(sections, request_scope)

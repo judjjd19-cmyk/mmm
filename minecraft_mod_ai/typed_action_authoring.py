@@ -498,11 +498,17 @@ def _selected_action_arguments(record):
         action = action.get("intent")
     selection = re.compile(r"\b(?:taps?|clicks?|selects?|chooses?)\b[^.;]{0,80}"
                            r"\bwhose\s+([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
-    return list(dict.fromkeys(
+    named = [
         name for name in selection.findall(trigger)
         if re.search(r"\b(?:tapped|clicked|selected|chosen)\s+" + re.escape(name) + r"\b",
                      str(action or ""))
-    ))
+    ]
+    receipt = record.get("source_interaction_partition") or {}
+    if receipt.get("part") == "submit" and receipt.get("input"):
+        # The host's partition binds this exact submitted operand before
+        # authoring. An older empty input form cannot erase the selection.
+        named.append(receipt["input"])
+    return list(dict.fromkeys(named))
 
 
 def _author_named_action_inputs(ask, names, state_context, *, client_input=False):

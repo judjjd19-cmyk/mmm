@@ -13,6 +13,22 @@ def accumulated_record_schema(schema, concerns, *, section=None):
         records["items"]["properties"][SOURCE_REQUIREMENT] = {
             "type": "string", "minLength": 1,
         }
+        if section == "resources_and_ui" and concern == "interactions":
+            # Host-only provenance for a causal partition of an original
+            # interaction. It is not part of the model's worksheet schema.
+            records["items"]["properties"]["source_interaction_partition"] = {
+                "type": "object",
+                "properties": {
+                    "original_json": {"type": "string"},
+                    "original_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                    "native": {"type": "string"}, "opening": {"type": "string"},
+                    "submission": {"type": "string"}, "input": {"type": "string"},
+                    "part": {"enum": ["open", "submit"]},
+                },
+                "required": ["original_json", "original_sha256", "native", "opening",
+                             "submission", "input", "part"],
+                "additionalProperties": False,
+            }
         if section == "state_model" and concern in {"transitions", "updates"}:
             # Host-only storage receipt, not part of model transport.
             item = records["items"]
