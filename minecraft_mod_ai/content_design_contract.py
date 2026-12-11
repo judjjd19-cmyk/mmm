@@ -202,6 +202,32 @@ def content_property_value_constraints(kind, property_name):
     return result
 
 
+class SlotFillError(RuntimeError):
+    pass
+
+
+def checked_content_properties(kind, entity_id, allowed_properties, records):
+    """Admit fresh and restored property records against their content kind."""
+    from jsonschema import Draft202012Validator
+
+    props = {}
+    for record in records:
+        key, value = record["property"], record["value"]
+        if key in props:
+            raise SlotFillError(f"CONTENT_PROPERTY_DUPLICATE: {entity_id}.{key}")
+        if key not in allowed_properties:
+            raise SlotFillError(f"CONTENT_PROPERTY_UNSUPPORTED: {entity_id}.{key}")
+        constraints = content_property_value_constraints(kind, key)
+        if constraints and not Draft202012Validator({"type": "string", **constraints}).is_valid(value):
+            raise SlotFillError(f"CONTENT_PROPERTY_INVALID: {entity_id}.{key}")
+        props[key] = value
+    if kind == "status_effect":
+        if not {"category", "color"}.issubset(props):
+            raise SlotFillError(f"CONTENT_PROPERTY_UNRESOLVED: {entity_id}.category/color")
+        props["beneficial"] = "true" if props["category"] == "beneficial" else "false"
+    return props
+
+
 # Concerns describe obligations of content, not the identity of that content.
 # For example, displayed state can belong to a block, item, entity, or screen.
 # Narrowing it to GUI forces discovery to invent a screen or misclassify its owner.
@@ -283,6 +309,8 @@ def relation_type_supported_for_content_pair(
 
 
 __all__ = [
+    "SlotFillError",
+    "checked_content_properties",
     "CONTENT_CONCERN_KINDS",
     "CONTENT_KIND_TO_FACT_TYPE",
     "CONTENT_FACT_TO_PRODUCTION_KIND",
