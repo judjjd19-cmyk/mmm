@@ -13,6 +13,7 @@ def test_relation_pages_cannot_author_duplicate_relation_type_siblings(monkeypat
     )
 
     seen_relation_pages: list[tuple[str, ...]] = []
+    audit_pages = []
 
     def fake_selector(
         _router,
@@ -25,6 +26,7 @@ def test_relation_pages_cannot_author_duplicate_relation_type_siblings(monkeypat
     ):
         properties = response_schema["properties"]
         if "edge_adjudication" in selector_context:
+            audit_pages.append(selector_context["edge_adjudication"])
             return {row["candidate_id"]: "accepted:" + next(iter(row["evidence"]))
                     for row in selector_context["edge_adjudication"]}
         assert set(properties) == {"relations"}
@@ -66,3 +68,8 @@ def test_relation_pages_cannot_author_duplicate_relation_type_siblings(monkeypat
     # there is no count request or a separate request per selected type.
     assert len(seen_relation_pages) == 2
     assert all(len(page) == len(set(page)) for page in seen_relation_pages)
+
+    # A shared audit keeps the same independent source-pair evidence, with
+    # no additional inference for each distinct proposal source.
+    assert len(audit_pages) == 1
+    assert len(audit_pages[0]) == 4

@@ -102,6 +102,18 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         return []
     schema = {"type": "object", "properties": properties,
               "required": list(properties), "additionalProperties": False}
+    # Batch independent candidate decisions across sources. Split before
+    # inference using the decoder's existing atomic budget, rather than
+    # inventing a fixed maximum number of relations or truncating witnesses.
+    from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+    if (len(candidates) > 1 and effective_structured_output_token_ceiling(
+            schema, absolute_ceiling=None) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING):
+        mid = len(candidates) // 2
+        return [*review_source_edges(router, template, normalized, candidates[:mid],
+                    entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint),
+                *review_source_edges(router, template, normalized, candidates[mid:],
+                    entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)]
     try:
         result = _relation_selector(
             router, template, normalized, selector_id=AUDIT_VERSION,

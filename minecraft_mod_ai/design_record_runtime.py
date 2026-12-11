@@ -1050,13 +1050,10 @@ def _run_relations(router, identifier, context, progress, checkpoint):
                     }
                 identity = (edge["relation_type"], source_id, target)
                 selected.setdefault(identity, edge)
-            from .content_relation_adjudication import review_source_edges
-            return review_source_edges(
-                router, template, normalized, list(selected.values()),
-                entities=entity_by_id,
-                pair_contexts={(source_id, target): ctx for target, ctx in pair_contexts.items()},
-                progress=progress, checkpoint=safe_checkpoint,
-            )
+            # Collect proposals before independent adjudication. The audit
+            # can share its evidence catalogue across multiple sources while
+            # still binding each decision to its own pair-local witnesses.
+            return list(selected.values())
 
         return resolve_page(targets)
 
@@ -1074,11 +1071,26 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         if key not in seen:
             seen.add(key)
             records.append(record)
+    candidates = {}
     for pair_records in pair_results:
         for record in pair_records:
-            key = _record_key(record)
-            if key in seen:
-                continue
+            key = (record["relation_type"], record["source_id"], record["target_id"])
+            candidates.setdefault(key, record)
+    pairs = {(row["source_id"], row["target_id"]) for row in candidates.values()}
+    selected_contexts = {
+        (source, target): _pair_relation_prompt_context(
+            normalized, entity_by_id[source], entity_by_id[target], entity_by_id)
+        for source, target in sorted(pairs)
+    }
+    from .content_relation_adjudication import review_source_edges
+    audited = review_source_edges(
+        router, template, normalized, list(candidates.values()),
+        entities=entity_by_id, pair_contexts=selected_contexts,
+        progress=progress, checkpoint=safe_checkpoint,
+    )
+    for record in audited:
+        key = _record_key(record)
+        if key not in seen:
             seen.add(key)
             records.append(record)
     return records, normalized
