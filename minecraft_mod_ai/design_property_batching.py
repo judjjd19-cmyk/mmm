@@ -56,6 +56,11 @@ def batched_property_records(router, template: Mapping, context: Mapping,
                            "allowed_properties": list(page)}
         binding = "property-values-page-v1:" + task_binding(template, binding_context, ())
         value = (progress or {}).get(binding)
+        # A saved planner response can predate a tightened value schema.
+        # Re-author only the invalid page rather than replaying it or
+        # discarding all previously accepted content properties.
+        if value is not None and not Draft202012Validator(schema).is_valid(value):
+            value = None
         if value is None:
             value = generate_fixed_template_value(
                 router, "planner",

@@ -52,8 +52,10 @@ anchor_kinds:
 rules:
 - Implement registry responsibility for particle strictly within declared PARTICLE_TYPE
   capability.
-- Target side must remain client; reject cross-side symbol leakage.
-- Fail closed if required particle prerequisite receipt is missing; never invent defaults.
+- Particle type registration belongs to the common registry; rendering and providers belong to client-side artifacts.
+- For a payload-free particle identity, the host may construct the registered type only from an exact inspected Fabric factory and registry ABI.
+- Custom option or codec declarations require their own verified producer; never replace them with a simple particle.
+- The common startup ABI is public static void register(); registration must actually publish the declared type.
 - Output must satisfy java_parse validator before completion.
 postconditions:
 - particle registry matches host version contract

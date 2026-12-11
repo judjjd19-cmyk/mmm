@@ -440,8 +440,17 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec = dict(spec)
         effective_spec["requirement"] = requirement
         try:
-            pending = (_read_checkpoint(candidate, candidate_identity)
-                       or _read_checkpoint(legacy_candidate, identifier))
+            # Structural particle registration has a complete host-owned ABI.
+            # Never resume a model-authored candidate for this owner: an old
+            # compilable throw-only class is not a producer of a particle type.
+            from .host_verified_particle_registry import verified_particle_registry_source
+            particle_source = verified_particle_registry_source(
+                effective_spec, contract, context.get("symbols") or {},
+                package=package, name=name, behaviors=behavior_rows,
+            )
+            pending = (None if particle_source is not None else
+                       (_read_checkpoint(candidate, candidate_identity)
+                        or _read_checkpoint(legacy_candidate, identifier)))
             if pending:
                 print("JAVA_FAILED_CANDIDATE_RESUME: " + spec["target_path"], flush=True)
             if (direct_feature and incremental_state.get("engine") != "host_members"
@@ -495,8 +504,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # they do not execute independent source-platform record jobs.
                 # Those jobs require multi-member source construction and a
                 # separate exact-record receipt, even if a template compiles.
-                source = None
-                if (not bindings.get("source_platform_records_json")
+                source = particle_source
+                if (source is None and not bindings.get("source_platform_records_json")
                         and not bindings.get("source_behavior_completion_exports_json")
                         and not bindings.get("source_completion_bridge_exports_json")):
                     source = verified_entity_type_source(
@@ -603,6 +612,12 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     _verify_full_source(source, spec, verification_context, package=package,
                                         name=name, source_context=source_context)
                 except (RuntimeError, ValueError, OSError) as compiler_error:
+                    if particle_source is not None:
+                        # The exact target API is the authority, not an LLM
+                        # correction that can erase registration or its ABI.
+                        raise HostJavaConstructionError(
+                            "HOST_PARTICLE_REGISTRY_COMPILATION_FAILED: "
+                            + str(compiler_error)) from compiler_error
                     # A rejected rule has no incremental operation graph to
                     # repair. Rebuild its original owned behavior work using
                     # the independent member compiler; never pass its Java

@@ -49,6 +49,7 @@ def test_other_late_categorical_validations_are_schema_bound() -> None:
         "behavior",
         "recipe_kind",
         "cooking_type",
+        "override_limiter",
     ):
         schema = context_bound_record_schema(
             "design/content_property",
