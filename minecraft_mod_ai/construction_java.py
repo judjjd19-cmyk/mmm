@@ -38,6 +38,70 @@ def _flatten(template):
     return "".join(parts)
 
 
+def _constructor_has_diamond(graph, owner_class, key, body_only, host_source):
+    declaration = graph.declaration
+    return bool(
+        body_only and host_source and declaration["kind"] == "FIELD"
+        and key in graph.roots and "<" in declaration.get("generic_return_type", "")
+        and owner_class.get("type_parameters")
+    )
+
+
+def _render_symbol_receiver(graph, symbols, key, row, values, body_only, host_source):
+    node = graph.nodes[key]
+    if node["op"] == "new":
+        enclosing = row.get("enclosing_instance_type")
+        if enclosing:
+            receiver = ("((", enclosing, ") ", values.pop(0), ").new ",
+                        identifier(row["owner"].rsplit(".", 1)[-1]))
+        else:
+            receiver = ("new ", qualified_name(row["owner"]))
+        owner_class = symbols.get(row["owner"], {})
+        return (receiver, "<>") if _constructor_has_diamond(
+            graph, owner_class, key, body_only, host_source) else receiver
+    if row.get("static"):
+        owner = row.get("host_render_owner", row["owner"]) if host_source else row["owner"]
+        return qualified_name(owner)
+    value = values.pop(0)
+    if host_source and graph.reference(graph.types[node["input_refs"][0]]):
+        return value
+    declared_owner = row.get("declaring_owner") or row["owner"]
+    if row.get("access", 0) & 4 and owner_package(symbols, declared_owner) != owner_package(
+            symbols, graph.declaration["owner"]):
+        return ("(", value, ")")
+    return ("((", row["owner"], ") ", value, ")")
+
+
+def _render_symbol_arguments(graph, row, values, refs, host_source):
+    generic = row.get("generic_parameters", ())
+    args = []
+    for index, (type_, value, ref) in enumerate(zip(parameter_types(row), values, refs, strict=True)):
+        preserve_type = host_source and (
+            (index < len(generic) and generic[index] != type_) or graph.types[ref] == type_
+        )
+        args.append(value if preserve_type else ("((", type_, ") ", value, ")"))
+    return _join(", ", args)
+
+
+def _render_symbol_operation(graph, symbols, key, values, body_only, host_source):
+    node = graph.nodes[key]
+    op = node["op"]
+    row = graph.symbol(node["attributes"]["symbol_ref"])
+    refs = node["input_refs"]
+    original_arity = len(values)
+    receiver = _render_symbol_receiver(graph, symbols, key, row, values, body_only, host_source)
+    if op == "field":
+        return (receiver, ".", identifier(row["name"])), None
+    # The receiver or enclosing instance was already consumed.
+    args = _render_symbol_arguments(graph, row, values, refs[original_arity - len(values):], host_source)
+    call = (receiver, "" if op == "new" else "." + identifier(row["name"]), "(", args, ")")
+    if op == "new":
+        return call, None
+    if row["return_type"] == "void" or host_source:
+        return call, call
+    return ("((", row["return_type"], ") ", call, ")"), call
+
+
 def render_task_member(task, nodes, symbols, *, body_only=False, host_source=False):
     graph = JavaOperations(task, nodes, symbols)
     expressions, statements, raw_calls = {}, {}, {}
@@ -65,60 +129,10 @@ def render_task_member(task, nodes, symbols, *, body_only=False, host_source=Fal
         if op == "this":
             return "this"
         if op in {"call", "field", "new"}:
-            row = graph.symbol(attrs["symbol_ref"])
-            if op == "new":
-                # A parameterized host field supplies a Java target type.
-                # Preserve inference for an inspected generic constructor
-                # owner rather than assigning a raw instance to that field.
-                owner_class = symbols.get(row["owner"], {})
-                diamond = (
-                    body_only and host_source and graph.declaration["kind"] == "FIELD"
-                    and key in graph.roots
-                    and "<" in graph.declaration.get("generic_return_type", "")
-                    and bool(owner_class.get("type_parameters"))
-                )
-                if row.get('enclosing_instance_type'):
-                    enclosing = values.pop(0)
-                    receiver = ('((', row['enclosing_instance_type'], ') ', enclosing, ').new ', identifier(row['owner'].rsplit('.', 1)[-1]))
-                else:
-                    receiver = ("new ", qualified_name(row["owner"]))
-                if diamond:
-                    receiver = (receiver, "<>")
-            elif row.get("static"):
-                receiver = qualified_name(row.get("host_render_owner", row["owner"]) if host_source else row["owner"])
-            else:
-                value = values.pop(0)
-                # Resolve against the inspected owner, retaining subclass types where protected
-                # access requires them. Formal argument casts fix overload selection.
-                protected = row.get("access", 0) & 4 and owner_package(symbols, row.get('declaring_owner') or row['owner']) != owner_package(symbols, graph.declaration['owner'])
-                if host_source and graph.reference(graph.types[refs[0]]):
-                    receiver = value
-                else:
-                    receiver = (("(", value, ")") if protected else ("((", row["owner"], ") ", value, ")"))
-            if op == "field":
-                return (receiver, ".", identifier(row["name"]))
-            formal = parameter_types(row)
-            generic = row.get("generic_parameters", ())
-            # Receiver and enclosing-instance inputs precede the formal
-            # arguments in the IR. Keep their indices out of the argument loop.
-            offset = int(op != "new" and not row.get("static"))
-            if op == "new" and row.get("enclosing_instance_type"):
-                offset += 1
-            argument_refs = refs[offset:]
-            args = []
-            for index, (type_, value, ref) in enumerate(
-                    zip(formal, values, argument_refs, strict=True)):
-                preserve_type = host_source and (
-                    (index < len(generic) and generic[index] != type_)
-                    or graph.types[ref] == type_
-                )
-                args.append(value if preserve_type else ("((", type_, ") ", value, ")"))
-            call = (receiver, "" if op == "new" else "." + identifier(row["name"]), "(", _join(", ", args), ")")
-            if op == "new":
-                return call
-            raw_calls[key] = call
-            # Keep the descriptor's erased result type despite generic source inference.
-            return call if row["return_type"] == "void" or host_source else ("((", row["return_type"], ") ", call, ")")
+            syntax, raw = _render_symbol_operation(graph, symbols, key, values, body_only, host_source)
+            if raw is not None:
+                raw_calls[key] = raw
+            return syntax
         if op == "binary":
             return ("(", values[0], " " + attrs["operator"] + " ", values[1], ")")
         if op == "unary":

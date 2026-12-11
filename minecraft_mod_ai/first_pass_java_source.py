@@ -15,6 +15,7 @@ from copy import deepcopy
 from pathlib import PurePosixPath
 from typing import Any
 
+from .first_pass_java_page_transport import accepts_whole_page, deterministic_page, parse_whole_page
 from .first_pass_java_declarations import (
     IDENTIFIER,
     MEMBER_KINDS,
@@ -106,47 +107,13 @@ def _one_structured_action(
     properties = schema.get("properties")
     if not isinstance(properties, Mapping) or not properties:
         raise ValueError("JAVA_DATA_PAGE_REQUIRES_DECLARED_FIELDS")
-    # Never call a model to invent data the host has already fixed by schema.
-    # This generic cardinality/constant rule applies to EVERY first-pass field,
-    # regardless of the user request or the Java producer kind.
-    if len(properties) == 1:
-        fixed_field, fixed_schema = next(iter(properties.items()))
-        if isinstance(fixed_schema, Mapping):
-            if "const" in fixed_schema:
-                return _validate_native_arguments(
-                    {fixed_field: fixed_schema["const"]}, schema,
-                )
-            fixed_enum = fixed_schema.get("enum")
-            if isinstance(fixed_enum, list) and len(fixed_enum) == 1:
-                return _validate_native_arguments(
-                    {fixed_field: fixed_enum[0]}, schema,
-                )
-            if (fixed_schema.get("type") == "array"
-                    and fixed_schema.get("maxItems") == 0
-                    and fixed_schema.get("minItems", 0) == 0):
-                return _validate_native_arguments(
-                    {fixed_field: []}, schema,
-                )
-    # Give the model the entire coherent declaration first. Split only when
-    # the real context/output boundary says this particular request cannot fit.
-    pageable = len(properties) > 1 or any(
-        isinstance(field, Mapping) and field.get("type") in {"object", "array"}
-        for field in properties.values()
-    )
-    if page_structure and pageable:
-        from .llama_finish_reason_contract import (
-            CONTEXT_PRESSURE,
-            OUTPUT_EXHAUSTED,
-            completion_boundary_kind,
-        )
-        try:
-            return _one_structured_action(router, messages, name=name, schema=schema,
-                                          page_structure=False)
-        except Exception as exc:
-            # A lower-level transport may already have exhausted the one
-            # allowed context recovery. Never restart it at this boundary.
-            if completion_boundary_kind(exc) not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}:
-                raise
+    fixed = deterministic_page(properties)
+    if fixed is not None:
+        return _validate_native_arguments(fixed, schema)
+    if page_structure and accepts_whole_page(properties):
+        result = parse_whole_page(_one_structured_action, router, messages, name, schema)
+        if result is not None:
+            return result
     # Legacy paging remains a transport fallback for genuinely oversized
     # declarations; it is not the normal authoring protocol.
     if page_structure and len(properties) > 1:

@@ -64,13 +64,17 @@ def _compiler_probe_decision(data_name, parameters):
     raise AssertionError("Compiler probe received an unknown predicate/call schema")
 
 
+def _probe_has_primitive_value(parameters):
+    return any("value" in frame.get("properties", {})
+               for frame in (parameters, *parameters.get("oneOf", ())))
+
+
 def _compiler_probe_operation(data_name, parameters):
     if "_required_state_abi_probe_count_try_" in data_name:
         # Verified production callbacks now request a typed JSON primitive.
         # Keep the legacy expression response only for explicit ABI-compatibility
         # tests that still exercise the older freeform authoring path.
-        frames = (parameters, *parameters.get("oneOf", ()))
-        if any("value" in frame.get("properties", {}) for frame in frames):
+        if _probe_has_primitive_value(parameters):
             return {"value": 1}
         return {"expression": "1"}
     if "_operation_0_try_" in data_name:
@@ -78,6 +82,41 @@ def _compiler_probe_operation(data_name, parameters):
         assert "complete" in choices, "ABI probe requires its declared state writer"
         return {"action": "complete"}
     raise AssertionError("Unknown host-authored compiler probe operation: " + data_name)
+
+
+_PROBE_NEUTRAL_VALUES = {
+    **dict.fromkeys(("byte", "short", "int", "long", "float", "double"), "0"),
+    "boolean": "true",
+    "char": "'a'",
+}
+
+
+def _probe_callback_payload(messages):
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        payload = json.loads(message["content"])
+        if "verified_callback" in payload:
+            return payload
+    raise AssertionError("Compiler probe requires the inspected callback ABI")
+
+
+def _probe_callback_result(messages, parameters):
+    payload = _probe_callback_payload(messages)
+    properties = parameters["properties"]
+    if set(properties) == {"implementation"}:
+        result = _PROBE_NEUTRAL_VALUES.get(payload["verified_callback"]["return_type"], "null")
+        return {"implementation": f"return {result};"}
+    choices = properties["expression"]["enum"]
+    assert choices, "Callback expression probe needs inspected result candidates"
+    return {"expression": choices[-1 if payload["branch"] == "handled" else 0]}
+
+
+def _probe_sampled_activation(messages, parameters):
+    assert _probe_callback_payload(messages)["verified_callback"]["event_id"]
+    assert "while_true" in parameters["properties"]["activation"]["enum"]
+    # This ABI probe exercises the writer without adding an edge or transition.
+    return {"activation": "while_true"}
 
 
 class _CompilerProbeBodies:
@@ -90,32 +129,13 @@ class _CompilerProbeBodies:
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         if role == "planner" and data_name.startswith("source_sampled_activation_"):
-            payload = json.loads(messages[1]["content"])
-            assert payload["verified_callback"]["event_id"]
-            assert "while_true" in parameters["properties"]["activation"]["enum"]
-            # The neutral ABI probe executes its writer on every callback; no
-            # edge, transition, or unverified observation is part of the probe.
-            return {"activation": "while_true"}
+            return _probe_sampled_activation(messages, parameters)
         assert role == "coder"
         if data_name.endswith("_typed_condition_scoped_value_body"):
             assert set(parameters["properties"]) == {"implementation"}
             return {"implementation": "return true;"}
         if data_name.startswith("select_callback_result_"):
-            payload = json.loads(messages[1]["content"])
-            callback = payload["verified_callback"]
-            choices = parameters["properties"]["expression"].get("enum")
-            if choices:
-                result = choices[-1] if data_name.endswith("_handled") else choices[0]
-            else:
-                result_type = callback["return_type"]
-                result = (
-                    "true" if result_type == "boolean"
-                    else "'a'" if result_type == "char"
-                    else "0" if result_type in {
-                        "byte", "short", "int", "long", "float", "double"
-                    } else "null"
-                )
-            return {"expression": result}
+            return _probe_callback_result(messages, parameters)
         decision = _compiler_probe_decision(data_name, parameters)
         if decision is not None:
             return decision

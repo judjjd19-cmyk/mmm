@@ -59,20 +59,7 @@ def _repair_payload(context, source, original, frame, diagnostic):
     }
 
 
-def repair_direct_feature_member(router, source, diagnostic, *, context):
-    """Use the actual failed member and original feature context for source repair."""
-    filename = context["filename"]
-    focused = _first_compiler_error(diagnostic, filename=filename)
-    try:
-        raw, node, original, frame = _failing_member(source, focused, filename=filename)
-    except ValueError as exc:
-        if "NOT_A_MEMBER_DIAGNOSTIC" not in str(exc):
-            raise
-        raw, node, original, frame = _field_initializer(source, focused, filename)
-    if context.get("state_access"):
-        frame["host_state_access"] = list(context["state_access"])
-    focused = member_compiler_errors(diagnostic, filename, node)
-    payload = _repair_payload(context, source, original, frame, focused)
+def _scoped_repair_identity_fields(payload, frame):
     # This context describes the existing member and its constraints. It
     # cannot add a callable API; executable evidence still comes from the
     # verified symbol and prerequisite inventories below.
@@ -83,11 +70,31 @@ def repair_direct_feature_member(router, source, diagnostic, *, context):
         frame,
     )
     model_view = json.loads(repair_messages[-1]["content"])
-    repair_contract = {key: model_view.get(key) for key in (
+    return {key: model_view.get(key) for key in (
         "original_feature_goal", "implementation_requirements", "retained_typed_behavior",
         "owned_runtime_records", "assigned_behaviors", "runtime_state_bindings",
         "target_path", "javac_diagnostic", "current_member",
     )}
+
+def _include_host_state_access(frame, context):
+    if context.get("state_access"):
+        frame["host_state_access"] = list(context["state_access"])
+
+
+def repair_direct_feature_member(router, source, diagnostic, *, context):
+    """Use the actual failed member and original feature context for source repair."""
+    filename = context["filename"]
+    focused = _first_compiler_error(diagnostic, filename=filename)
+    try:
+        raw, node, original, frame = _failing_member(source, focused, filename=filename)
+    except ValueError as exc:
+        if "NOT_A_MEMBER_DIAGNOSTIC" not in str(exc):
+            raise
+        raw, node, original, frame = _field_initializer(source, focused, filename)
+    _include_host_state_access(frame, context)
+    focused = member_compiler_errors(diagnostic, filename, node)
+    payload = _repair_payload(context, source, original, frame, focused)
+    repair_contract = _scoped_repair_identity_fields(payload, frame)
     repair_identity = hashlib.sha256(json.dumps(
         repair_contract, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
     from .host_typed_member_author import (
