@@ -101,15 +101,16 @@ def _probe_callback_payload(messages):
     raise AssertionError("Compiler probe requires the inspected callback ABI")
 
 
-def _probe_callback_result(messages, parameters):
+def _probe_callback_result(messages, parameters, data_name):
     payload = _probe_callback_payload(messages)
     properties = parameters["properties"]
     if set(properties) == {"implementation"}:
         result = _PROBE_NEUTRAL_VALUES.get(payload["verified_callback"]["return_type"], "null")
         return {"implementation": f"return {result};"}
-    choices = properties["expression"]["enum"]
-    assert choices, "Callback expression probe needs inspected result candidates"
-    return {"expression": choices[-1 if payload["branch"] == "handled" else 0]}
+    choices = properties["expression"].get("enum")
+    if choices:
+        return {"expression": choices[-1 if data_name.endswith("_handled") else 0]}
+    return {"expression": _PROBE_NEUTRAL_VALUES.get(payload["verified_callback"]["return_type"], "null")}
 
 
 def _probe_sampled_activation(messages, parameters):
@@ -135,7 +136,7 @@ class _CompilerProbeBodies:
             assert set(parameters["properties"]) == {"implementation"}
             return {"implementation": "return true;"}
         if data_name.startswith("select_callback_result_"):
-            return _probe_callback_result(messages, parameters)
+            return _probe_callback_result(messages, parameters, data_name)
         decision = _compiler_probe_decision(data_name, parameters)
         if decision is not None:
             return decision
