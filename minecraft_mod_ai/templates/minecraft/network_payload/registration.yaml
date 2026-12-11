@@ -20,8 +20,9 @@ host_requirements:
   java_class_header: plain
   capabilities:
   - NETWORK_PACKET
-  symbols:
-  - register_item
+  # This is a Fabric payload registry, not a vanilla item registry. The
+  # version-aware host renderer binds actual classpath methods and codecs.
+  symbols: []
   schemas: []
 implementation_key: fabric/network_payload/registration
 validators:
@@ -50,8 +51,12 @@ anchor_kinds:
 - symbol
 - test
 rules:
-- Implement registration responsibility for network_payload strictly within declared
-  NETWORKING capability.
+- Implement a concrete typed CustomPacketPayload, StreamCodec and the correct
+  Fabric PayloadTypeRegistry registration for the bound direction and identifier.
+- The host owns registration and the Java codec; the semantic author selects
+  only the packet fields. A generic invoke/map, no-op, or invented registry is
+  not a payload registration. Receiving, sending and gameplay remain separate
+  feature obligations.
 - Target side must remain common; reject cross-side symbol leakage.
 - Fail closed if required network_payload prerequisite receipt is missing; never invent
   defaults.

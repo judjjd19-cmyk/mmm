@@ -448,7 +448,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 effective_spec, contract, context.get("symbols") or {},
                 package=package, name=name, behaviors=behavior_rows,
             )
-            pending = (None if particle_source is not None else
+            from .host_verified_network_payload import verified_network_payload_source
+            network_source = verified_network_payload_source(
+                router, spec, contract, context.get("symbols") or {},
+                package=package, name=name, behaviors=behavior_rows,
+            )
+            structural_source = particle_source if particle_source is not None else network_source
+            pending = (None if structural_source is not None else
                        (_read_checkpoint(candidate, candidate_identity)
                         or _read_checkpoint(legacy_candidate, identifier)))
             if pending:
@@ -504,7 +510,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # they do not execute independent source-platform record jobs.
                 # Those jobs require multi-member source construction and a
                 # separate exact-record receipt, even if a template compiles.
-                source = particle_source
+                source = structural_source
                 if (source is None and not bindings.get("source_platform_records_json")
                         and not bindings.get("source_behavior_completion_exports_json")
                         and not bindings.get("source_completion_bridge_exports_json")):
@@ -612,11 +618,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     _verify_full_source(source, spec, verification_context, package=package,
                                         name=name, source_context=source_context)
                 except (RuntimeError, ValueError, OSError) as compiler_error:
-                    if particle_source is not None:
-                        # The exact target API is the authority, not an LLM
-                        # correction that can erase registration or its ABI.
+                    if structural_source is not None:
+                        # Structural ABI code must not be replaced by a model
+                        # repair that compiles but omits the actual producer.
+                        kind = ("HOST_PARTICLE_REGISTRY" if particle_source is not None
+                                else "HOST_NETWORK_PAYLOAD")
                         raise HostJavaConstructionError(
-                            "HOST_PARTICLE_REGISTRY_COMPILATION_FAILED: "
+                            kind + "_COMPILATION_FAILED: "
                             + str(compiler_error)) from compiler_error
                     # A rejected rule has no incremental operation graph to
                     # repair. Rebuild its original owned behavior work using

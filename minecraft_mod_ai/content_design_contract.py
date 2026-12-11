@@ -146,6 +146,8 @@ CONTENT_PROPERTY_VALUE_ENUMS = MappingProxyType(
         "registry_kind": tuple(REGISTRY_TAG_KIND_TO_TARGET_FACT_TYPE),
         # This is a boolean engine flag, never an animation duration.
         "override_limiter": ("false", "true"),
+        # Fabric play direction is not a free-form implementation detail.
+        "direction": ("serverbound", "clientbound"),
         "count": tuple(str(value) for value in range(1, 65)),
         "stack_limit": tuple(str(value) for value in range(1, 65)),
     }

@@ -23,6 +23,11 @@ _CLIENT = "net.fabricmc.api.ClientModInitializer"
 _REGISTRATION = re.compile(r"^\s*public\s+static\s+void\s+(register|initialize)\s*\(\s*\)\s*;\s*$")
 
 
+def _requires_registry_startup(leaf):
+    return isinstance(leaf, str) and (leaf.endswith("/registry")
+                                      or leaf == "minecraft/network_payload/registration")
+
+
 def _registry_key_only_template(template_id: str) -> bool:
     """Recognize declared Fabric key-definition artifacts, not registry executors.
 
@@ -277,11 +282,11 @@ def wire_completed_fabric_java(
                 # Java enum/record/interface artifacts are valid graph outputs
                 # but cannot implement a public class loader initializer.
                 # Registry leaf owners, however, MUST publish a callable ABI.
-                if isinstance(leaf, str) and leaf.endswith("/registry"):
+                if _requires_registry_startup(leaf):
                     raise
                 continue
             kind = _entrypoint_kind(source, declaration["declaration"])
-            is_registry = (isinstance(leaf, str) and leaf.endswith("/registry")
+            is_registry = (_requires_registry_startup(leaf)
                            and not _registry_key_only_template(template_id))
             expected_kind = ("client" if relative.startswith("src/client/java/") else "main")
             # A client loader entrypoint may be in the main source set on
