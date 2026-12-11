@@ -51,6 +51,50 @@ def _record_method_reference(raw, node, owners, uses):
         uses.setdefault(owner, set()).add(("METHOD_REFERENCE", _text(raw, member), None))
 
 
+def _record_declared_values(raw, node, value_names):
+    if node.type in {"variable_declarator", "formal_parameter",
+                     "spread_parameter", "catch_formal_parameter",
+                     "enhanced_for_statement", "resource",
+                     "type_pattern", "record_pattern", "lambda_expression",
+                     "inferred_parameters"}:
+        # Conservative shadowing: a declared value must never be used
+        # as evidence about a static type owner, even across scopes.
+        declared = node.child_by_field_name("name")
+        if declared is not None:
+            value_names.add(_text(raw, declared))
+        if node.type in {"inferred_parameters", "spread_parameter",
+                         "type_pattern", "record_pattern"}:
+            value_names.update(_text(raw, child) for child in node.named_children
+                               if child.type == "identifier")
+        if node.type == "lambda_expression":
+            params = node.child_by_field_name("parameters")
+            if params is not None and params.type == "identifier":
+                value_names.add(_text(raw, params))
+
+
+def _record_static_access(raw, node, owner_references, member_uses):
+    # A static API invocation (Registry.register, EntityType.Builder)
+    # may never occur in a declared Java type position.
+    obj = node.child_by_field_name("object")
+    if obj is not None and obj.type == "identifier":
+        spelling = _text(raw, obj)
+        if spelling[:1].isupper():
+            owner_references.add(spelling)
+            if node.type == "method_invocation":
+                name = node.child_by_field_name("name")
+                args = node.child_by_field_name("arguments")
+                if name is not None and args is not None:
+                    arity = sum(child.type not in {"line_comment", "block_comment"}
+                                for child in args.named_children)
+                    member_uses.setdefault(spelling, set()).add(
+                        ("METHOD", _text(raw, name), arity))
+            else:
+                name = node.child_by_field_name("field")
+                if name is not None:
+                    member_uses.setdefault(spelling, set()).add(
+                        ("FIELD", _text(raw, name), None))
+
+
 def _type_mentions(source: str, observed_uses=None) -> set[str]:
     raw, tree = _parse(source)
     own_types: set[str] = set()
@@ -61,24 +105,7 @@ def _type_mentions(source: str, observed_uses=None) -> set[str]:
     member_uses = {}
 
     def visit(node):
-        if node.type in {"variable_declarator", "formal_parameter",
-                         "spread_parameter", "catch_formal_parameter",
-                         "enhanced_for_statement", "resource",
-                         "type_pattern", "record_pattern", "lambda_expression",
-                         "inferred_parameters"}:
-            # Conservative shadowing: a declared value must never be used
-            # as evidence about a static type owner, even across scopes.
-            declared = node.child_by_field_name("name")
-            if declared is not None:
-                value_names.add(_text(raw, declared))
-            if node.type in {"inferred_parameters", "spread_parameter",
-                             "type_pattern", "record_pattern"}:
-                value_names.update(_text(raw, child) for child in node.named_children
-                                   if child.type == "identifier")
-            if node.type == "lambda_expression":
-                params = node.child_by_field_name("parameters")
-                if params is not None and params.type == "identifier":
-                    value_names.add(_text(raw, params))
+        _record_declared_values(raw, node, value_names)
         if node.type == "type_parameter" and node.named_children:
             type_parameters.add(_text(raw, node.named_children[0]))
         if node.type in {"class_declaration", "interface_declaration",
@@ -104,26 +131,7 @@ def _type_mentions(source: str, observed_uses=None) -> set[str]:
         if node.type == "method_reference":
             _record_method_reference(raw, node, owner_references, member_uses)
         if node.type in {"method_invocation", "field_access"}:
-            # A static API invocation (Registry.register, EntityType.Builder)
-            # may never occur in a declared Java type position.
-            obj = node.child_by_field_name("object")
-            if obj is not None and obj.type == "identifier":
-                spelling = _text(raw, obj)
-                if spelling[:1].isupper():
-                    owner_references.add(spelling)
-                    if node.type == "method_invocation":
-                        name = node.child_by_field_name("name")
-                        args = node.child_by_field_name("arguments")
-                        if name is not None and args is not None:
-                            arity = sum(child.type not in {"line_comment", "block_comment"}
-                                        for child in args.named_children)
-                            member_uses.setdefault(spelling, set()).add(
-                                ("METHOD", _text(raw, name), arity))
-                    else:
-                        name = node.child_by_field_name("field")
-                        if name is not None:
-                            member_uses.setdefault(spelling, set()).add(
-                                ("FIELD", _text(raw, name), None))
+            _record_static_access(raw, node, owner_references, member_uses)
         for child in node.named_children:
             visit(child)
 
@@ -163,6 +171,22 @@ def _owners_satisfying_member_uses(index, candidates, uses):
     return survivors
 
 
+def _import_for_type(index, simple, package, owner, observed_uses):
+    candidates = sorted({name for name in index.simple.get(simple, ()) if index._accessible(name)})
+    if package + "." + simple in candidates or owner + "." + simple in candidates:
+        return None
+    if not candidates:
+        return _JDK_IMPORTS.get(simple)
+    if len(candidates) > 1:
+        supported = _owners_satisfying_member_uses(index, candidates, observed_uses.get(simple, ()))
+        if len(supported) != 1:
+            raise ValueError("JAVA_HOST_IMPORT_AMBIGUOUS: " + simple + ": " +
+                             ", ".join(supported or candidates))
+        candidates = supported
+    resolved, = candidates
+    return resolved if resolved.rpartition(".")[0] != package else None
+
+
 def host_add_verified_imports(source: str, *, symbols: dict,
                               owner: str, target_path: str) -> str:
     """Add only unique and accessible type owners to a host-assembled file.
@@ -182,25 +206,9 @@ def host_add_verified_imports(source: str, *, symbols: dict,
     for simple in sorted(_type_mentions(source, observed_uses)):
         if simple in _JAVA_LANG:
             continue
-        candidates = sorted(set(name for name in index.simple.get(simple, ())
-                                if index._accessible(name)))
-        # Types in this package or nested inside this owner need no imports.
-        if package + "." + simple in candidates or owner + "." + simple in candidates:
-            continue
-        if len(candidates) > 1:
-            supported = _owners_satisfying_member_uses(
-                index, candidates, observed_uses.get(simple, ()))
-            if len(supported) != 1:
-                raise ValueError("JAVA_HOST_IMPORT_AMBIGUOUS: " + simple + ": " +
-                                 ", ".join(supported or candidates))
-            candidates = supported
-        if len(candidates) == 1:
-            # Java packages are NOT hierarchical visibility scopes:
-            # example.generated.Widget is NOT in package example.
-            if candidates[0].rpartition(".")[0] != package:
-                imports.add(candidates[0])
-        elif simple in _JDK_IMPORTS:
-            imports.add(_JDK_IMPORTS[simple])
+        imported = _import_for_type(index, simple, package, owner, observed_uses)
+        if imported:
+            imports.add(imported)
     if not imports:
         return source
     header = "\n".join("import " + item + ";" for item in sorted(imports))
