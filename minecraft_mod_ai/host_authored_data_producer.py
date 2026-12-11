@@ -191,6 +191,10 @@ def produce_requirement_design_data(
         "runtime_conversion_table_complete", True) else None)
     existing_table = literal_table if literal_table is not None else (
         conversion_table if partial_table is None else None)
+    if partial_table is not None:
+        # Do not replay the old unconstrained table-root inference.
+        identity = hashlib.sha256(
+            (identity + ":fixed-row-metadata-v1").encode()).hexdigest()[:20]
     # Fixed mapping identities come from the accepted record, never from
     # another root/type decision. Incomplete rows require keyed extensions.
     if partial_table is not None and required_java_type not in (None, "java.util.Map"):
@@ -210,9 +214,8 @@ def produce_requirement_design_data(
         "source_name": source_name,
         "source_records": candidates,
         **({"fixed_conversion_rows": partial_table,
-            "extension_contract": "Return exactly these row keys, with typed metadata maps. "
-                                  "Do not author or rename ingredient or result identities. "
-                                  "The host merges the fixed conversion rows."}
+            "extension_contract": "Host assembles the fixed row addresses and input/output ports. "
+                                  "Each inference authors additional properties of one row."}
            if partial_table is not None else {}),
         "contract": (
             "Produce ONLY the data's concrete values as bounded typed nodes. "
@@ -221,11 +224,8 @@ def produce_requirement_design_data(
             "A string that contains JSON or a repeated worksheet metadata "
             "envelope is NOT data. Design values not specified by the user "
             "are tentative creative choices, never native/runtime facts. "
-            "If runtime_conversion_table_complete is false, the conversion table "
-            "contains fixed item identities, not the entire requested data structure. "
-            "Preserve those exact registry IDs and quantities, and materialize the "
-            "additional source fields, grouping and runtime_conversion_details "
-            "rather than replacing the original schema with ingredients/result."
+            "Keep any supplied canonical data identities and quantities. "
+            "The host assembles immutable conversion rows separately."
         ),
     }
     messages = [
@@ -256,9 +256,16 @@ def produce_requirement_design_data(
         return {"source_value": value, "java_plan": plan}
 
     def author_whole_tree(delegate):
-        candidate = _collect_source_data_pages(
-            delegate, messages, "design_data_nodes_" + identity,
-            fixed_root_kind=root)
+        if partial_table is not None:
+            from .source_conversion_metadata import author_conversion_metadata
+            candidate = author_conversion_metadata(
+                delegate, table=partial_table, record=record, source_quote=quote,
+                identity=identity, collect_pages=_collect_source_data_pages,
+                decode_nodes=_source_data_from_nodes)
+        else:
+            candidate = _collect_source_data_pages(
+                delegate, messages, "design_data_nodes_" + identity,
+                fixed_root_kind=root)
         return candidate, validate_whole_tree(candidate)
 
     from .construction_journal import JournaledConstructionRouter

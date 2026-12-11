@@ -144,10 +144,14 @@ def test_partial_recipe_producer_merges_before_receipt_and_rejects_drift(monkeyp
     from minecraft_mod_ai.host_authored_data_producer import (
         verify_design_source_receipt,
     )
-    def author(*args, **kwargs):
+    def author(router, messages, *args, **kwargs):
+        import json
+        payload = json.loads(messages[-1]["content"])
+        assert payload["current_fixed_row_id"] == "dish1"
+        assert payload["immutable_row"] == {"ingredients": ["test:crop", "minecraft:egg"], "result": "test:dish"}
+        assert kwargs["fixed_root_kind"] == "map"
         return {"root_kind": "map", "root_text": "", "nodes": [
-            {"path": "/dish1", "kind": "map", "text": ""},
-            {"path": "/dish1/duration", "kind": "integer", "text": "60"}]}
+            {"path": "/duration", "kind": "integer", "text": "60"}]}
     # Exercise the production typed-tree decoder and host merge.
     monkeypatch.setattr(source_platform_data_compiler, "_collect_source_data_pages", author)
     class NoModel:
