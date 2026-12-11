@@ -48,6 +48,27 @@ def _effect_graph(nodes):
         raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
 
 
+def _effect_exit_nodes(raw, body):
+    """A void early exit is valid control flow, not a model-owned receipt."""
+    exits = []
+    pending = list(body.named_children)
+    while pending:
+        node = pending.pop()
+        if node.type in {"lambda_expression", "class_declaration",
+                         "class_body", "method_declaration"}:
+            raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
+        if node.type == "return_statement":
+            if any(n.type not in {"line_comment", "block_comment"}
+                   for n in node.named_children):
+                raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
+            exits.append(node)
+        if node.type == "identifier" and _text(raw, node).startswith(
+                ("__mmmHostEffectApplied", "__mmmTypedEffectApplied", "__mmmTypedEffectExit")):
+            raise ValueError("CALLBACK_EXPRESSION_HOST_OWNED_RECEIPT")
+        pending.extend(node.named_children)
+    return exits
+
+
 def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
     from .host_callback_body import _require_canonical_state_effects, _validate_state
     from .host_java_statement_author import reachable_effect_spans
@@ -60,6 +81,7 @@ def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
         owned_fields=actual_frame.get("host_source_owner_fields", ()),
         owned_method_effect=frame_source_owner_effect(actual_frame),
     )
+    exits = _effect_exit_nodes(raw, body)
     inserts = []
     pending = list(body.named_children)
     while pending:
@@ -81,9 +103,20 @@ def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
         name = "__mmmTypedEffectApplied"
         while name.encode() in raw:
             name += "_"
-        for offset in sorted(inserts, reverse=True):
-            at = offset - start
-            content = content[:at] + ("\n" + name + " = true;").encode() + content[at:]
+        # Keep one host-owned return, even for an early exit after a
+        # mutation. A labelled block preserves Java finally execution before
+        # returning the receipt; returning the flag at each exit would not.
+        label = "__mmmTypedEffectExit"
+        while label.encode() in raw:
+            label += "_"
+        edits = [(offset - start, offset - start, ("\n" + name + " = true;").encode())
+                 for offset in inserts]
+        edits.extend((node.start_byte - start, node.end_byte - start,
+                      ("break " + label + ";").encode()) for node in exits)
+        for lo, hi, replacement in sorted(edits, reverse=True):
+            content = content[:lo] + replacement + content[hi:]
+        if exits:
+            content = (label + ": {\n").encode() + content + b"\n}\n"
         content = ("boolean " + name + " = false;\n").encode() + content + ("\nreturn " + name + ";").encode()
     result = actual_frame["prefix"] + "\n".join(state_prelude) + "\n" + content.decode() + actual_frame["suffix"]
     _validate_state(result, actual_frame)
@@ -194,19 +227,13 @@ class CallbackTypedBackend:
         from .host_java_member_escalation import author_scoped_source_body
         def checked(source):
             raw, body = _body(source)
-            pending = list(body.named_children)
-            while pending:
-                node = pending.pop()
-                if node.type in {"return_statement", "lambda_expression", "class_declaration",
-                                 "class_body", "method_declaration"}:
-                    raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
-                pending.extend(node.named_children)
+            _effect_exit_nodes(raw, body)
             lower(source)
         scoped = [*(row for row in messages if row.get("role") != "system"),
                   {"role": "user", "content": json.dumps({
             "current_unit_purpose": str(behavior.get("effects") or behavior.get("intent") or "Implement the original callback effect"),
             "declared_member_api": self.declarations,
-            "host_scoped_body_directive": "Write the complete callback effect body. The host owns the return receipt. Use braces for every control-flow body; no return, lambda or nested type declarations.",
+            "host_scoped_body_directive": "Write the complete callback effect body. The host owns the return receipt. Use braces for every control-flow body. A bare return; may exit early; the host lowers it to the correct receipt path. Never return a value, write the receipt flag, or declare a lambda or nested type.",
             "previous_implementation": rejected,
         }, ensure_ascii=False, default=str)}]
         source = author_scoped_source_body(router, scoped, data_name=data_name + "_scoped_effect",

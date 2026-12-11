@@ -92,3 +92,35 @@ def test_single_value_recovery_targets_producer_not_return_wrapper():
     revised = replace_node(nodes, replacement)
     assert revised == (nodes[0], replacement)
     _single_value_graph(revised)
+
+
+
+def test_callback_early_exit_keeps_host_owned_effect_receipt():
+    from minecraft_mod_ai.host_typed_callback import _render_effect_receipt
+    frame = {"kind": "method", "prefix": "boolean apply(boolean allowed, World world) {\n",
+             "suffix": "\n}"}
+    source = ("void f(boolean allowed, World world) {\n"
+              "if (!allowed) { return; }\n"
+              "world.setBlock(pos, block);\n"
+              "return;\n}")
+    result = _render_effect_receipt(source, frame, receipt=True)
+    assert "break __mmmTypedEffectExit;" in result
+    assert result.count("break __mmmTypedEffectExit;") == 2
+    assert result.count("return __mmmTypedEffectApplied;") == 1
+    assert result.index("world.setBlock") < result.index("__mmmTypedEffectApplied = true;")
+
+
+def test_callback_model_cannot_supply_receipt_value():
+    from minecraft_mod_ai.host_typed_callback import _body, _effect_exit_nodes
+    raw, body = _body("void f() { return true; }")
+    with pytest.raises(ValueError, match="CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED"):
+        _effect_exit_nodes(raw, body)
+
+
+def test_labeled_callback_effect_is_visible_to_canonical_coverage():
+    from minecraft_mod_ai.host_java_statement_author import reachable_effect_spans
+    body = "exit: { if (!ready) { break exit; } world.setBlock(pos, block); }"
+    spans = reachable_effect_spans(body)
+    assert [body[start:end] for start, end in spans] == ["world.setBlock(pos, block);"]
+    unreachable = "exit: { break exit; world.setBlock(pos, block); }"
+    assert not reachable_effect_spans(unreachable)

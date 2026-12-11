@@ -173,6 +173,9 @@ def _executable_effect(source: str, *, source_connection: bool = False,
                     "object_creation_expression", "array_creation_expression",
                 } or (base.type == "identifier" and _text(raw, base) in locally_allocated)))
 
+    # Track only reachable breaks to an enclosing label. A label's identifier
+    # is not its executable body, and a labelled break is not a method return.
+    active_labels = {}
     def visit(node, locally_allocated):
         """Return (effect_possible, path_can_continue)."""
         if node is None:
@@ -183,6 +186,12 @@ def _executable_effect(source: str, *, source_connection: bool = False,
             return False, True
         if kind in {"return_statement", "throw_statement",
                     "break_statement", "continue_statement"}:
+            if kind == "break_statement":
+                labels = [n for n in node.named_children if n.type == "identifier"]
+                if labels:
+                    label = _text(raw, labels[0])
+                    if label in active_labels:
+                        active_labels[label] = True
             return False, False
         if kind == "block":
             possible = False
@@ -231,7 +240,16 @@ def _executable_effect(source: str, *, source_connection: bool = False,
             if no[1]:
                 locally_allocated.update(no_state)
             return yes[0] or no[0], yes[1] or no[1]
-        if kind in {"else_clause", "labeled_statement"}:
+        if kind == "labeled_statement":
+            children = [n for n in node.named_children if n.type not in _COMMENT_NODES]
+            if len(children) < 2 or children[0].type != "identifier":
+                return False, True
+            label = _text(raw, children[0])
+            active_labels[label] = False
+            effect, continues = visit(children[-1], locally_allocated)
+            broke = active_labels.pop(label)
+            return effect, continues or broke
+        if kind == "else_clause":
             for child in node.named_children:
                 return visit(child, locally_allocated)
             return False, True
