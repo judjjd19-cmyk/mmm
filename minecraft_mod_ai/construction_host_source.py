@@ -145,6 +145,28 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
     return contract, requirement, behavior_rows, prompt, state_access
 
 
+def _structural_registry_source(router, spec, effective_spec, contract, symbols, *,
+                                package, name, behaviors):
+    """Select the one native producer that owns the approved leaf."""
+    leaf = contract.get("canonical_leaf")
+    options = {"package": package, "name": name, "behaviors": behaviors}
+    if leaf == "minecraft/particle/registry":
+        from .host_verified_particle_registry import verified_particle_registry_source
+        return "HOST_PARTICLE_REGISTRY", verified_particle_registry_source(
+            effective_spec, contract, symbols, **options)
+    if leaf == "minecraft/network_payload/registration":
+        from .host_verified_network_payload import verified_network_payload_source
+        return "HOST_NETWORK_PAYLOAD", verified_network_payload_source(
+            router, spec, contract, symbols, **options)
+    if leaf == "minecraft/effect/registry":
+        from functools import partial
+        from .fixed_template_generation import generate_accepted_planner_value
+        from .host_verified_effect_value import render_effect_registry
+        return "HOST_EFFECT_REGISTRY", render_effect_registry(
+            partial(generate_accepted_planner_value, router), effective_spec, contract, symbols, **options)
+    return None, None
+
+
 def compose_host_java_source(router, spec: dict, context: dict, *,
                              package: str, name: str, owner: str,
                              behaviors=(), source_context=()) -> str:
@@ -440,26 +462,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec = dict(spec)
         effective_spec["requirement"] = requirement
         try:
-            # Structural particle registration has a complete host-owned ABI.
-            # Never resume a model-authored candidate for this owner: an old
-            # compilable throw-only class is not a producer of a particle type.
-            from .host_verified_particle_registry import verified_particle_registry_source
-            particle_source = verified_particle_registry_source(
-                effective_spec, contract, context.get("symbols") or {},
+            registry_kind, structural_source = _structural_registry_source(
+                router, spec, effective_spec, contract, context.get("symbols") or {},
                 package=package, name=name, behaviors=behavior_rows,
             )
-            from .host_verified_network_payload import verified_network_payload_source
-            network_source = verified_network_payload_source(
-                router, spec, contract, context.get("symbols") or {},
-                package=package, name=name, behaviors=behavior_rows,
-            )
-            from .host_verified_effect_registry import verified_effect_registry_source
-            effect_source = verified_effect_registry_source(
-                router, effective_spec, contract, context.get("symbols") or {},
-                package=package, name=name, behaviors=behavior_rows,
-            )
-            structural_source = next((value for value in (
-                particle_source, network_source, effect_source) if value is not None), None)
             pending = (None if structural_source is not None else
                        (_read_checkpoint(candidate, candidate_identity)
                         or _read_checkpoint(legacy_candidate, identifier)))
@@ -627,11 +633,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     if structural_source is not None:
                         # Structural ABI code must not be replaced by a model
                         # repair that compiles but omits the actual producer.
-                        kind = ("HOST_PARTICLE_REGISTRY" if particle_source is not None
-                                else "HOST_EFFECT_REGISTRY" if effect_source is not None
-                                else "HOST_NETWORK_PAYLOAD")
                         raise HostJavaConstructionError(
-                            kind + "_COMPILATION_FAILED: "
+                            registry_kind + "_COMPILATION_FAILED: "
                             + str(compiler_error)) from compiler_error
                     # A rejected rule has no incremental operation graph to
                     # repair. Rebuild its original owned behavior work using

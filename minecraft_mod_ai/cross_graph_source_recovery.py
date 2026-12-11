@@ -93,6 +93,17 @@ def _hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
+def _reusable_source_record(prior, job, spec, implementation_fingerprint):
+    from .host_structural_registry_contract import host_registry_source_owned
+
+    if not isinstance(prior, dict):
+        return False
+    leaf = getattr(job, "canonical_leaf", spec.get("leaf_id"))
+    # A compiler receipt for an older native producer cannot prove a current registry write.
+    return (not host_registry_source_owned(leaf, spec)
+            or prior.get("implementation_fingerprint") == implementation_fingerprint)
+
+
 def recover_source_candidate(origin, root, job, spec, *, approved_binding,
                              dependencies, source_hashes, implementation_fingerprint):
     """Only reuse unchanged, exclusively-owned candidates with exact input evidence.
@@ -116,13 +127,7 @@ def recover_source_candidate(origin, root, job, spec, *, approved_binding,
     try:
         old_target = _safe_child(origin, relative)
         prior = _read_job_record(origin, job.job_id, relative)
-        if not isinstance(prior, dict):
-            return None
-        from .host_structural_registry_contract import host_registry_source_owned
-        if (host_registry_source_owned(getattr(job, "canonical_leaf", spec.get("leaf_id")), spec)
-                and prior.get("implementation_fingerprint") != implementation_fingerprint):
-            # Recompile the current host producer, not an obsolete model body.
-            # A source hash and javac PASS cannot certify registry production.
+        if not _reusable_source_record(prior, job, spec, implementation_fingerprint):
             return None
         record = _read_record(origin, "paths", relative)
         receipt = prior.get("receipt") or {}

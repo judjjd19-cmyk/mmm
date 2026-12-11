@@ -183,6 +183,43 @@ def _callback_probe_sources(root, events, symbols):
     return paths
 
 
+def _native_registry_probes(minecraft, symbols):
+    # Verify every effect category and the concrete native registry constructor
+    # against the real classpath, not synthetic javac signatures.
+    from minecraft_mod_ai.construction_host_source import _structural_registry_source
+    native_probes = []
+    for category in ("beneficial", "harmful", "neutral"):
+        probe_id = "compiled_effect_" + category
+        bindings = {"minecraft_version": minecraft, "mod_id": "mmmprobe",
+                    "registry_path": probe_id, "fact_type": "STATUS_EFFECT"}
+        effect_spec = {"language": "java", "side": "COMMON",
+                       "bindings": {**bindings, "module_config_json": json.dumps({
+                           "category": category, "color": "#123456",
+                       })}}
+        effect_contract = {"canonical_leaf": "minecraft/effect/registry", "bindings": bindings,
+                           "identifiers": {"effect_identity": "mmmprobe:" + probe_id}}
+        effect_name = "CompiledEffect" + category.title()
+        _, effect_source = _structural_registry_source(
+            None, effect_spec, effect_spec, effect_contract, symbols,
+            package="proof", name=effect_name, behaviors=())
+        if effect_source is None:
+            raise AssertionError("Native effect registry probe did not produce Java")
+        native_probes.append((effect_name, effect_source))
+    particle_bindings = {"minecraft_version": minecraft, "mod_id": "mmmprobe",
+                         "registry_path": "compiled_particle", "fact_type": "PARTICLE_TYPE"}
+    particle_spec = {"language": "java", "side": "COMMON", "bindings": {
+        **particle_bindings, "module_config_json": json.dumps({"override_limiter": False})}}
+    particle_contract = {"canonical_leaf": "minecraft/particle/registry", "bindings": particle_bindings,
+                         "identifiers": {"particle_identity": "mmmprobe:compiled_particle"}}
+    _, particle_source = _structural_registry_source(
+        None, particle_spec, particle_spec, particle_contract, symbols,
+        package="proof", name="CompiledParticle", behaviors=())
+    if particle_source is None:
+        raise AssertionError("Native particle registry probe did not produce Java")
+    native_probes.append(("CompiledParticle", particle_source))
+    return native_probes
+
+
 def verify(root, minecraft="26.2", fabric="0.155.2+26.2"):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -278,46 +315,8 @@ def verify(root, minecraft="26.2", fabric="0.155.2+26.2"):
         raise AssertionError("Host registry probe did not produce a Java compilation unit")
     if "FabricDefaultAttributeRegistry.register(ENTITY_TYPE" not in registry_code:
         raise AssertionError("Host registry omitted the required default Mob attributes")
-    for name, source in (
-        (probe_name, entity_code),
-        (probe_name + "Registry", registry_code),
-    ):
-        filepath = root / "sources" / "proof" / (name + ".java")
-        filepath.write_text(source, encoding="utf-8")
-        paths.append(str(filepath))
-    # Verify every effect category and the concrete native registry constructor
-    # against the real classpath, not synthetic javac signatures.
-    from minecraft_mod_ai.host_verified_effect_registry import verified_effect_registry_source
-    from minecraft_mod_ai.host_verified_particle_registry import verified_particle_registry_source
-    native_probes = []
-    for category in ("beneficial", "harmful", "neutral"):
-        probe_id = "compiled_effect_" + category
-        bindings = {"minecraft_version": minecraft, "mod_id": "mmmprobe",
-                    "registry_path": probe_id, "fact_type": "STATUS_EFFECT"}
-        effect_spec = {"language": "java", "side": "COMMON",
-                       "bindings": {**bindings, "module_config_json": json.dumps({
-                           "category": category, "color": "#123456",
-                       })}}
-        effect_contract = {"canonical_leaf": "minecraft/effect/registry", "bindings": bindings,
-                           "identifiers": {"effect_identity": "mmmprobe:" + probe_id}}
-        effect_name = "CompiledEffect" + category.title()
-        effect_source = verified_effect_registry_source(
-            None, effect_spec, effect_contract, symbols, package="proof", name=effect_name)
-        if effect_source is None:
-            raise AssertionError("Native effect registry probe did not produce Java")
-        native_probes.append((effect_name, effect_source))
-    particle_bindings = {"minecraft_version": minecraft, "mod_id": "mmmprobe",
-                         "registry_path": "compiled_particle", "fact_type": "PARTICLE_TYPE"}
-    particle_source = verified_particle_registry_source(
-        {"language": "java", "side": "COMMON", "bindings": {
-            **particle_bindings, "module_config_json": json.dumps({"override_limiter": False})}},
-        {"canonical_leaf": "minecraft/particle/registry", "bindings": particle_bindings,
-         "identifiers": {"particle_identity": "mmmprobe:compiled_particle"}},
-        symbols, package="proof", name="CompiledParticle")
-    if particle_source is None:
-        raise AssertionError("Native particle registry probe did not produce Java")
-    native_probes.append(("CompiledParticle", particle_source))
-    for name, source in native_probes:
+    native_probes = _native_registry_probes(minecraft, symbols)
+    for name, source in [(probe_name, entity_code), (probe_name + "Registry", registry_code), *native_probes]:
         filepath = root / "sources" / "proof" / (name + ".java")
         filepath.write_text(source, encoding="utf-8")
         paths.append(str(filepath))

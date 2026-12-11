@@ -1,0 +1,172 @@
+"""Materialize status-effect identity using the target registry ABI.
+
+This leaf creates a concrete MobEffect. Applying it, changing attributes,
+tick logic and UI remain separate source-owned obligations, never implied by
+a successful registry write. No prompt-dependent branch or canned effect.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+
+from .content_design_contract import content_property_value_constraints
+from .host_verified_registry_value import (
+    _class, _field, verified_subclass_constructor, registry_value_expression,
+)
+
+_LEAF = "minecraft/effect/registry"
+_EFFECT = "net.minecraft.world.effect.MobEffect"
+_CATEGORY = "net.minecraft.world.effect.MobEffectCategory"
+_JAVA_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_NAMESPACE = re.compile(r"[a-z0-9_.-]+")
+_PATH = re.compile(r"[a-z0-9_./-]+")
+_COLOR = re.compile(r"#?[0-9A-Fa-f]{6}")
+
+
+def _accepted_color(color):
+    if not isinstance(color, str) or not _COLOR.fullmatch(color):
+        raise ValueError("HOST_EFFECT_COLOR_UNRESOLVED")
+    return color.removeprefix("#").upper()
+
+
+def _beneficial_flag(value):
+    if type(value) is bool:
+        return value
+    if isinstance(value, str) and value in ("true", "false"):
+        return value == "true"
+    return None
+
+
+def _choose_category(resolve_value, config, source, categories, beneficial):
+    options = [name for name in categories
+               if beneficial is None or (name == "beneficial") == beneficial]
+    if not options:
+        raise ValueError("HOST_EFFECT_CATEGORY_UNRESOLVED")
+    if beneficial is True:
+        return "beneficial"
+
+    def accept_category(value):
+        if value not in options:
+            raise ValueError("HOST_EFFECT_CATEGORY_UNRESOLVED")
+        return value
+
+    return resolve_value(
+        (
+            {"role": "system", "content": (
+                "Resolve the category of the already approved status effect "
+                "from its source obligations and properties. Select only a "
+                "verified category, or unresolved if the evidence conflicts. "
+                "Do not invent a mechanic, identity or numeric property.")},
+            {"role": "user", "content": json.dumps(
+                {"source": source, "properties": config}, ensure_ascii=False)},
+        ), response_schema={"type": "string", "enum": [*options, "unresolved"]},
+        accept=accept_category, description="Bind the effect category to the target ABI.",
+    )
+
+
+def _effect_category(resolve_value, config, source, categories):
+    category = config.get("category")
+    beneficial = _beneficial_flag(config.get("beneficial"))
+    known = content_property_value_constraints("status_effect", "category")["enum"]
+    if category in known and category not in categories:
+        raise ValueError("HOST_EFFECT_CATEGORY_ABI_UNVERIFIED: " + category)
+    if category not in categories:
+        return _choose_category(resolve_value, config, source, categories, beneficial)
+    if beneficial is not None and (category == "beneficial") != beneficial:
+        raise ValueError("HOST_EFFECT_CATEGORY_CONFLICT")
+    return category
+
+
+def _effect_color(resolve_value, config, source):
+    color = config.get("color")
+    if isinstance(color, str) and _COLOR.fullmatch(color):
+        return _accepted_color(color)
+    return resolve_value(
+        (
+            {"role": "system", "content": (
+                "Resolve only the RGB color of this approved status effect. "
+                "Use its design evidence, not a default or an unrelated mechanic. "
+                "Return unresolved if it cannot be grounded.")},
+            {"role": "user", "content": json.dumps(
+                {"source": source, "properties": config}, ensure_ascii=False)},
+        ), response_schema={"type": "string", "minLength": 7, "maxLength": 10,
+                            "pattern": r"^(?:#[0-9A-Fa-f]{6}|unresolved)$"},
+        accept=_accepted_color, description="Resolve the typed effect color.",
+    )
+
+
+def _check_effect_owner(spec, bindings, package, name, behaviors):
+    if (behaviors or any(bindings.get(key) for key in (
+            "request_feature_entrypoint", "source_platform_records_json",
+            "source_behavior_completion_exports_json", "source_completion_bridge_exports_json"))):
+        raise ValueError("HOST_EFFECT_REGISTRY_OWNERSHIP_CONFLICT")
+    if str(spec.get("side") or "").upper() != "COMMON":
+        raise ValueError("HOST_EFFECT_COMMON_SIDE_REQUIRED")
+    if not package or any(not _JAVA_NAME.fullmatch(p) for p in package.split(".")) or not _JAVA_NAME.fullmatch(name):
+        raise ValueError("HOST_EFFECT_JAVA_IDENTITY_INVALID")
+
+
+def _effect_identity(contract, bindings):
+    identity = contract.get("bindings") or {}
+    mod_id, path = identity.get("mod_id"), identity.get("registry_path")
+    if (not isinstance(mod_id, str) or not _NAMESPACE.fullmatch(mod_id)
+            or not isinstance(path, str) or not _PATH.fullmatch(path)
+            or identity.get("fact_type", bindings.get("fact_type")) != "STATUS_EFFECT"
+            or bindings.get("mod_id", mod_id) != mod_id
+            or bindings.get("registry_path", path) != path
+            or (contract.get("identifiers") or {}).get("effect_identity") != mod_id + ":" + path):
+        raise ValueError("HOST_EFFECT_REGISTRY_IDENTITY_DRIFT")
+    return mod_id, path
+
+
+def _verified_categories(symbols):
+    if (_class(symbols, _CATEGORY) is None
+            or verified_subclass_constructor(symbols, _EFFECT, (_CATEGORY, "int")) is None):
+        raise ValueError("HOST_EFFECT_CONSTRUCTOR_ABI_UNVERIFIED")
+    categories = [
+        value for value in content_property_value_constraints("status_effect", "category")["enum"]
+        if _field(symbols, _CATEGORY, value.upper(), _CATEGORY)
+    ]
+    if not categories:
+        raise ValueError("HOST_EFFECT_CATEGORY_ABI_UNVERIFIED")
+    return categories
+
+
+def render_effect_registry(resolve_value, spec, contract, symbols, *,
+                           package, name, behaviors=()):
+    if contract.get("canonical_leaf") != _LEAF:
+        return None
+    bindings = spec.get("bindings") or {}
+    if not str(bindings.get("minecraft_version") or "").startswith("26."):
+        return None
+    _check_effect_owner(spec, bindings, package, name, behaviors)
+    mod_id, path = _effect_identity(contract, bindings)
+    config = json.loads(bindings.get("module_config_json") or "{}")
+    if not isinstance(config, Mapping):
+        raise ValueError("HOST_EFFECT_CONFIG_INVALID")
+    categories = _verified_categories(symbols)
+    source = bindings.get("source_requirement") or spec.get("requirement", "")
+    category = _effect_category(resolve_value, config, source, categories)
+    color = _effect_color(resolve_value, config, source)
+    value_type = "RegisteredEffect" if name != "RegisteredEffect" else "RegisteredEffectValue"
+    factory = f"new {value_type}({_CATEGORY}.{category.upper()}, 0x{color})"
+    registration = registry_value_expression(
+        symbols, registry_field="MOB_EFFECT", mod_id=mod_id, path=path,
+        factory=factory, error_prefix="HOST_EFFECT")
+    return (
+        f"package {package};\n\n"
+        f"public final class {name} {{\n"
+        f"    private {name}() {{}}\n"
+        f"    private static final class {value_type} extends {_EFFECT} {{\n"
+        f"        private {value_type}({_CATEGORY} category, int color) {{\n"
+        "            super(category, color);\n"
+        "        }\n"
+        "    }\n"
+        f"    public static final {_EFFECT} EFFECT =\n"
+        f"        {registration};\n"
+        "    public static void register() {\n"
+        "        java.util.Objects.requireNonNull(EFFECT);\n"
+        "    }\n"
+        "}\n"
+    )
