@@ -98,7 +98,7 @@ def apply_partition(record, decision):
     return [world, ui]
 
 
-def validate_partition_rows(rows):
+def validate_partition_rows(rows, *, require_pair=True):
     groups = defaultdict(list)
     for row in rows:
         receipt = row.get(PARTITION)
@@ -132,7 +132,8 @@ def validate_partition_rows(rows):
                 or receipt != match[PARTITION]):
             raise ValueError("INTERACTION_PARTITION_ROW_DRIFT")
         groups[receipt["original_sha256"]].append(part)
-    if any(sorted(parts) != ["open", "submit"] for parts in groups.values()):
+    if any(len(parts) != len(set(parts)) or (require_pair and sorted(parts) != ["open", "submit"])
+           for parts in groups.values()):
         raise ValueError("INTERACTION_PARTITION_INCOMPLETE")
 
 
@@ -169,7 +170,7 @@ def partition_interactions(router, sections, identifiers, *, budget=None):
         schema = {"type": "object", "properties": fields, "required": list(fields),
                   "additionalProperties": False}
         if budget is not None:
-            budget.consume()
+            budget.consume("source_interaction_partition")
         choice = generate_fixed_template_value(
             router, "planner", (
                 {"role": "system", "content": (

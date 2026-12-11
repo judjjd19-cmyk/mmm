@@ -1084,6 +1084,8 @@ def compile_authored_design(
     from .content_relation_adjudication import restore_saved_content_relations
     plan = restore_saved_content_relations(router, plan)
     structured = normalize_structured_sections(plan.structured_sections)
+    from .source_interaction_partition import validate_partition_rows
+    validate_partition_rows(structured.get("resources_and_ui", {}).get("specification", {}).get("interactions", ()))
     if not structured:
         raise ValueError("TYPED_STRUCTURED_AUTHORITY_REQUIRED: canonical structured design is required.")
     if structured != plan.structured_sections:
