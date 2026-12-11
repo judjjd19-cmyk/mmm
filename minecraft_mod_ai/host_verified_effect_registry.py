@@ -32,6 +32,10 @@ def _properties(router, config, source, categories):
         beneficial = beneficial == "true"
     if type(beneficial) is not bool:
         beneficial = None
+    known_categories = content_property_value_constraints("status_effect", "category")["enum"]
+    if category in known_categories and category not in categories:
+        # An absent target API is not permission to change accepted semantics.
+        raise ValueError("HOST_EFFECT_CATEGORY_ABI_UNVERIFIED: " + category)
     if category not in categories:
         # A previously accepted explicit true has exactly one category.
         # It disambiguates legacy cross-kind category values without inference.
@@ -42,8 +46,8 @@ def _properties(router, config, source, categories):
                        if beneficial is None or (name == "beneficial") == beneficial]
             if not options:
                 raise ValueError("HOST_EFFECT_CATEGORY_UNRESOLVED")
-            if len(options) == 1:
-                category = options[0]
+            if beneficial is not None and set(options) == {"beneficial"}:
+                category = "beneficial"
             else:
                 from .fixed_template_generation import generate_fixed_template_value
                 category = generate_fixed_template_value(
@@ -121,7 +125,8 @@ def verified_effect_registry_source(router, spec, contract, symbols, *,
         raise ValueError("HOST_EFFECT_CATEGORY_ABI_UNVERIFIED")
     category, color = _properties(router, config,
         bindings.get("source_requirement") or spec.get("requirement", ""), categories)
-    factory = f"new RegisteredEffect({_CATEGORY}.{category.upper()}, 0x{color})"
+    value_type = "RegisteredEffect" if name != "RegisteredEffect" else "RegisteredEffectValue"
+    factory = f"new {value_type}({_CATEGORY}.{category.upper()}, 0x{color})"
     registration = registry_value_expression(
         symbols, registry_field="MOB_EFFECT", mod_id=mod_id, path=path,
         factory=factory, error_prefix="HOST_EFFECT")
@@ -129,8 +134,8 @@ def verified_effect_registry_source(router, spec, contract, symbols, *,
         f"package {package};\n\n"
         f"public final class {name} {{\n"
         f"    private {name}() {{}}\n"
-        f"    private static final class RegisteredEffect extends {_EFFECT} {{\n"
-        f"        private RegisteredEffect({_CATEGORY} category, int color) {{\n"
+        f"    private static final class {value_type} extends {_EFFECT} {{\n"
+        f"        private {value_type}({_CATEGORY} category, int color) {{\n"
         "            super(category, color);\n"
         "        }\n"
         "    }\n"

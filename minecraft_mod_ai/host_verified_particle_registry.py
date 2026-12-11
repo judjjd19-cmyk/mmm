@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 
 from .host_verified_registry_value import (
-    _class, _field, _method, _target_record, _descriptor, registry_value_expression,
+    _class, _field, _method, registry_value_expression,
 )
 
 _REGISTRY = "net.minecraft.core.Registry"

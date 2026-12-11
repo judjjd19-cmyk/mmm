@@ -285,6 +285,42 @@ def verify(root, minecraft="26.2", fabric="0.155.2+26.2"):
         filepath = root / "sources" / "proof" / (name + ".java")
         filepath.write_text(source, encoding="utf-8")
         paths.append(str(filepath))
+    # Verify every effect category and the concrete native registry constructor
+    # against the real classpath, not synthetic javac signatures.
+    from minecraft_mod_ai.host_verified_effect_registry import verified_effect_registry_source
+    from minecraft_mod_ai.host_verified_particle_registry import verified_particle_registry_source
+    native_probes = []
+    for category in ("beneficial", "harmful", "neutral"):
+        probe_id = "compiled_effect_" + category
+        bindings = {"minecraft_version": minecraft, "mod_id": "mmmprobe",
+                    "registry_path": probe_id, "fact_type": "STATUS_EFFECT"}
+        effect_spec = {"language": "java", "side": "COMMON",
+                       "bindings": {**bindings, "module_config_json": json.dumps({
+                           "category": category, "color": "#123456",
+                       })}}
+        effect_contract = {"canonical_leaf": "minecraft/effect/registry", "bindings": bindings,
+                           "identifiers": {"effect_identity": "mmmprobe:" + probe_id}}
+        effect_name = "CompiledEffect" + category.title()
+        effect_source = verified_effect_registry_source(
+            None, effect_spec, effect_contract, symbols, package="proof", name=effect_name)
+        if effect_source is None:
+            raise AssertionError("Native effect registry probe did not produce Java")
+        native_probes.append((effect_name, effect_source))
+    particle_bindings = {"minecraft_version": minecraft, "mod_id": "mmmprobe",
+                         "registry_path": "compiled_particle", "fact_type": "PARTICLE_TYPE"}
+    particle_source = verified_particle_registry_source(
+        {"language": "java", "side": "COMMON", "bindings": {
+            **particle_bindings, "module_config_json": json.dumps({"override_limiter": False})}},
+        {"canonical_leaf": "minecraft/particle/registry", "bindings": particle_bindings,
+         "identifiers": {"particle_identity": "mmmprobe:compiled_particle"}},
+        symbols, package="proof", name="CompiledParticle")
+    if particle_source is None:
+        raise AssertionError("Native particle registry probe did not produce Java")
+    native_probes.append(("CompiledParticle", particle_source))
+    for name, source in native_probes:
+        filepath = root / "sources" / "proof" / (name + ".java")
+        filepath.write_text(source, encoding="utf-8")
+        paths.append(str(filepath))
     classpath = os.pathsep.join(map(str, [minecraft_jar, loader_jar, *modules, *library_paths]))
     compiled = subprocess.run([javac, "-proc:none", "-cp", classpath, "-d", str(root / "classes"), *paths],
                               capture_output=True, text=True, timeout=120)
@@ -294,6 +330,7 @@ def verify(root, minecraft="26.2", fabric="0.155.2+26.2"):
     receipt = {"minecraft": minecraft, "fabric_api": fabric, "fabric_loader": loader,
                "common_event_count": len(events), "compiled_source_count": len(paths),
                "entity_registry_attributes_compiled": True,
+               "native_registry_probes_compiled": len(native_probes),
                "javac_exit": compiled.returncode, "minecraft_sha1": client["sha1"],
                "gameplay_validated": False, "model_generation_validated": False}
     (root / "proof-receipt.json").write_text(json.dumps(receipt, indent=2))

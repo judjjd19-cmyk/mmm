@@ -63,6 +63,14 @@ def test_candidate_reuse_only_exact_job_input_ports_and_source_hashes(tmp_path):
     kwargs = dict(approved_binding="approved", dependencies={"p": "port"},
                   source_hashes={companion: _sha(companion_source)}, implementation_fingerprint="new")
     assert recover_source_candidate(old, new, job, spec, **kwargs)["source"] == source
+    # Native host registry contracts must be reconstructed on implementation
+    # change; arbitrary old compilable bytes cannot replace the producer.
+    for leaf in ("minecraft/effect/registry", "minecraft/particle/registry",
+                 "minecraft/network_payload/registration"):
+        native_spec = {**spec, "leaf_id": leaf, "bindings": {"minecraft_version": "26.2"}}
+        assert recover_source_candidate(old, new, job, native_spec, **kwargs) is None
+        assert recover_source_candidate(old, new, job, native_spec,
+            **{**kwargs, "implementation_fingerprint": "old"})["source"] == source
     assert not (new / path).exists()
     assert recover_source_candidate(old, new, job, spec, **{**kwargs, "approved_binding": "changed"}) is None
     assert recover_source_candidate(old, new, job, spec, **{**kwargs, "dependencies": {}}) is None

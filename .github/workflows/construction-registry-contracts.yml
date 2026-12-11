@@ -1,0 +1,43 @@
+name: Construction registry contracts
+on:
+  push:
+    paths:
+      - 'minecraft_mod_ai/host_verified_*.py'
+      - 'minecraft_mod_ai/host_structural_registry_contract.py'
+      - 'minecraft_mod_ai/construction_journal.py'
+      - 'minecraft_mod_ai/fixed_template_generation.py'
+      - 'minecraft_mod_ai/host_java_imports.py'
+      - 'minecraft_mod_ai/content_design_contract.py'
+      - 'minecraft_mod_ai/design_generation_schema.py'
+      - 'minecraft_mod_ai/content_design_graph.py'
+      - 'minecraft_mod_ai/cross_graph_source_recovery.py'
+      - 'tests/test_host_verified_*.py'
+      - 'tests/test_host_java_imports.py'
+      - 'tests/test_construction_java_member_journal.py'
+      - 'tests/test_content_property_value_contract.py'
+      - 'tests/test_cross_graph_source_recovery.py'
+      - 'tools/verify_fabric_event_catalog.py'
+      - '.github/workflows/construction-registry-contracts.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  construction-registry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: python -m pip install --prefer-binary -e '.[dev]'
+      - name: Production boundary and registry execution tests
+        run: |
+          python -m compileall -q minecraft_mod_ai tests tools
+          python -m pytest --noconftest -q tests/test_host_verified_effect_registry.py tests/test_host_verified_particle_registry.py tests/test_host_verified_network_payload.py tests/test_construction_java_member_journal.py tests/test_host_java_imports.py tests/test_content_property_value_contract.py tests/test_cross_graph_source_recovery.py tests/test_host_fabric_initializer_wiring.py
+      - name: Compile native registrars against actual Minecraft and Fabric
+        run: python -m tools.verify_fabric_event_catalog --cache-dir /tmp/mmm-native-registry-api

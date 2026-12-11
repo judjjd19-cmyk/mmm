@@ -6,6 +6,7 @@ Every emitted native symbol must be backed by the inspected target inventory.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 _REGISTRY = "net.minecraft.core.Registry"
@@ -83,6 +84,9 @@ def verified_subclass_constructor(symbols, owner, parameters):
 def registry_value_expression(symbols, *, registry_field, mod_id, path,
                               factory, error_prefix):
     """Lower a verified concrete value to the target's real registry write."""
+    if (not isinstance(mod_id, str) or not re.fullmatch(r"[a-z0-9_.-]+", mod_id)
+            or not isinstance(path, str) or not re.fullmatch(r"[a-z0-9_./-]+", path)):
+        raise ValueError(error_prefix + "_REGISTRY_IDENTITY_INVALID")
     if _class(symbols, _REGISTRY) is None or _class(symbols, _BUILTIN) is None:
         raise ValueError(error_prefix + "_REGISTRY_CLASS_UNVERIFIED")
     if _field(symbols, _BUILTIN, registry_field, _REGISTRY) is None:

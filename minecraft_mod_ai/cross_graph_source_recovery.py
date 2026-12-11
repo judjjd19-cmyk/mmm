@@ -119,7 +119,7 @@ def recover_source_candidate(origin, root, job, spec, *, approved_binding,
         if not isinstance(prior, dict):
             return None
         from .host_structural_registry_contract import host_registry_source_owned
-        if (host_registry_source_owned(job.canonical_leaf, spec)
+        if (host_registry_source_owned(getattr(job, "canonical_leaf", spec.get("leaf_id")), spec)
                 and prior.get("implementation_fingerprint") != implementation_fingerprint):
             # Recompile the current host producer, not an obsolete model body.
             # A source hash and javac PASS cannot certify registry production.
