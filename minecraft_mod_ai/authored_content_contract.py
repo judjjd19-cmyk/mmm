@@ -258,6 +258,11 @@ def content_request_catalog(
         structured_sections, requested_prompt=requested_prompt,
     )
     if request_scope and request_scope.get("requirements"):
+        # Source-owned features execute actions; the content catalogue owns
+        # actual material identities, not duplicate action-shaped registries.
+        if any(row.get("implementation_role", "gameplay") == "gameplay"
+               for row in request_scope["requirements"]):
+            host_constraints["content_identity_policy"] = "material_and_runtime_separate_v1"
         owned = runtime_owned_atomic_discovery(gameplay_requirements, request_scope)
         # An original feature names the desired outcome; its authored
         # integration entry points and ordered algorithm steps independently

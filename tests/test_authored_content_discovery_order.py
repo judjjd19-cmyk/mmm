@@ -561,3 +561,31 @@ def test_entrypoint_interaction_requires_exact_runtime_owner_and_material_identi
     assert _route_saved_interactions(plan, (), (interaction,))[1] == (interaction,)
     plan.content_design["_request_runtime_owners"][0]["worksheet_record_refs"] = ["integration.entry_points[1]"]
     assert _route_saved_interactions(plan, (), (base, interaction))[1] == (base, interaction)
+
+
+
+def test_request_feature_discovery_schema_excludes_action_only_identities(monkeypatch):
+    from minecraft_mod_ai import content_design_graph as graph
+    from minecraft_mod_ai.design_generation_schema import context_bound_record_schema
+    from minecraft_mod_ai.task_template_catalog import load_record_template
+
+    scope = {"requirements": [{"requirement_id": "a", "statement": "Use a tool",
+                               "implementation_role": "gameplay"}]}
+    catalog = content_request_catalog({}, requested_prompt="Use a tool", request_scope=scope)
+    assert catalog["host_constraints"]["content_identity_policy"] == "material_and_runtime_separate_v1"
+
+    class StopAfterSchema(Exception):
+        pass
+
+    def check(records, context):
+        schema = context_bound_record_schema("design/content_entity",
+            load_record_template("design/content_entity")["record_schema"], context)
+        allowed = schema["properties"]["kind"]["enum"]
+        assert "block" in allowed and "item" in allowed
+        assert "custom_block_behavior" not in allowed
+        assert "custom_item_behavior" not in allowed
+        raise StopAfterSchema
+
+    monkeypatch.setattr(graph, "_author_content_entity_records", check)
+    with pytest.raises(StopAfterSchema):
+        graph.compile_content_graph("Use a tool", object(), request_catalog=catalog)

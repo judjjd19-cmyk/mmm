@@ -82,7 +82,8 @@ def _has_duplicate_runtime_interaction(authored, jobs):
         for leaf in FACT_TO_CANONICAL_LEAVES.get(fact.fact_type, ()):
             key = (fact.subject, leaf)
             if key in interactions:
-                if duplicates.get(fact.fact_id) in job_owners:
+                owners = duplicates.get(fact.fact_id)
+                if owners and set(owners) <= job_owners:
                     obsolete.add(key)
                 else:
                     required.add(key)

@@ -1078,6 +1078,12 @@ def compile_content_graph(
         # with cumulative output and eventually defeats every source page.
         # Identity reuse and collision handling are host-owned below.
         entity_context = _content_entity_model_context(context)
+        if host_constraints.get("content_identity_policy") == "material_and_runtime_separate_v1":
+            from .content_design_contract import MATERIAL_DISCOVERY_KINDS
+            allowed = entity_context.get("allowed_content_kinds", MATERIAL_DISCOVERY_KINDS)
+            entity_context["allowed_content_kinds"] = [
+                kind for kind in allowed if kind in MATERIAL_DISCOVERY_KINDS
+            ]
         entity_context["existing_content_entities"] = [
             {key: node[key] for key in ("entity_id", "kind", "role")}
             for node in entities.values()
@@ -1095,6 +1101,9 @@ def compile_content_graph(
         # Typed PlanIR/platform backend may cover those obligations. Zero
         # new entities must not be mislabeled as fulfilled implementation.
         for node in nodes:
+            if ("allowed_content_kinds" in entity_context
+                    and node["kind"] not in entity_context["allowed_content_kinds"]):
+                raise SlotFillError("CONTENT_ENTITY_KIND_OUTSIDE_DISCOVERY_CONTRACT: " + node["kind"])
             eid = _collision_safe_entity_id(node, rid, entities)
             if eid != node["entity_id"]:
                 node = {**node, "entity_id": eid}

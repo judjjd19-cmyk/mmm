@@ -55,6 +55,11 @@ PRIMARY_CONTENT_KINDS = tuple(
     kind for kind in CONTENT_KINDS
     if kind not in RESOURCE_DEFINITION_KINDS
 )
+# Decode historical action kinds for migration, but exclude them from
+# material discovery when source-owned feature execution is present.
+CONTENT_ACTION_KINDS = frozenset({"custom_item_behavior", "custom_block_behavior"})
+MATERIAL_DISCOVERY_KINDS = tuple(kind for kind in PRIMARY_CONTENT_KINDS
+                                 if kind not in CONTENT_ACTION_KINDS)
 SUPPORTED_CONTENT_FACT_TYPES = tuple(CONTENT_KIND_TO_FACT_TYPE.values())
 
 
