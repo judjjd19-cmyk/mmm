@@ -1,4 +1,6 @@
 """Independent edge evidence and saved relation projection recovery."""
+import json
+
 import pytest
 
 from minecraft_mod_ai import design_record_runtime as runtime
@@ -46,6 +48,61 @@ def test_edge_review_rejects_foreign_candidate_witness(monkeypatch):
     from jsonschema import ValidationError
     with pytest.raises(ValidationError):
         review_source_edges(object(), {}, {}, candidates, entities=entities, pair_contexts=pairs)
+
+
+def test_model_receives_short_refs_with_pair_local_evidence_and_resumable_decisions(monkeypatch):
+    from minecraft_mod_ai.content_relation_adjudication import AUDIT_VERSION, _digest
+    from minecraft_mod_ai.task_template_input import task_binding
+
+    entities = {key: {"entity_id": key, "kind": "gui"} for key in ("a", "b", "c")}
+    edges = [{"source_id": "a", "target_id": key, "relation_type": "requires"}
+             for key in ("b", "c")]
+    shared = {"requirement_id": "shared", "requirement": "Both screens use the same menu."}
+    shared_context = {"summary": "Menu lifecycle"}
+    pairs = {("a", key): {
+        "requirements": [shared, {"requirement_id": key, "requirement": "Same text."}],
+        "design_contexts": [shared_context],
+    } for key in ("b", "c")}
+    logical = []
+    wire = []
+    saved = {}
+    original_selector = runtime._relation_selector
+
+    def capture_binding(*args, **kwargs):
+        logical.append(kwargs["selector_context"])
+        return original_selector(*args, **kwargs)
+
+    def decide(_router, _role, messages, **kwargs):
+        wire.append(json.loads(messages[-1]["content"]))
+        return {"c0": "accepted:e1", "c1": "accepted:e1"}
+
+    monkeypatch.setattr(runtime, "_relation_selector", capture_binding)
+    monkeypatch.setattr(runtime, "generate_fixed_template_value", decide)
+    args = (object(), {}, {}, edges)
+    kwargs = {"entities": entities, "pair_contexts": pairs,
+              "progress": saved, "checkpoint": saved.__setitem__}
+    result = review_source_edges(*args, **kwargs)
+    assert review_source_edges(*args, **kwargs) == result
+    assert len(wire) == 1
+    page = wire[0]
+    proof = {"requirement_id": "shared", "text": shared["requirement"]}
+    digest = _digest(proof)
+    assert digest in logical[0]["evidence_catalog"]
+    assert digest not in json.dumps(page)
+    assert _digest(shared_context) not in json.dumps(page)
+    for candidate, source_edge in zip(page["edge_adjudication"], result, strict=True):
+        refs = candidate["evidence"]
+        assert page["evidence_catalog"][refs["e0"]] == proof
+        assert page["evidence_catalog"][refs["e1"]]["requirement_id"] == source_edge["target_id"]
+        assert source_edge["relation_evidence"]["source_clause"] == "Same text."
+        assert [page["design_context_catalog"][key] for key in candidate["design_context_refs"]] == [shared_context]
+    assert len(page["evidence_catalog"]) == 3
+    options = {"type": "string", "enum": ["not_required", "accepted:e0", "accepted:e1"]}
+    schema = {"type": "object", "properties": {"c0": options, "c1": options},
+              "required": ["c0", "c1"], "additionalProperties": False}
+    expected = task_binding({}, {"selector_id": AUDIT_VERSION, "selector_context": logical[0],
+                                 "response_schema": schema}, ())
+    assert set(saved) == {"relation-selector-v1:" + expected}
 
 
 def test_saved_graph_repair_keeps_identities_and_independent_facts(monkeypatch):

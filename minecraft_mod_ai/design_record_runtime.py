@@ -322,6 +322,20 @@ def _relation_vocabulary() -> tuple[str, ...]:
     return tuple(values)
 
 
+def _relation_prompt_context(selector_id, context):
+    from .content_relation_adjudication import AUDIT_VERSION, _audit_prompt_context
+
+    if selector_id == AUDIT_VERSION:
+        return _audit_prompt_context(context)
+    # An ordinary proposal has no transfer-witness enum. Keep the overall
+    # brief, which need not occur in the scoped requirements.
+    if selector_id.startswith("relation-sparse-v1:") and not context.get("item_transfer_edges"):
+        return {**context, "transfer_evidence": [
+            row for row in context["transfer_evidence"] if not row["requirement_id"]
+        ]}
+    return context
+
+
 def _relation_selector(
     router,
     template,
@@ -348,19 +362,7 @@ def _relation_selector(
         validator.validate(saved)
         return dict(saved)
 
-    # Ordinary proposals need the actual source requirements, but have no
-    # transfer-witness enum. Sending every flattened clause a second time
-    # costs a full prefill while contributing no selectable evidence IDs.
-    # Keep the overall brief (which need not occur in the scoped requirements).
-    # The original binding above is unchanged, so validated prior decisions
-    # resume instead of forcing a new model call.
-    prompt_context = selector_context
-    if (selector_id.startswith("relation-sparse-v1:")
-            and not selector_context.get("item_transfer_edges")):
-        prompt_context = {**selector_context, "transfer_evidence": [
-            row for row in selector_context["transfer_evidence"]
-            if not row["requirement_id"]
-        ]}
+    prompt_context = _relation_prompt_context(selector_id, selector_context)
 
     value = generate_fixed_template_value(
         router,

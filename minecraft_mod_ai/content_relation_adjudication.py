@@ -35,6 +35,26 @@ def needs_relation_audit(design):
     return bool(ordinary and design.get("_relation_audit") != audit_identity(design))
 
 
+def _audit_prompt_context(context):
+    """Use page-local references on the wire while the checkpoint keeps the exact catalogs."""
+    evidence = context["evidence_catalog"]
+    designs = context["design_context_catalog"]
+    witness_ids = {key: f"w{i}" for i, key in enumerate(evidence)}
+    design_ids = {key: f"d{i}" for i, key in enumerate(designs)}
+    candidates = [
+        {**row,
+         "evidence": {local: witness_ids[key] for local, key in row["evidence"].items()},
+         "design_context_refs": [design_ids[key] for key in row["design_context_refs"]]}
+        for row in context["edge_adjudication"]
+    ]
+    return {
+        **context,
+        "edge_adjudication": candidates,
+        "evidence_catalog": {alias: evidence[key] for key, alias in witness_ids.items()},
+        "design_context_catalog": {alias: designs[key] for key, alias in design_ids.items()},
+    }
+
+
 def review_source_edges(router, template, normalized, candidates, *, entities, pair_contexts,
                         progress=None, checkpoint=None):
     """Independently adjudicate every proposed edge with a closed pair-local choice.
