@@ -204,3 +204,43 @@ def test_uppercase_value_is_not_static_owner_evidence():
     result = host_add_verified_imports(code, symbols=symbols, owner="example.Demo",
                                        target_path="src/main/java/example/Demo.java")
     assert "import " not in result
+
+
+@pytest.mark.parametrize(("static", "target"), [
+    (True, "java.lang.Runnable"),
+    (False, "java.util.function.Consumer<Dispatch>"),
+])
+def test_method_reference_collision_uses_accessible_member(tmp_path, static, target):
+    import shutil
+    import subprocess
+
+    symbols = inventory("first.Dispatch", "second.Dispatch")
+    _collision_method(symbols, "second.Dispatch", "publish", [], static=static)
+    source = "package example; class Demo { " + target + " job = Dispatch::publish; }"
+    resolved = host_add_verified_imports(
+        source, symbols=symbols, owner="example.Demo", target_path="src/main/java/example/Demo.java")
+    assert "import second.Dispatch;" in resolved
+    _collision_method(symbols, "first.Dispatch", "publish", [], static=not static)
+    with pytest.raises(ValueError, match="JAVA_HOST_IMPORT_AMBIGUOUS"):
+        host_add_verified_imports(source, symbols=symbols, owner="example.Demo",
+                                  target_path="src/main/java/example/Demo.java")
+    javac = shutil.which("javac")
+    if not javac:
+        pytest.skip("JDK not installed")
+    member = "public " + ("static " if static else "") + "void publish() {}"
+    files = {"first/Dispatch.java": "package first; public class Dispatch {}",
+             "second/Dispatch.java": "package second; public class Dispatch {" + member + "}",
+             "example/Demo.java": resolved}
+    for relative, content in files.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    subprocess.run([javac, "-proc:none", *files], cwd=tmp_path, check=True,
+                   capture_output=True, timeout=60)
+
+
+def test_qualified_reference_does_not_turn_method_name_into_an_import():
+    symbols = inventory("wrong.Publish", "other.Publish")
+    source = "package example; class Demo { Runnable r = external.Bus::Publish; }"
+    assert host_add_verified_imports(source, symbols=symbols, owner="example.Demo",
+                                     target_path="src/main/java/example/Demo.java") == source

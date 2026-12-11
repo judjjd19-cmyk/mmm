@@ -36,7 +36,22 @@ _JDK_IMPORTS = {
 }
 
 
-def _type_mentions(source: str, static_uses=None) -> set[str]:
+def _record_method_reference(raw, node, owners, uses):
+    qualifier, member = node.children[0], node.children[-1]
+    if qualifier.type == "generic_type":
+        qualifier = qualifier.named_children[0]
+    if qualifier.type not in {"identifier", "type_identifier"}:
+        return
+    owner = _text(raw, qualifier)
+    if not owner[:1].isupper():
+        return
+    owners.add(owner)
+    if member.type == "identifier":
+        # A type-qualified reference can bind a static or an unbound instance method.
+        uses.setdefault(owner, set()).add(("METHOD_REFERENCE", _text(raw, member), None))
+
+
+def _type_mentions(source: str, observed_uses=None) -> set[str]:
     raw, tree = _parse(source)
     own_types: set[str] = set()
     references: set[str] = set()
@@ -87,15 +102,7 @@ def _type_mentions(source: str, static_uses=None) -> set[str]:
             if spelling:
                 references.add(spelling)
         if node.type == "method_reference":
-            # Method references such as Registry::register also contain an
-            # unqualified type owner, even when no Java type declaration does.
-            qualifier = next((child for child in node.named_children
-                              if child.type in {"identifier", "type_identifier",
-                                                "scoped_identifier", "scoped_type_identifier"}), None)
-            if qualifier is not None:
-                simple = _text(raw, qualifier).split(".", 1)[0]
-                if simple[:1].isupper():
-                    owner_references.add(simple)
+            _record_method_reference(raw, node, owner_references, member_uses)
         if node.type in {"method_invocation", "field_access"}:
             # A static API invocation (Registry.register, EntityType.Builder)
             # may never occur in a declared Java type position.
@@ -122,36 +129,36 @@ def _type_mentions(source: str, static_uses=None) -> set[str]:
 
     visit(tree)
     shadowed = value_names | own_types | type_parameters
-    if static_uses is not None:
-        static_uses.update({name: uses for name, uses in member_uses.items()
-                            if name not in shadowed})
+    if observed_uses is not None:
+        observed_uses.update({name: uses for name, uses in member_uses.items()
+                              if name not in shadowed})
     return (references | (owner_references - value_names)) - own_types - type_parameters
 
 
-def _owners_satisfying_static_uses(index, candidates, uses):
-    """Eliminate owners lacking directly referenced accessible static members.
+def _matches_owner_use(use, row):
+    kind, name, arity = use
+    if row.get("name") != name:
+        return False
+    if kind == "METHOD_REFERENCE":
+        return row.get("kind") == "METHOD"
+    access = int(row.get("access") or 0)
+    if row.get("kind") != kind or not (access & 8 or row.get("static") is True):
+        return False
+    if kind == "FIELD":
+        return True
+    count = len(parameter_types(row))
+    varargs = row.get("varargs") or access & 0x80
+    return arity == count or (varargs and arity >= count - 1)
 
-    No package preference or guessed API. A unique survivor still undergoes
-    javac overload/type checking; genuinely ambiguous references remain errors.
-    """
+
+def _owners_satisfying_member_uses(index, candidates, uses):
+    """Intersect inspected, accessible members. javac still checks overload compatibility."""
     if not uses:
         return candidates
     survivors = []
     for owner in candidates:
-        members = [row for _, row in index._member_options(owner)
-                   if int(row.get("access") or 0) & 8 or row.get("static") is True]
-
-        def matches(use, row):
-            kind, name, arity = use
-            if row.get("kind") != kind or row.get("name") != name:
-                return False
-            if kind == "FIELD":
-                return True
-            count = len(parameter_types(row))
-            varargs = row.get("varargs") or int(row.get("access") or 0) & 0x80
-            return arity == count or (varargs and arity >= count - 1)
-
-        if all(any(matches(use, row) for row in members) for use in uses):
+        members = [row for _, row in index._member_options(owner)]
+        if all(any(_matches_owner_use(use, row) for row in members) for use in uses):
             survivors.append(owner)
     return survivors
 
@@ -171,8 +178,8 @@ def host_add_verified_imports(source: str, *, symbols: dict,
     package = package_match.group(1)
     index = FileAPIEvidence(symbols, target_path=target_path, owner=owner)
     imports: set[str] = set()
-    static_uses = {}
-    for simple in sorted(_type_mentions(source, static_uses)):
+    observed_uses = {}
+    for simple in sorted(_type_mentions(source, observed_uses)):
         if simple in _JAVA_LANG:
             continue
         candidates = sorted(set(name for name in index.simple.get(simple, ())
@@ -181,8 +188,8 @@ def host_add_verified_imports(source: str, *, symbols: dict,
         if package + "." + simple in candidates or owner + "." + simple in candidates:
             continue
         if len(candidates) > 1:
-            supported = _owners_satisfying_static_uses(
-                index, candidates, static_uses.get(simple, ()))
+            supported = _owners_satisfying_member_uses(
+                index, candidates, observed_uses.get(simple, ()))
             if len(supported) != 1:
                 raise ValueError("JAVA_HOST_IMPORT_AMBIGUOUS: " + simple + ": " +
                                  ", ".join(supported or candidates))
