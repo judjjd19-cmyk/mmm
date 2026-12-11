@@ -220,6 +220,52 @@ class JournaledConstructionRouter:
             raise AttributeError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED: " + name)
         return getattr(self.router, name)
 
+    def generate_planner_template(
+        self, messages, *, response_schema, output_token_ceiling=None,
+        allow_repair_reasoning=False,
+    ):
+        """Journal schema-bound planner data, never expose a raw source route."""
+        from jsonschema import Draft202012Validator
+        from .fixed_template_generation import (
+            generate_fixed_template_value, _reject_undeclared_fields,
+        )
+        schema = dict(response_schema)
+        Draft202012Validator.check_schema(schema)
+        envelope_schema = {
+            "type": "object", "properties": {"value": schema},
+            "required": ["value"], "additionalProperties": False,
+        }
+
+        def validate(envelope):
+            if not isinstance(envelope, dict) or set(envelope) != {"value"}:
+                raise ValueError("CONSTRUCTION_PLANNER_TEMPLATE_ENVELOPE_INVALID")
+            value = envelope["value"]
+            _reject_undeclared_fields(_json(value), schema)
+            Draft202012Validator(schema).validate(value)
+            return value
+
+        def infer(backend):
+            effective_messages = messages
+            if isinstance(backend, _ObservedFailureRouter):
+                effective_messages = backend._messages(messages)
+                backend = backend.router
+            value = generate_fixed_template_value(
+                backend, "planner", effective_messages, response_schema=schema,
+                enable_tools=False, output_token_ceiling=output_token_ceiling,
+                allow_repair_reasoning=allow_repair_reasoning,
+            )
+            envelope = {"value": value}
+            return envelope, validate(envelope)
+
+        # The envelope is a host-only journal identity, not a decoder schema.
+        # Preserve the existing planner's root type, projection and token budget.
+        return self.generate_validated_structured_data(
+            "planner", messages, data_name="fixed_planner_template",
+            parameters=envelope_schema, validate=validate, infer=infer,
+            output_token_ceiling=output_token_ceiling,
+            allow_repair_reasoning=allow_repair_reasoning,
+        )
+
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
         """Publish only validated structured data, not a model's raw guess.
 

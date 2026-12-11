@@ -154,3 +154,53 @@ def test_host_imported_subpackage_and_static_method_reference_compile(tmp_path):
         capture_output=True, text=True, timeout=90,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _collision_method(symbols, owner, name, parameters, *, static=True):
+    key = owner + "#" + name + "(" + ",".join(parameters) + ")"
+    symbols[key] = {"kind": "METHOD", "owner": owner, "name": name,
+                    "access": 9 if static else 1, "static": static,
+                    "parameters": list(parameters), "return_type": "void",
+                    "side": "COMMON"}
+
+
+@pytest.mark.parametrize("first,second", [
+    ("a.Dispatch", "z.Dispatch"), ("z.Dispatch", "a.Dispatch"),
+])
+def test_collision_uses_accessible_static_member_and_arity_not_package_rank(first, second):
+    symbols = inventory(first, second)
+    _collision_method(symbols, first, "publish", ["int", "int"])
+    _collision_method(symbols, second, "publish", ["int"])
+    code = "package example; class Demo { void run() { Dispatch.publish(1, 2); } }"
+    result = host_add_verified_imports(code, symbols=symbols, owner="example.Demo",
+                                       target_path="src/main/java/example/Demo.java")
+    assert "import " + first + ";" in result
+    assert "import " + second + ";" not in result
+    _collision_method(symbols, second, "publish", ["int", "int"])
+    with pytest.raises(ValueError, match="JAVA_HOST_IMPORT_AMBIGUOUS"):
+        host_add_verified_imports(code, symbols=symbols, owner="example.Demo",
+                                  target_path="src/main/java/example/Demo.java")
+
+
+def test_collision_intersects_member_evidence_and_rejects_instance_only_member():
+    symbols = inventory("a.Dispatch", "b.Dispatch", "c.Dispatch")
+    _collision_method(symbols, "a.Dispatch", "send", ["int"])
+    _collision_method(symbols, "b.Dispatch", "send", ["int"])
+    _collision_method(symbols, "c.Dispatch", "send", ["int"], static=False)
+    for owner in ("b.Dispatch", "c.Dispatch"):
+        symbols[owner + "#FLAG"] = {"kind": "FIELD", "owner": owner, "name": "FLAG",
+                                    "return_type": "int", "access": 9, "static": True,
+                                    "side": "COMMON"}
+    code = "package example; class Demo { void run() { Dispatch.send(Dispatch.FLAG); } }"
+    result = host_add_verified_imports(code, symbols=symbols, owner="example.Demo",
+                                       target_path="src/main/java/example/Demo.java")
+    assert "import b.Dispatch;" in result
+
+
+def test_uppercase_value_is_not_static_owner_evidence():
+    symbols = inventory("a.Dispatch", "b.Dispatch")
+    code = ("package example; class Demo { "
+            "void run(example.Value Dispatch) { Dispatch.send(1); } }")
+    result = host_add_verified_imports(code, symbols=symbols, owner="example.Demo",
+                                       target_path="src/main/java/example/Demo.java")
+    assert "import " not in result

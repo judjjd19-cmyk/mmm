@@ -425,6 +425,15 @@ def generate_fixed_template_value(
     if not isinstance(response_schema, Mapping):
         raise TypeError("fixed-template generation requires a response_schema mapping")
     if role == "planner":
+        # Construction journals intentionally expose no raw text/source route.
+        # Keep this fixed-schema planner call inside validated durable publication.
+        journaled = getattr(router, "generate_planner_template", None)
+        if callable(journaled):
+            return journaled(
+                messages, response_schema=response_schema,
+                output_token_ceiling=output_token_ceiling,
+                allow_repair_reasoning=allow_repair_reasoning,
+            )
         # Model transport uses the projected decoder schema; the original
         # logical host schema (including allOf and cross-field constraints)
         # remains the final validation authority. Checking the unprojected

@@ -23,6 +23,7 @@ verify_progressive_feature_artifacts:
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python -m compileall -q minecraft_mod_ai tests
+    - python -m pytest --noconftest -q tests/test_construction_java_member_journal.py tests/test_host_java_imports.py tests/test_host_verified_network_payload.py
     - python -m pytest --noconftest -q tests/test_artifact_graph_execution_lifecycle.py tests/test_first_pass_java_data_transport.py tests/test_structured_output.py tests/test_construction_host_source.py tests/test_construction_host_member_repair.py tests/test_planner_section_checkpoint_resume.py
     - python -m pytest --noconftest -q tests/test_host_fabric_initializer_wiring.py tests/test_production_registry_key_and_json_java_replay.py tests/test_block_entity_and_result_recovery.py tests/test_content_relation_adjudication.py tests/test_cross_graph_source_recovery.py tests/test_final_jar_runtime_smoke.py tests/test_prepared_plan_snapshot.py
     - python -m pytest --noconftest -q tests/test_state_identity_repair.py tests/test_state_source_draft_repair.py tests/test_source_hud_presentation.py tests/test_source_platform_production.py tests/test_source_ui_delivery.py

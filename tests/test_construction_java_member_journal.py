@@ -296,3 +296,43 @@ def test_decode_fork_marker_rejects_corruption(tmp_path, monkeypatch):
         '{"base_binding":"invalid","epoch":1}', encoding="utf-8")
     with pytest.raises(ValueError, match="CONSTRUCTION_DECODE_RECOVERY_MARKER_INVALID"):
         journal(tmp_path, Backend())
+
+
+@pytest.mark.parametrize("schema,answer", [
+    ({"type": "object", "properties": {"count": {"type": "integer", "minimum": 0, "maximum": 16}},
+      "required": ["count"], "additionalProperties": False}, {"count": 3}),
+    ({"type": "string", "enum": ["left", "right"]}, "right"),
+    ({"type": "array", "items": {"type": "boolean"}, "maxItems": 3}, [True, False]),
+])
+def test_fixed_planner_template_uses_real_construction_journal(tmp_path, monkeypatch, schema, answer):
+    from minecraft_mod_ai.fixed_template_generation import generate_fixed_template_value
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
+        lambda: "fixed-template-test")
+
+    class Planner:
+        calls = 0
+
+        def generate_text(self, role, messages, **kwargs):
+            self.calls += 1
+            assert role == "planner"
+            assert kwargs["response_format"] == "json"
+            assert kwargs["response_schema"]
+            assert kwargs["enable_tools"] is False
+            return json.dumps(answer)
+
+    backend = Planner()
+    current = journal(tmp_path, backend)
+    assert not hasattr(current, "generate_text")
+    assert generate_fixed_template_value(current, "planner", MESSAGES,
+                                         response_schema=schema) == answer
+    assert backend.calls == 1
+    replay = Planner()
+    assert generate_fixed_template_value(journal(tmp_path, replay), "planner", MESSAGES,
+                                         response_schema=schema) == answer
+    assert replay.calls == 0
+    with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_REPLAY_DRIFT"):
+        generate_fixed_template_value(journal(tmp_path, replay), "planner",
+                                      [{"role": "user", "content": "different"}],
+                                      response_schema=schema)
