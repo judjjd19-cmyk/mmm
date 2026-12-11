@@ -44,3 +44,5 @@ rules:
   - Reuse a host-supplied entity_id and kind for the same registered object, including additional duties from another requirement. Use a distinct identifier for a genuinely different object.
   - Do not truncate two different semantic entities to the same identifier prefix. Keep distinguishing words when possible; global collision resolution remains host-owned.
   - Emit one concrete entity per record. Do not split one registered object into multiple entities merely because its responsibilities differ.
+
+  - When owned_resource_definitions supplies existing concrete item names, variants, or result definitions, discover those actual identities, not additional generic category items. An abstract family or a recipe catalogue is not a separate registered item unless explicitly required.

@@ -27,7 +27,7 @@ def materialize_recipe_collection(
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
     runtime_conversions=None, required_recipe=False, runtime_only=False,
-    execution_behaviors=(),
+    execution_behaviors=(), registry_records=(),
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -43,13 +43,14 @@ def materialize_recipe_collection(
         "original_requirement": original_requirement,
         "exact_source_record": dict(row),
         "source_execution_behaviors": list(execution_behaviors),
+        "source_registry_definitions": list(registry_records),
         "materialized_item_targets": item_rows,
     }
     digest = sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v9:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v10:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -100,7 +101,12 @@ def materialize_recipe_collection(
                     "to this exact resource and its execution behavior. Identify each "
                     "real result and only its required ingredients together. This resource "
                     "owns only the conversions described by exact_source_record; other "
-                    "execution behaviors are contextual, not additional recipe requests. Never "
+                    "execution behaviors are contextual, not additional recipe requests. "
+                    "Use the supplied same-owner registry definitions as the authority for "
+                    "the identities, ingredient quantities, and results of this resource. "
+                    "Do not create an alternative collection when those definitions already "
+                    "specify one. Preserve every quantity as repetitions of its item port; "
+                    "runtime_details supplements the table, not a second quantity authority. Never "
                     "convert the whole item catalogue into a recipe. Repeat an ingredient "
                     "only for a real required quantity. Existing items are selected by "
                     "their exact ID, including registered blocks which already have a BlockItem. "
@@ -164,8 +170,7 @@ def materialize_recipe_collection(
             node["implementation_obligations"].append(role)
         return name
 
-    recipes = []
-    signatures = set()
+    proposed = []
     for candidate in authored:
         if not isinstance(candidate, Mapping) or set(candidate) != {
                 "kind", "execution_owner", "ingredients", "result", "runtime_details"}:
@@ -181,6 +186,21 @@ def materialize_recipe_collection(
             raise ValueError("SOURCE_RECIPE_COLLECTION_FORMAT_INVALID")
         output = item_port(candidate["result"])
         ingredients = [item_port(ref) for ref in raw_ingredients]
+        proposed.append((owner, kind, ingredients, output, details))
+
+    # Material identity is settled BEFORE graph/registry IDs and recipe
+    # hashes are frozen. Existing-item reuse is not a string-similarity
+    # heuristic: a closed semantic decision selects an actual catalogue ID.
+    from .recipe_item_identity import reconcile_recipe_item_identities
+    aliases, refinements = reconcile_recipe_item_identities(
+        router, row, source, entities, pending_items, proposed,
+        progress=progress, checkpoint=checkpoint,
+    )
+    recipes = []
+    signatures = set()
+    for owner, kind, ingredients, output, details in proposed:
+        output = aliases.get(output, output)
+        ingredients = [aliases.get(item, item) for item in ingredients]
         # Native shapeless ingredients are unordered; retain custom action
         # order and metadata because it may distinguish real alternatives.
         signature = (owner, kind, tuple(sorted(ingredients) if owner == "vanilla_recipe"
@@ -200,7 +220,9 @@ def materialize_recipe_collection(
     if pending_items:
         if not isinstance(entities, MutableMapping):
             raise TypeError("SOURCE_RECIPE_ITEM_CATALOGUE_READONLY")
-        entities.update(pending_items)
+        entities.update(refinements)
+        entities.update({name: node for name, node in pending_items.items()
+                         if name not in aliases})
     fully_native = bool(recipes) and owns_record and all(
         recipe["execution_owner"] == "vanilla_recipe" for recipe in recipes)
     result = []

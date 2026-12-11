@@ -325,6 +325,14 @@ def _materialize_authored_resource_definitions(
             if isinstance(behavior, Mapping)
             and behavior.get("requirement_id") == row.get("source_requirement_id")
         ]
+        # A data file and its declared registry share a source feature.
+        # The registry's concrete definitions are authoritative identity
+        # evidence, not a second independently invented set of recipes.
+        registry_records = [
+            deepcopy(record) for record in host_constraints.get("registries", ())
+            if isinstance(record, Mapping)
+            and record.get("source_requirement_id") == row.get("source_requirement_id")
+        ]
         kind = _typed_resource_definition_kind(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
@@ -363,6 +371,7 @@ def _materialize_authored_resource_definitions(
                     runtime_conversions=runtime_conversions,
                     runtime_only=runtime_owned or kind == "runtime_conversion",
                     execution_behaviors=execution_behaviors,
+                    registry_records=registry_records,
                     required_recipe=resource_definition_kind_for_data_resource(
                         str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
                 entity_id = recipe["entity_id"]
@@ -1078,6 +1087,18 @@ def compile_content_graph(
         # with cumulative output and eventually defeats every source page.
         # Identity reuse and collision handling are host-owned below.
         entity_context = _content_entity_model_context(context)
+        # Only the original feature's identity-discovery pass needs the
+        # full definitions. Subsequent steps reuse the resulting catalogue.
+        # Keep these exact rows separate from executable action obligations.
+        if context.get("design_context", {}).get("source_section") == "request_scope":
+            definition_rows = [
+                {"concern": concern, "record": deepcopy(row)}
+                for concern in ("registries", "data_resources")
+                for row in host_constraints.get(concern, ())
+                if isinstance(row, Mapping) and row.get("source_requirement_id") == rid
+            ]
+            if definition_rows:
+                entity_context["design_context"]["owned_resource_definitions"] = definition_rows
         if host_constraints.get("content_identity_policy") == "material_and_runtime_separate_v1":
             from .content_design_contract import MATERIAL_DISCOVERY_KINDS
             allowed = entity_context.get("allowed_content_kinds", MATERIAL_DISCOVERY_KINDS)
