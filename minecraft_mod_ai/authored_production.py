@@ -643,6 +643,7 @@ def _compile_content_artifact_graph(
     adapter: Any,
     mod_id: str,
     package_name: str,
+    runtime_source_paths=(),
 ) -> tuple[tuple[ProductionModule, ...], tuple[AssetRequest, ...], tuple[Any, ...]]:
     """Restore canonical content facts and lower them through the artifact graph."""
 
@@ -931,6 +932,8 @@ def _compile_content_artifact_graph(
                 job.deterministic_inputs["authored_block_strength"] = list(strength)
 
     from .task_template_catalog import canonical_specification_input
+    from .source_action_open_transport import partitioned_action_bindings, bind_action_screen_spec
+    action_open = partitioned_action_bindings(plan.typed_plan_ir, plan.structured_sections)
     for job in jobs:
         canonical_inputs = job.deterministic_inputs.get("_canonical_inputs")
         if not isinstance(canonical_inputs, dict):
@@ -944,6 +947,10 @@ def _compile_content_artifact_graph(
         owner = module_by_id.get(job.owner_module)
         if owner is None:
             raise ValueError(f"CONTENT_ARTIFACT_FOREIGN_OWNER: {job.owner_module}")
+        if job.canonical_leaf == "minecraft/screen/registration":
+            bind_action_screen_spec(spec_input, owner, modules, action_open,
+                                    package=package_name, mod_id=mod_id,
+                                    runtime_source_paths=runtime_source_paths)
         bindings["module_config_json"] = json.dumps(
             owner.config,
             ensure_ascii=False,
@@ -1316,6 +1323,7 @@ def lower_bound_authored_plan(plan, *, design, base, adapter, production_state_s
     content_modules, content_assets, artifact_jobs = _compile_content_artifact_graph(
         plan, adapter=adapter, mod_id=base.spec.mod_id,
         package_name=base.spec.package_name,
+        runtime_source_paths=manifest["typed_program"]["dry_compile"]["paths"],
     )
     from .authored_feature_implementation import compile_request_feature_jobs
 

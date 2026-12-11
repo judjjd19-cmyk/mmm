@@ -106,6 +106,8 @@ def _obsolete_network_artifacts(
             "// MMM:TYPED_NETWORK_CLIENT_OWNER",
         f"src/main/java/{package_path}/AuthoredStateSyncPayload.java":
             "// MMM:TYPED_NETWORK_PAYLOAD_OWNER",
+        f"src/client/java/{package_path}/AuthoredActionOpenClient.java":
+            "// MMM:ACTION_OPEN_CLIENT_OWNER",
     }
     return {path: marker for path, marker in names.items()
             if path not in produced_files}
@@ -1313,6 +1315,11 @@ def validate_typed_plan_generation_contract(
         files[f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"] = render_action_client_java(
             raw_plan, package=package_name, mod_id=mod_id,
             minecraft_version=str(config.get("minecraft_version") or ""))
+    from .source_action_open_transport import render_action_open_files
+    files.update(render_action_open_files(
+        raw_plan, config.get("typed_plan_structured_sections", {}),
+        package=package_name, mod_id=mod_id,
+        minecraft_version=str(config.get("minecraft_version") or "")))
 
     capability_ids = typed_plan_capability_ids(raw_plan)
     missing_capabilities = [
@@ -1522,6 +1529,21 @@ def generate_typed_plan_module(
         files[action_client_path] = render_action_client_java(
             raw_plan, package=package_name, mod_id=info.mod_id,
             minecraft_version=str(config.get("minecraft_version") or ""))
+    from .source_action_open_transport import render_action_open_files, retired_action_open_source
+    open_files = render_action_open_files(
+        raw_plan, config.get("typed_plan_structured_sections", {}),
+        package=package_name, mod_id=info.mod_id,
+        minecraft_version=str(config.get("minecraft_version") or ""))
+    open_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionOpen.java"
+    if not open_files and (root / open_path).exists():
+        # A retained main initializer call still needs its generated owner,
+        # but the retired server transport must no longer register a packet.
+        open_files[open_path] = retired_action_open_source(package_name)
+    for path in open_files:
+        marker = ("// MMM:ACTION_OPEN_CLIENT_OWNER" if path.endswith("OpenClient.java")
+                  else "// MMM:ACTION_OPEN_SERVER_OWNER")
+        _assert_host_owned_or_absent(root, path, marker=marker)
+    files.update(open_files)
 
     capability_ids = typed_plan_capability_ids(raw_plan)
     if capability_ids:
@@ -1742,6 +1764,15 @@ def generate_typed_plan_module(
     retired_network_paths = _retire_obsolete_network_artifacts(root, package_name, files)
     if action_bindings(raw_plan):
         ensure_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionsClient")
+    open_client_path = f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionOpenClient.java"
+    if open_client_path in files:
+        ensure_main_initializer_call(
+            info, import_line=f"import {package_name}.AuthoredActionOpen",
+            call_line="AuthoredActionOpen.register()", marker="source-action-screen-open",
+        )
+        ensure_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionOpenClient")
+    else:
+        remove_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionOpenClient")
     if _state_lifecycle_files(package_name).keys() <= files.keys():
         ensure_main_initializer_call(
             info, import_line=f"import {package_name}.AuthoredStateLifecycle",

@@ -573,6 +573,26 @@ def compile_request_feature_jobs(
             "Preserve existing command/action identities and other implemented transactions. "
             "Use the existing content owner classes; do not duplicate their registrations."
         )
+        from .source_action_open_transport import partitioned_action_bindings
+        open_bindings = [row for row in partitioned_action_bindings(
+            plan.typed_plan_ir, plan.structured_sections)
+            if row["requirement_id"] in member_ids]
+        if open_bindings:
+            # These are real common-side host methods, not client GUI classes.
+            open_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionOpen.java"
+            if open_path not in common_runtime_paths:
+                raise ValueError("SOURCE_ACTION_OPEN_PRODUCER_MISSING")
+            bindings["source_action_open_bindings_json"] = json.dumps(
+                open_bindings, ensure_ascii=False, sort_keys=True)
+            for key in ("content_dependency_paths_json", "required_content_source_paths_json"):
+                bindings[key] = json.dumps(list(dict.fromkeys([
+                    *json.loads(bindings[key]), open_path])), separators=(",", ":"))
+            implementation_requirements += (
+                " For each source_action_open_bindings_json native occurrence, use the exact "
+                f"materialized {package_name}.AuthoredActionOpen method with the server player, "
+                "after its original native guards. Opening a form must not execute the submitted "
+                "transaction. Only the separately registered UI action executes that transaction."
+            )
         if common_records:
             implementation_requirements += (
                 " Implement the assigned source_platform_records using the existing generated "
