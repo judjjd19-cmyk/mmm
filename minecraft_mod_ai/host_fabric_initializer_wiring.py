@@ -20,7 +20,7 @@ from .project_write_lock import project_write_lock
 
 _MAIN = "net.fabricmc.api.ModInitializer"
 _CLIENT = "net.fabricmc.api.ClientModInitializer"
-_REGISTRATION = re.compile(r"^\s*public\s+static\s+void\s+(register|initialize)\s*\(\s*\)\s*;\s*$")
+_REGISTRATION = re.compile(r"^\s*public\s+static\s+(?:synchronized\s+)?void\s+(register|initialize)\s*\(\s*\)\s*;\s*$")
 
 
 def _requires_registry_startup(leaf):

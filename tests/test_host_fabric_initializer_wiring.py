@@ -420,3 +420,20 @@ def test_direct_registry_requires_callable_loader_abi(tmp_path):
                "public final class BadRegistry implements ModInitializer { " + body + " }")
         with pytest.raises(ValueError, match="FABRIC_INIT_REGISTRY_ENTRYPOINT_MISSING"):
             wire_completed_fabric_java(tmp_path, [(relative, "minecraft/block_entity/registry")])
+
+
+
+def test_payload_registration_is_wired_before_feature_with_synchronized_guard(tmp_path):
+    registry, feature, _ = _fixture(tmp_path)
+    path = tmp_path / registry
+    path.write_text(path.read_text().replace("public static void register()",
+                                              "public static synchronized void register()"))
+    result = wire_completed_fabric_java(tmp_path, [
+        (registry, "minecraft/network_payload/registration"),
+        (feature, "minecraft/event/callback")])
+    assert result["status"] == "PASS"
+    main = json.loads((tmp_path / "src/main/resources/fabric.mod.json").read_text())["entrypoints"]["main"]
+    bootstrap, = [owner for owner in main if "MmmRegistryBootstrap" in owner]
+    assert main.index(bootstrap) < main.index("proof.actions.Feature")
+    source = (tmp_path / "src/main/java" / (bootstrap.replace(".", "/") + ".java")).read_text()
+    assert "proof.generated.Things.register();" in source

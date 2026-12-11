@@ -91,6 +91,8 @@ def test_legacy_semantic_contract_requires_one_closed_field_authoring(monkeypatc
     calls = []
     def author(router, role, messages, *, response_schema, **kwargs):
         calls.append(response_schema)
+        from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_array
+        assert is_token_budgeted_array(response_schema["properties"]["fields"])
         assert "string" in response_schema["properties"]["fields"]["items"]["properties"]["type"]["enum"]
         return {"mode": "data", "fields": [{"name": "count", "type": "int"},
                                             {"name": "status", "type": "string"}]}

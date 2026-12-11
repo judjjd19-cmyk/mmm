@@ -133,13 +133,14 @@ def _semantic_fields(router, config, source, codecs):
             raise ValueError("HOST_NETWORK_PAYLOAD_SOURCE_REQUIRED")
         from .fixed_template_generation import generate_fixed_template_value
         from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+        from .token_budgeted_text import token_budgeted_array
         from jsonschema import Draft202012Validator
         schema = {
             "type": "object", "additionalProperties": False,
             "required": ["mode", "fields"],
             "properties": {
                 "mode": {"type": "string", "enum": ["data", "signal", "unresolved"]},
-                "fields": {"type": "array", "maxItems": 24, "items": {
+                "fields": token_budgeted_array({
                     "type": "object", "additionalProperties": False,
                     "required": ["name", "type"],
                     "properties": {
@@ -147,11 +148,12 @@ def _semantic_fields(router, config, source, codecs):
                                  "pattern": "^[a-z][a-z0-9_]{0,47}$"},
                         "type": {"type": "string", "enum": list(codecs)},
                     },
-                }},
+                }),
             },
         }
-        # The field budget is a schema transport limit, never permission to
-        # silently discard source-required fields. Mark unresolved instead.
+        # The host's existing token-budgeted array reserves the real decoder
+        # budget instead of multiplying a conservative escaped-string bound
+        # by an arbitrary fixed field count. Partial JSON cannot be accepted.
         ceiling = effective_structured_output_token_ceiling(schema)
         value = generate_fixed_template_value(
             router, "planner", (
