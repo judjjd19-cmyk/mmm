@@ -9,6 +9,10 @@ import json
 import re
 from collections.abc import Mapping
 
+from .host_verified_registry_value import (
+    _class, _field, _method, _target_record, _descriptor, registry_value_expression,
+)
+
 _REGISTRY = "net.minecraft.core.Registry"
 _BUILTIN = "net.minecraft.core.registries.BuiltInRegistries"
 _IDENTIFIER = "net.minecraft.resources.Identifier"
@@ -20,53 +24,6 @@ _OBJECT = "java.lang.Object"
 _JAVA_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MOD_ID = re.compile(r"[a-z0-9_.-]+")
 _PATH = re.compile(r"[a-z0-9_./-]+")
-
-
-def _descriptor(type_name):
-    if type_name == "boolean":
-        return "Z"
-    return "L" + type_name.replace(".", "/") + ";"
-
-
-def _target_record(symbols, key, *, owner, kind, name):
-    row = symbols.get(key)
-    if not isinstance(row, Mapping):
-        return None
-    if (row.get("owner") != owner or row.get("kind") != kind
-            or row.get("name") != name
-            or row.get("provenance") == "construction_plan"
-            or not row.get("source_hash") or not row.get("source_path")
-            or row.get("namespace") != "OFFICIAL"
-            or str(row.get("side") or "").upper() not in {"COMMON", "BOTH"}
-            or not int(row.get("access") or 0) & 1):
-        return None
-    return row
-
-
-def _class(symbols, owner):
-    return _target_record(symbols, owner, owner=owner, kind="CLASS",
-                          name=owner.rsplit(".", 1)[-1])
-
-
-def _method(symbols, owner, name, parameters, returns):
-    descriptor = ("(" + "".join(_descriptor(p) for p in parameters)
-                  + ")" + _descriptor(returns))
-    row = _target_record(symbols, owner + "#" + name + descriptor,
-                         owner=owner, kind="METHOD", name=name)
-    if (row is None or not int(row.get("access") or 0) & 8
-            or tuple(row.get("parameters", ())) != tuple(parameters)
-            or row.get("return_type") != returns or row.get("throws")):
-        return None
-    return row
-
-
-def _field(symbols, owner, name, returns):
-    row = _target_record(symbols, owner + "#" + name + _descriptor(returns),
-                         owner=owner, kind="FIELD", name=name)
-    if (row is None or not int(row.get("access") or 0) & 8
-            or row.get("return_type") != returns):
-        return None
-    return row
 
 
 def _limiter(config):
@@ -146,24 +103,17 @@ def verified_particle_registry_source(
         factory = _FACTORY + ".simple(" + ("true" if limiter is True else "false") + ")"
     else:
         raise ValueError("HOST_PARTICLE_FACTORY_ABI_UNVERIFIED")
-    # Different target versions expose different overloads. Select only an
-    # exact bytecode member; the String overload is also a real registry ABI.
-    if (_class(symbols, _IDENTIFIER)
-            and _method(symbols, _IDENTIFIER, "fromNamespaceAndPath", (_STRING, _STRING), _IDENTIFIER)
-            and _method(symbols, _REGISTRY, "register", (_REGISTRY, _IDENTIFIER, _OBJECT), _OBJECT)):
-        registry_id = f'{_IDENTIFIER}.fromNamespaceAndPath("{mod_id}", "{path}")'
-    elif _method(symbols, _REGISTRY, "register", (_REGISTRY, _STRING, _OBJECT), _OBJECT):
-        registry_id = f'"{mod_id}:{path}"'
-    else:
-        raise ValueError("HOST_PARTICLE_REGISTER_ABI_UNVERIFIED")
+    registration = registry_value_expression(
+        symbols, registry_field="PARTICLE_TYPE", mod_id=mod_id, path=path,
+        factory=factory, error_prefix="HOST_PARTICLE",
+    )
 
     return (
         f"package {package};\n\n"
         f"public final class {name} {{\n"
         f"    private {name}() {{}}\n"
         f"    public static final {_SIMPLE} PARTICLE_TYPE =\n"
-        f"        {_REGISTRY}.register({_BUILTIN}.PARTICLE_TYPE,\n"
-        f"            {registry_id}, {factory});\n"
+        f"        {registration};\n"
         "    public static void register() {\n"
         "        java.util.Objects.requireNonNull(PARTICLE_TYPE);\n"
         "    }\n"

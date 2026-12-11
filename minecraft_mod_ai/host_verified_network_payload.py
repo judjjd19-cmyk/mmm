@@ -11,7 +11,7 @@ import json
 import re
 from collections.abc import Mapping
 
-from .host_verified_particle_registry import _class, _field, _target_record
+from .host_verified_registry_value import _class, _field, _target_record
 
 _LEAF = "minecraft/network_payload/registration"
 _REGISTRY = "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry"

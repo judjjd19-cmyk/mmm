@@ -44,7 +44,6 @@ def test_registry_tag_contract_has_one_shared_supported_vocabulary() -> None:
 def test_other_late_categorical_validations_are_schema_bound() -> None:
     template = load_record_template("design/content_property")
     for property_name in (
-        "category",
         "archetype",
         "behavior",
         "recipe_kind",
@@ -101,3 +100,33 @@ def test_bounded_numeric_properties_are_schema_constrained() -> None:
         assert schema["properties"]["value"]["pattern"] == (
             CONTENT_PROPERTY_VALUE_PATTERNS[property_name]
         )
+
+
+def test_same_property_name_has_distinct_content_kind_contracts():
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.content_design_contract import content_property_value_constraints
+    template = load_record_template("design/content_property")
+    domains = {
+        "entity": ("monster", "beneficial"),
+        "status_effect": ("beneficial", "monster"),
+        "sound_event": ("music", "monster"),
+    }
+    for kind, (accepted, rejected) in domains.items():
+        context = {"entity": {"kind": kind}, "requested_property": "category",
+                   "allowed_properties": ["category"]}
+        schema = context_bound_record_schema("design/content_property", template["record_schema"], context)
+        validator = Draft202012Validator(schema)
+        assert validator.is_valid({"property": "category", "value": accepted})
+        assert not validator.is_valid({"property": "category", "value": rejected})
+        assert schema["properties"]["value"]["enum"] == content_property_value_constraints(kind, "category")["enum"]
+    assert "enum" not in content_property_value_constraints(None, "category")
+
+
+def test_status_effect_color_has_kind_scoped_rgb_format():
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.content_design_contract import content_property_value_constraints
+    validator = Draft202012Validator({"type": "string", **content_property_value_constraints("status_effect", "color")})
+    assert validator.is_valid("#12ABef")
+    assert not validator.is_valid("12ABef")
+    assert not validator.is_valid("blue")
+    assert content_property_value_constraints("entity", "color") == {}

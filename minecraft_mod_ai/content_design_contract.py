@@ -138,7 +138,6 @@ REGISTRY_TAG_KIND_TO_TARGET_FACT_TYPE = MappingProxyType(
 # new categorical value after generation.
 CONTENT_PROPERTY_VALUE_ENUMS = MappingProxyType(
     {
-        "category": ("monster", "creature", "ambient", "water_creature", "misc"),
         "archetype": ("biped", "quadruped", "flying", "serpentine", "construct"),
         "behavior": ("hostile_melee", "neutral_melee", "passive", "npc"),
         "recipe_kind": ("shaped", "shapeless"),
@@ -170,6 +169,38 @@ CONTENT_PROPERTY_VALUE_PATTERNS = MappingProxyType(
         "cooldown": r"^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$",
     }
 )
+
+# A property name alone is not a type. In particular, "category" belongs
+# to three disjoint engine domains. Keep decoder and lowering on the same
+# kind-scoped vocabulary. Never reuse an unrelated entity enumeration.
+CONTENT_KIND_PROPERTY_ENUMS = MappingProxyType({
+    ("entity", "category"): ("monster", "creature", "ambient", "water_creature", "misc"),
+    ("status_effect", "category"): ("beneficial", "harmful", "neutral"),
+    ("status_effect", "beneficial"): ("true", "false"),
+    ("sound_event", "category"): ("master", "music", "records", "weather", "blocks",
+                                  "hostile", "neutral", "players", "ambient", "voice", "ui"),
+})
+CONTENT_KIND_PROPERTY_PATTERNS = MappingProxyType({
+    ("status_effect", "color"): r"^#[0-9A-Fa-f]{6}$",
+})
+
+
+def content_property_value_constraints(kind, property_name):
+    """One contract for schema binding, cache admission and lowering."""
+    scoped = (kind, property_name)
+    values = CONTENT_KIND_PROPERTY_ENUMS.get(scoped)
+    pattern = CONTENT_KIND_PROPERTY_PATTERNS.get(scoped)
+    if values is None and not any(key[1] == property_name for key in CONTENT_KIND_PROPERTY_ENUMS):
+        values = CONTENT_PROPERTY_VALUE_ENUMS.get(property_name)
+    if pattern is None and not any(key[1] == property_name for key in CONTENT_KIND_PROPERTY_PATTERNS):
+        pattern = CONTENT_PROPERTY_VALUE_PATTERNS.get(property_name)
+    result = {}
+    if values:
+        result["enum"] = list(values)
+    if pattern:
+        result["pattern"] = pattern
+    return result
+
 
 # Concerns describe obligations of content, not the identity of that content.
 # For example, displayed state can belong to a block, item, entity, or screen.
@@ -257,6 +288,9 @@ __all__ = [
     "CONTENT_FACT_TO_PRODUCTION_KIND",
     "CONTENT_PROPERTY_VALUE_ENUMS",
     "CONTENT_PROPERTY_VALUE_PATTERNS",
+    "CONTENT_KIND_PROPERTY_ENUMS",
+    "CONTENT_KIND_PROPERTY_PATTERNS",
+    "content_property_value_constraints",
     "CONTENT_KINDS",
     "PRIMARY_CONTENT_KINDS",
     "RESOURCE_DEFINITION_KINDS",

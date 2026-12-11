@@ -1358,7 +1358,7 @@ def compile_content_graph(
                 "coordinate_scale",
             },
             FactType.BIOME: {"display_name", "temperature", "downfall", "precipitation"},
-            FactType.STATUS_EFFECT: {"display_name", "category", "color", "beneficial"},
+            FactType.STATUS_EFFECT: {"display_name", "category", "color"},
             FactType.SOUND_EVENT: {"display_name", "sound_id", "subtitle", "category"},
             FactType.PARTICLE_TYPE: {
                 "display_name",
@@ -1391,7 +1391,7 @@ def compile_content_graph(
             # schema, rather than forcing arbitrary string facts at design time.
             FactType.DIMENSION: {"display_name", "dimension_type"},
             FactType.BIOME: {"display_name", "temperature", "downfall", "precipitation"},
-            FactType.STATUS_EFFECT: {"display_name", "category", "color", "beneficial"},
+            FactType.STATUS_EFFECT: {"display_name", "category", "color"},
             FactType.SOUND_EVENT: {"display_name", "sound_id", "category"},
             FactType.PARTICLE_TYPE: {"display_name", "particle_name", "override_limiter"},
             FactType.ENTITY_LOOT: {"display_name", "loot_table_id", "type"},
@@ -1416,7 +1416,22 @@ def compile_content_graph(
                 raise SlotFillError(f"CONTENT_PROPERTY_DUPLICATE: {eid}.{key}")
             if key not in allowed_properties:
                 raise SlotFillError(f"CONTENT_PROPERTY_UNSUPPORTED: {eid}.{key}")
+            # The same kind-scoped value contract governs fresh, cached and
+            # externally supplied records before they become executable facts.
+            from .content_design_contract import content_property_value_constraints
+            constraints = content_property_value_constraints(node["kind"], key)
+            if constraints:
+                from jsonschema import Draft202012Validator
+                if not Draft202012Validator({"type": "string", **constraints}).is_valid(value):
+                    raise SlotFillError(f"CONTENT_PROPERTY_INVALID: {eid}.{key}")
             props[key] = value
+
+        if fact_type == FactType.STATUS_EFFECT:
+            if not {"category", "color"}.issubset(props):
+                raise SlotFillError(f"CONTENT_PROPERTY_UNRESOLVED: {eid}.category/color")
+            # Beneficial is a consequence of the category, not a second
+            # independently guessed property which can contradict it.
+            props["beneficial"] = "true" if props["category"] == "beneficial" else "false"
 
         if fact_type == FactType.CRAFTING_RECIPE:
             recipe_edges = [

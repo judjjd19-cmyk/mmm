@@ -118,6 +118,12 @@ def recover_source_candidate(origin, root, job, spec, *, approved_binding,
         prior = _read_job_record(origin, job.job_id, relative)
         if not isinstance(prior, dict):
             return None
+        from .host_structural_registry_contract import host_registry_source_owned
+        if (host_registry_source_owned(job.canonical_leaf, spec)
+                and prior.get("implementation_fingerprint") != implementation_fingerprint):
+            # Recompile the current host producer, not an obsolete model body.
+            # A source hash and javac PASS cannot certify registry production.
+            return None
         record = _read_record(origin, "paths", relative)
         receipt = prior.get("receipt") or {}
         materialization = receipt.get("materialization") or {}
