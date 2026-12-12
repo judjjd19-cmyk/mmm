@@ -4,6 +4,19 @@ from __future__ import annotations
 import re
 
 
+def _physical_relation(fact, blocks, entities):
+    from .implementation_fact import FactType
+    return (fact.fact_type == FactType.CONTENT_RELATION and fact.subject in entities
+            and fact.object in blocks and isinstance(fact.value, dict)
+            and fact.value.get("relation") in {"requires", "attached_to"})
+
+
+def _proved_physical_host(proof):
+    return (isinstance(proof, dict) and proof.get("contract") == "mmm/content-edge-adjudication-v4"
+            and proof.get("attachment") == "physical_block_entity_host"
+            and isinstance(proof.get("source_clause"), str) and proof["source_clause"].strip())
+
+
 def resolve_block_entity_host_sets(facts):
     """Resolve a type's exact physical host set, preserving legacy single edges.
 
@@ -16,15 +29,11 @@ def resolve_block_entity_host_sets(facts):
     candidates = {}
     proofs = {}
     for fact in facts:
-        if (fact.fact_type != FactType.CONTENT_RELATION or fact.subject not in entities
-                or fact.object not in blocks or not isinstance(fact.value, dict)
-                or fact.value.get("relation") not in {"requires", "attached_to"}):
+        if not _physical_relation(fact, blocks, entities):
             continue
         candidates.setdefault(fact.subject, set()).add(fact.object)
         proof = fact.value.get("relation_evidence")
-        if (isinstance(proof, dict) and proof.get("contract") == "mmm/content-edge-adjudication-v4"
-                and proof.get("attachment") == "physical_block_entity_host"
-                and isinstance(proof.get("source_clause"), str) and proof["source_clause"].strip()):
+        if _proved_physical_host(proof):
             proofs.setdefault(fact.subject, set()).add(fact.object)
     result = {}
     reverse = {}

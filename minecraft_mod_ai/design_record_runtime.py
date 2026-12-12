@@ -8,6 +8,8 @@ from jsonschema import Draft202012Validator
 
 from .bounded_record_template import run_bounded_record_template
 from .content_design_contract import relation_type_supported_for_content_pair
+from .content_relation_projection import relation_result_metadata
+from .content_domain_records import _normalize_content_domain_records
 from .fixed_template_generation import generate_fixed_template_value
 from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 from .parallel_model_tasks import deterministic_model_map, serialized_callback
@@ -1077,7 +1079,7 @@ def _run_relations(router, identifier, context, progress, checkpoint):
             key = (record["relation_type"], record["source_id"], record["target_id"])
             candidates.setdefault(key, record)
     from .content_relation_adjudication import (
-        add_block_entity_host_candidates, review_source_edges, recover_missing_physical_hosts,
+        add_block_entity_host_candidates, adjudicate_relation_graph,
     )
     proposals = add_block_entity_host_candidates(candidates.values(), entity_by_id)
     pairs = {(row["source_id"], row["target_id"]) for row in proposals}
@@ -1086,43 +1088,15 @@ def _run_relations(router, identifier, context, progress, checkpoint):
             normalized, entity_by_id[source], entity_by_id[target], entity_by_id)
         for source, target in sorted(pairs)
     }
-    audited = review_source_edges(
-        router, template, normalized, proposals,
-        entities=entity_by_id, pair_contexts=selected_contexts,
-        progress=progress, checkpoint=safe_checkpoint,
-    )
-    audited, contracts = recover_missing_physical_hosts(
-        router, template, normalized, audited, proposals, entities=entity_by_id,
-        pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint)
-    normalized = {**normalized, "_relation_candidates": list(proposals),
-                  "_physical_host_contracts": contracts}
+    audited, metadata = adjudicate_relation_graph(router, template, normalized, proposals,
+        entities=entity_by_id, pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint)
+    normalized.update(metadata)
     for record in audited:
         key = _record_key(record)
         if key not in seen:
             seen.add(key)
             records.append(record)
     return records, normalized
-
-
-def _normalize_content_domain_records(
-    records: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
-    for record in records:
-        raw = record.get("domains")
-        if not isinstance(raw, list):
-            raise TemplateBlocked("TEMPLATE_CONTENT_DOMAINS_REQUIRED")
-        domains = list(
-            dict.fromkeys(
-                value
-                for value in raw
-                if isinstance(value, str) and value.strip()
-            )
-        )
-        if not domains:
-            raise TemplateBlocked("TEMPLATE_CONTENT_DOMAINS_REQUIRED")
-        normalized.append({**record, "domains": domains})
-    return normalized
 
 
 def run_record_template(
@@ -1193,8 +1167,7 @@ def run_record_template(
         "records": records,
         "reason": "" if records else "No applicable records in the supplied context.",
         "evidence_refs": _evidence_refs(normalized, allowed_refs),
-        **({key: normalized[key] for key in ("_relation_candidates", "_physical_host_contracts")
-            if key in normalized} if identifier == "design/content_relation" else {}),
+        **relation_result_metadata(identifier, normalized),
     }
 
 

@@ -7,6 +7,7 @@ from copy import deepcopy
 from hashlib import sha256
 
 from .authored_content_contract import data_resource_source_json
+from .content_relation_projection import collect_records, relation_fact_value
 from .spec_identity import SPEC_ID_MAX_LENGTH, canonical_spec_id
 
 class SlotFillError(RuntimeError):
@@ -600,13 +601,7 @@ def _lower_content_relations(modules, facts, relations, capabilities):
                     fact_type=FactType.CONTENT_RELATION,
                     subject=source,
                     object=target,
-                    value={"relation": rel_type, **(
-                        {"relation_evidence": dict(edge["relation_evidence"])}
-                        if (rel_type == "requires" and src_cap == FactType.BLOCK_ENTITY_EXISTS
-                            and tgt_cap == FactType.BLOCK_EXISTS
-                            and isinstance(edge.get("relation_evidence"), Mapping)
-                            and edge["relation_evidence"].get("attachment") == "physical_block_entity_host")
-                        else {})},
+                    value=relation_fact_value(edge, src_cap, tgt_cap),
                     provenance=FactProvenance.DESIGN,
                     parent_requirement=edge["parent_requirement"],
                 )
@@ -984,21 +979,9 @@ def compile_content_graph(
         if checkpoint is not None:
             checkpoint(binding, accepted)
 
+    from functools import partial
     relation_metadata = {}
-
-    def records(identifier, context):
-        batch = run_record_template(
-            router,
-            identifier,
-            context=context,
-            allowed_refs=(),
-            progress=progress,
-            checkpoint=save,
-        )
-        if identifier == "design/content_relation":
-            relation_metadata.update({key: deepcopy(batch[key]) for key in (
-                "_relation_candidates", "_physical_host_contracts") if key in batch})
-        return batch["records"]
+    records = partial(collect_records, run_record_template, relation_metadata, router, progress, save)
 
     # First discover nodes for each requirement; then bind edges against the complete host graph.
     owned = []

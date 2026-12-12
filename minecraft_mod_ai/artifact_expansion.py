@@ -183,6 +183,41 @@ def _java_type_name(value: str) -> str:
     return name
 
 
+def _block_entity_candidate_contract(canonical_leaf, minecraft_version, package_name,
+                                     generated_package, class_name, mod_id, subject, bound_block_subject, bindings):
+    bound_block_subjects = ()
+    if isinstance(bound_block_subject, tuple):
+        bound_block_subjects = bound_block_subject
+        bound_block_subject = None
+    block_entity_contract = None
+    if (
+        canonical_leaf == "minecraft/block_entity/registry"
+        and minecraft_version.startswith("26.")
+    ):
+        from .host_block_entity_shell import basic_block_entity_candidate_contract
+
+        block_entity_contract = basic_block_entity_candidate_contract(
+            package_name=generated_package,
+            class_name=class_name,
+            mod_id=mod_id,
+            subject=subject,
+            minecraft_version=minecraft_version,
+            bound_block_subject=bound_block_subject,
+            bound_block_subjects=bound_block_subjects,
+            bound_registry_owner=(package_name + ".registry.ModBlocks"
+                                  if bound_block_subject is not None or bound_block_subjects else None),
+        )
+    if block_entity_contract:
+        bindings["host_block_entity_capability"] = block_entity_contract["capability"]
+        bindings["host_block_entity_entrypoint"] = block_entity_contract["entrypoint"]
+        if bound_block_subject is not None:
+            bindings["bound_block_subject"] = bound_block_subject
+            bindings["bound_block_factory"] = block_entity_contract["entrypoint"] + ".createBoundBlock"
+        if bound_block_subjects:
+            bindings["bound_block_subjects_json"] = json.dumps(list(bound_block_subjects))
+    return block_entity_contract
+
+
 def _canonical_candidate_inputs(
     fact: PromptFact | ImplementationFact | None,
     *,
@@ -196,8 +231,7 @@ def _canonical_candidate_inputs(
     source_requirement: str = "",
     parent_requirement: str = "",
     source_presentation: bool = False,
-    bound_block_subject: str | None = None,
-    bound_block_subjects: tuple[str, ...] = (),
+    bound_block_subject: str | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Build the persisted host-owned input contract for a generator candidate."""
 
@@ -323,35 +357,12 @@ def _canonical_candidate_inputs(
             requirement=requirement,
             minecraft_version=minecraft_version,
         )
-    block_entity_contract = None
-    if (
-        canonical_leaf == "minecraft/block_entity/registry"
-        and minecraft_version.startswith("26.")
-    ):
-        from .host_block_entity_shell import basic_block_entity_candidate_contract
-
-        block_entity_contract = basic_block_entity_candidate_contract(
-            package_name=generated_package,
-            class_name=class_name,
-            mod_id=mod_id,
-            subject=subject,
-            minecraft_version=minecraft_version,
-            bound_block_subject=bound_block_subject,
-            bound_block_subjects=bound_block_subjects,
-            bound_registry_owner=(package_name + ".registry.ModBlocks"
-                                  if bound_block_subject is not None or bound_block_subjects else None),
-        )
     if screen_contract:
         bindings["host_screen_capability"] = screen_contract["capability"]
         bindings["host_screen_command"] = screen_contract["command"]
-    if block_entity_contract:
-        bindings["host_block_entity_capability"] = block_entity_contract["capability"]
-        bindings["host_block_entity_entrypoint"] = block_entity_contract["entrypoint"]
-        if bound_block_subject is not None:
-            bindings["bound_block_subject"] = bound_block_subject
-            bindings["bound_block_factory"] = block_entity_contract["entrypoint"] + ".createBoundBlock"
-        if bound_block_subjects:
-            bindings["bound_block_subjects_json"] = json.dumps(list(bound_block_subjects))
+    block_entity_contract = _block_entity_candidate_contract(
+        canonical_leaf, minecraft_version, package_name, generated_package,
+        class_name, mod_id, subject, bound_block_subject, bindings)
     host_contract = screen_contract or block_entity_contract
     spec = {
         "leaf_id": canonical_leaf,
@@ -513,6 +524,19 @@ def _require_declared_loot_binding(
     return drop_item
 
 
+def _candidate_block_host(leaf, subject, hosts):
+    values = hosts.get(subject, ()) if leaf == "minecraft/block_entity/registry" else ()
+    if len(values) == 1:
+        return values[0]
+    return values or None
+
+
+def _block_entity_host_maps(facts, minecraft_version):
+    from .block_entity_owner_binding import resolve_block_entity_host_sets
+    hosts = resolve_block_entity_host_sets(facts) if minecraft_version.startswith("26.") else {}
+    return hosts, {block: entity for entity, blocks in hosts.items() for block in blocks}
+
+
 def expand_facts_to_jobs(
     facts: Iterable[PromptFact | ImplementationFact],
     *,
@@ -568,9 +592,8 @@ def expand_facts_to_jobs(
     # Resolve actual typed graph endpoints, never the prompt, class-name
     # resemblance or a guessed registry ID. One block cannot be constructed
     # by two independent block-entity factories.
-    from .block_entity_owner_binding import resolve_block_entity_host_sets, bound_block_factory_method
-    entity_to_blocks = resolve_block_entity_host_sets(facts) if minecraft_version.startswith("26.") else {}
-    block_to_entity = {block: entity for entity, blocks in entity_to_blocks.items() for block in blocks}
+    from .block_entity_owner_binding import bound_block_factory_method
+    entity_to_blocks, block_to_entity = _block_entity_host_maps(facts, minecraft_version)
 
     # One loot table belongs to one registered owner, not one edge. Validate
     # every atomic fact before any owner-level job is constructed, so an
@@ -695,12 +718,7 @@ def expand_facts_to_jobs(
                         subject=subject,
                         minecraft_version=minecraft_version,
                         context_id=version_context.context_id,
-                        bound_block_subject=(entity_to_blocks[subject][0]
-                            if canonical_leaf == "minecraft/block_entity/registry"
-                            and len(entity_to_blocks.get(subject, ())) == 1 else None),
-                        bound_block_subjects=(entity_to_blocks[subject]
-                            if canonical_leaf == "minecraft/block_entity/registry"
-                            and len(entity_to_blocks.get(subject, ())) > 1 else ()),
+                        bound_block_subject=_candidate_block_host(canonical_leaf, subject, entity_to_blocks),
                     ),
                 }
                 

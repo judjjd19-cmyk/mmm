@@ -178,7 +178,9 @@ def test_native_paths_do_not_author_disconnected_state(reference):
 
 def test_declared_writer_and_qualified_reader_share_new_field():
     ref = "world.current_phase"
-    router = BindingRouter([{"binding": "new_scalar_state"}, {"type": "string"},
+    # The qualified writer is an explicit host-owned declaration. The
+    # model no longer chooses between a live observation and a stored field.
+    router = BindingRouter([{"type": "string"},
                             {"unit": "unitless"}, {"default": "idle"}, {"domain": "idle|active"}])
     result = reconcile_behavior_state(router, plan(reads=["CurrentPhase"], writes=[ref]))
     b = result.request_scope["behavior_requirements"][0]
