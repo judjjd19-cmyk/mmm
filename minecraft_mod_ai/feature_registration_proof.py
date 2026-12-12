@@ -108,9 +108,10 @@ def validate_registered_event_sources(
     compact = re.sub(r"\s+", "", masked)
     available = {str(row.get("event_id") or ""): row for row in inspected_events}
     for row in materialized_events:
-        if (row.get("provenance") not in {"verified_source_site_mixin", "host_typed_ui_action"}
+        if (row.get("provenance") not in {"verified_source_site_mixin", "host_typed_ui_action", "host_timed_block_operation"}
                 or not row.get("event_id") or not row.get("event_owner")
-                or row.get("event_field") != "EVENT"):
+                or row.get("event_field") != ("TIMED_OPERATION_FINISHED"
+                    if row.get("provenance") == "host_timed_block_operation" else "EVENT")):
             raise ValueError("FEATURE_PROOF_CUSTOM_EVENT_RECEIPT_INVALID")
         if row["event_id"] in available:
             raise ValueError("FEATURE_PROOF_DUPLICATE_EVENT_ID")
@@ -133,7 +134,7 @@ def validate_registered_event_sources(
         found = False
         registration_calls = _reachable_registration_calls(body)
         for event in eligible:
-            if (event.get("provenance") in {"verified_source_site_mixin", "host_typed_ui_action"}
+            if (event.get("provenance") in {"verified_source_site_mixin", "host_typed_ui_action", "host_timed_block_operation"}
                     and event.get("behavior_id") != identity):
                 # Compiler repair/replay must preserve the original producer
                 # owner. A real allocation control cannot prove release just

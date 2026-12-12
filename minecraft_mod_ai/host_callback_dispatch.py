@@ -44,6 +44,8 @@ def select_callback_results(router, event, symbols, *, target_path=None):
     type_name = event["return_type"]
     if event.get("provenance") == "host_source_ui_action":
         return {"unhandled": "0", "handled": "1"}
+    if event.get("provenance") == "host_timed_block_operation":
+        return {"unhandled": "false", "handled": "true"}
     if event.get("provenance") == "host_typed_ui_action":
         # This event's result convention is host-authored: true means the
         # server effect applied; false rejects the submitted action. The
@@ -107,7 +109,7 @@ def select_callback_results(router, event, symbols, *, target_path=None):
     return selected
 
 
-def render_callback_dispatch(condition, effect, arguments, results, *, observers=(), observer_arguments=None, after_success=""):
+def render_callback_dispatch(condition, effect, arguments, results, *, observers=(), observer_arguments=None, after_success="", effect_call=None):
     # Every missing world/UI source is now a concrete, separately compiled
     # predicate. No gameplay effect can run merely because the broad event
     # predicate matched; all required observers must also evaluate true.
@@ -124,17 +126,18 @@ def render_callback_dispatch(condition, effect, arguments, results, *, observers
     observer_args = arguments if observer_arguments is None else observer_arguments
     checks.extend(f"this.{name}({observer_args})" for name in observers)
     predicate = " && ".join(checks)
+    effect_call = effect_call or f"this.{effect}({arguments})"
     if not results:
         if after_success:
-            return (f"if ({predicate} && this.{effect}({arguments})) {{\n"
+            return (f"if ({predicate} && {effect_call}) {{\n"
                     f"    {after_success}\n}}")
         return (f"if ({predicate}) {{\n"
-                f"    this.{effect}({arguments});\n}}")
+                f"    {effect_call};\n}}")
     negative = (f"!({predicate})" if observers
                 else f"!this.{condition}({arguments})")
     return (f"if ({negative}) {{\n"
             f"    return {results['unhandled']};\n}}\n"
-            f"if (!this.{effect}({arguments})) {{\n"
+            f"if (!{effect_call}) {{\n"
             f"    return {results['unhandled']};\n}}\n"
             + (after_success + "\n" if after_success else "")
             + f"return {results['handled']};")
