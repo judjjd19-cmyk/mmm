@@ -628,13 +628,13 @@ def _merge_native_effects(baseline, record):
 
 
 def _native_behavior_candidates(router, rows, claimed, record, event):
-    from .source_occurrence_integrity import occurrence_family, inspected_event_matches_original
+    from .compound_runtime_interactions import compatible_runtime_behavior, runtime_interaction_event_matches
     candidates = [row for row in rows if row["behavior_id"] not in claimed
                   and row["requirement_id"] == record["source_requirement_id"]
                   and row.get("source_status", "grounded") == "grounded"
-                  and occurrence_family(row) in (None, event["family"])
+                  and compatible_runtime_behavior(row, event["family"])
                   and (not row.get("event_binding") or
-                       inspected_event_matches_original(record, row["event_binding"]))]
+                       runtime_interaction_event_matches(record, row["event_binding"]))]
     # Reuse a single original occurrence only when the exact record
     # includes its complete semantic transaction. Never replace an
     # unrelated tick, precondition, or separate operation.
@@ -800,7 +800,7 @@ def validate_native_interaction_owners(plan, *, package):
     records = _records(plan)
     native = {key: record for key, record in records.items() if is_native_interaction(record)}
     plans, rows = _validate_plan_identity(plan.request_scope, records, package=package)
-    from .source_occurrence_integrity import inspected_event_matches_original
+    from .compound_runtime_interactions import runtime_interaction_event_matches
     variables = _variables(plan.structured_sections)
     for key, record in native.items():
         receipt = plans[key]
@@ -815,7 +815,7 @@ def validate_native_interaction_owners(plan, *, package):
                 or "resolved" not in receipt
                 or receipt.get("resolved") != {field: list(row.get(field, ())) for field in _FIELDS}
                 or (row.get("event_binding") and
-                    not inspected_event_matches_original(record, row["event_binding"]))):
+                    not runtime_interaction_event_matches(record, row["event_binding"]))):
             raise ValueError("NATIVE_INTERACTION_OWNER_DRIFT: " + key)
 
 

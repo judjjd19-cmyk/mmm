@@ -97,6 +97,7 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
     else:
         text = str(behavior or "")
     primary = re.split(r"[;\n]", text, maxsplit=1)[0]
+    primary = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", primary)
     if _explicit_ui_activation(primary):
         return None
     if _BLOCK_USE.search(primary) and not _UI_TARGET.search(primary):
@@ -162,3 +163,23 @@ def reject_ui_occurrence_substitution(behavior: Mapping, event: Mapping | None =
     if not inspected_event_matches_original(behavior, event):
         raise ValueError("SOURCE_OCCURRENCE_EVENT_SEMANTIC_MISMATCH: "
                          + str(behavior.get("behavior_id") or ""))
+
+
+_TICKS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
+_WORLD_INPUTS = {"net.minecraft.server.level.ServerLevel", "net.minecraft.server.world.ServerWorld"}
+_SERVER_INPUT = "net.minecraft.server.MinecraftServer"
+
+
+def inspected_state_ticks(candidates):
+    # Require the inspected owner, field, input and void SAM.
+    ticks = {}
+    for row in candidates:
+        if row.get("event_owner") != _TICKS or row.get("return_type") != "void":
+            continue
+        params = tuple(row.get("parameters") or ())
+        field = row.get("event_field")
+        if field in {"END_LEVEL_TICK", "END_WORLD_TICK"} and len(params) == 1 and params[0] in _WORLD_INPUTS:
+            ticks["world_state"] = row
+        elif field == "END_SERVER_TICK" and params == (_SERVER_INPUT,):
+            ticks["server_state"] = row
+    return ticks

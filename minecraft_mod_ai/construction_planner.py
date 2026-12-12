@@ -168,6 +168,14 @@ def _worksheet_state_authority(plan):
     }
 
 
+def _worksheet_occurrence_rows(plan, section, concern):
+    rows = plan.structured_sections.get(section, {}).get("specification", {}).get(concern, ())
+    if (section, concern) == ("resources_and_ui", "interactions"):
+        from .compound_runtime_interactions import project_runtime_interactions
+        return project_runtime_interactions(rows)
+    return rows
+
+
 def bind_worksheet_occurrence_contracts(plan):
     """Pin approved activation/effect records before deriving behavior owners.
 
@@ -190,8 +198,7 @@ def bind_worksheet_occurrence_contracts(plan):
         ("state_model", "transitions"): ("trigger",),
     }
     for (section, concern), selected in fields.items():
-        rows = plan.structured_sections.get(section, {}).get("specification", {}).get(concern, ())
-        for row in rows:
+        for row in _worksheet_occurrence_rows(plan, section, concern):
             if not isinstance(row, dict) or row.get("source_requirement_id") not in owners:
                 continue
             owner = row["source_requirement_id"]

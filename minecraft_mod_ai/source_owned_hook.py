@@ -24,16 +24,8 @@ def _event_candidates_for_occurrence(behavior, candidates):
     not arbitrary feature or theme names. Unknown occurrences deliberately
     retain the complete inspected ABI rather than guessing.
     """
-    from .source_occurrence_integrity import (
-        compatible_inspected_events, occurrence_family,
-    )
-    family = occurrence_family(behavior)
-    if family is not None:
-        return compatible_inspected_events(behavior, candidates)
-    # Unknown occurrences stay open over the inspected callback inventory.
-    # A second keyword recognizer here previously overrode the canonical
-    # occurrence binding and misrouted unrelated feature wording.
-    return list(candidates)
+    from .compound_runtime_interactions import select_occurrence_candidates
+    return select_occurrence_candidates(behavior, candidates)
 
 
 def choose_source_hook(

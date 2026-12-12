@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .source_ui_actions import (
-    SOURCE_UI_CAPABILITY, deferred_ui_interactions, native_interactions, source_ui_capabilities,
+    SOURCE_UI_CAPABILITY, deferred_ui_interactions, native_interactions, native_interaction_records, source_ui_capabilities,
     source_ui_preflight_sections,
 )
 from .request_record_ownership import same_action_source
@@ -31,7 +31,7 @@ def action_preflight_sections(sections, capabilities):
 
 def production_checking_sections(sections, *, enabled=True):
     result = source_ui_preflight_sections(sections, enabled=enabled)
-    deferred = native_interactions(sections) + (deferred_ui_interactions(sections) if enabled else [])
+    deferred = native_interaction_records(sections) + native_interactions(sections) + (deferred_ui_interactions(sections) if enabled else [])
     state = result.get("state_model", {}).get("specification", {})
     for concern in ("updates", "transitions"):
         if concern in state:

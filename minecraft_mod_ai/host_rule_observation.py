@@ -9,12 +9,10 @@ from __future__ import annotations
 import json
 
 from .fixed_template_generation import _validate_native_arguments
+from .source_occurrence_integrity import inspected_state_ticks
 
 
 PAGE_SIZE = 12
-_TICKS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
-_WORLD_INPUTS = {"net.minecraft.server.level.ServerLevel", "net.minecraft.server.world.ServerWorld"}
-_SERVER_INPUT = "net.minecraft.server.MinecraftServer"
 def choose_rule_data(router, name, context, properties, instruction):
     schema = {"type": "object", "properties": properties,
               "required": list(properties), "additionalProperties": False}
@@ -23,21 +21,6 @@ def choose_rule_data(router, name, context, properties, instruction):
                   {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         data_name=name, parameters=schema)
     return _validate_native_arguments(response, schema)
-
-
-def inspected_state_ticks(candidates):
-    # Require the inspected owner, field, input and void SAM.
-    ticks = {}
-    for row in candidates:
-        if row.get("event_owner") != _TICKS or row.get("return_type") != "void":
-            continue
-        params = tuple(row.get("parameters") or ())
-        field = row.get("event_field")
-        if field in {"END_LEVEL_TICK", "END_WORLD_TICK"} and len(params) == 1 and params[0] in _WORLD_INPUTS:
-            ticks["world_state"] = row
-        elif field == "END_SERVER_TICK" and params == (_SERVER_INPUT,):
-            ticks["server_state"] = row
-    return ticks
 
 
 def inspected_world_clock_event(candidates, symbols):

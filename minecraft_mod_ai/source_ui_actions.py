@@ -185,12 +185,12 @@ def _eligible_interactions(rows, state, requirement_ids):
 
 def is_native_interaction(record):
     """Source-owned world events are never command-shaped UI actions."""
-    from .source_occurrence_integrity import occurrence_family
+    from .compound_runtime_interactions import runtime_occurrence_family
     return (isinstance(record, Mapping)
             and bool(record.get(SOURCE_REQUIREMENT))
             and isinstance(record.get("server_action"), (Mapping, str))
             and bool(record.get("server_action"))
-            and occurrence_family(record) is not None)
+            and runtime_occurrence_family(record) is not None)
 
 
 def has_typed_client_actions(rows):
@@ -199,20 +199,25 @@ def has_typed_client_actions(rows):
                and not is_native_interaction(row) for row in rows)
 
 
-def native_interactions(sections, *, requirement_ids=None):
+def native_interaction_records(sections, *, requirement_ids=None):
     state = _section_records(sections, "state_model")
     rows = _section_records(sections, "resources_and_ui").get("interactions", ())
     native = filter(is_native_interaction, rows)
     return [deepcopy(row) for row in _eligible_interactions(native, state, requirement_ids)]
 
 
+def native_interactions(sections, *, requirement_ids=None):
+    from .compound_runtime_interactions import project_runtime_interactions
+    return project_runtime_interactions(native_interaction_records(sections, requirement_ids=requirement_ids))
+
+
 def native_action_contract(record):
-    from .source_occurrence_integrity import occurrence_family
+    from .compound_runtime_interactions import runtime_occurrence_family
     if not is_native_interaction(record):
         raise ValueError("NATIVE_INTERACTION_SOURCE_REQUIRED")
     return {"action_id": action_record_identity(record),
             SOURCE_REQUIREMENT: record[SOURCE_REQUIREMENT],
-            "trigger": record["trigger"], "family": occurrence_family(record)}
+            "trigger": record["trigger"], "family": runtime_occurrence_family(record)}
 
 
 def native_interaction_coverage_refs(sections, runtime_owners):
@@ -279,7 +284,7 @@ def source_ui_body(record, sections, capabilities) -> list | None:
 def source_ui_preflight_sections(sections, *, enabled=True) -> dict:
     """Provide a legacy mutation-presence view without changing source obligations."""
     result = deepcopy(dict(sections or {}))
-    deferred = native_interactions(sections)
+    deferred = native_interaction_records(sections)
     if enabled:
         deferred += deferred_ui_interactions(sections)
     specification = result.get("resources_and_ui", {}).get("specification", {})
