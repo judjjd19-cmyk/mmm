@@ -1192,7 +1192,7 @@ def compile_content_graph(
         "entities": [
             {
                 **{key: node[key] for key in (
-                    "entity_id", "kind", "implementation_obligations"
+                    "entity_id", "kind", "role", "implementation_obligations"
                 )},
                 "requirement_refs": list(dict.fromkeys(node["requirement_refs"])),
                 **({"source_resource_record": resource_sources[node["entity_id"]]}

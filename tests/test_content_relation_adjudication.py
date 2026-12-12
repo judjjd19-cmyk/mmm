@@ -108,6 +108,10 @@ def test_empty_sparse_relations_still_review_every_possible_block_entity_host(mo
     seen = []
     def select(*a, **kw):
         payload = kw["selector_context"]
+        if "physical_host_selection" in payload:
+            selection = payload["physical_host_selection"]
+            return {"mode": "existing_blocks", "blocks": ["terminal"],
+                    "witness": next(iter(selection["witnesses"]))}
         if "edge_adjudication" not in payload:
             return {"relations": []}
         rows = payload["edge_adjudication"]

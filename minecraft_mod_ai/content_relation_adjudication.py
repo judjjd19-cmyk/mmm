@@ -21,6 +21,7 @@ def _digest(value):
 
 def audit_identity(design):
     return _digest({"version": AUDIT_VERSION,
+                    "physical_host_set_revision": 2,
                     "entities": design.get("_content_entities", []),
                     "relations": design.get("_content_relations", []),
                     "candidate_edges": design.get("_relation_candidates", []),
@@ -292,7 +293,7 @@ def _select_physical_host_set(router, template, normalized, source, blocks, enti
               "additionalProperties": False}
     role_keys = ("entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
     choice = _relation_selector(router, template, normalized,
-        selector_id=AUDIT_VERSION + ":physical-host-set:" + source,
+        selector_id=AUDIT_VERSION + ":physical-host-set-v2:" + source,
         selector_context={"physical_host_selection": {"type": {k: entity[k] for k in role_keys if k in entity},
             "candidate_blocks": [{k: entities[target][k] for k in role_keys if k in entities[target]}
                                  for target in blocks], "witnesses": witnesses}},
@@ -311,9 +312,20 @@ def _select_physical_host_set(router, template, normalized, source, blocks, enti
     return choice, mode, hosts
 
 
+def _host_set_already_complete(blocks, selected):
+    # A positive edge cannot rule out the other physical variants. A singleton
+    # legacy selection is sufficient only when there was just one candidate.
+    return {row["target_id"] for row in selected} == set(blocks) and bool(selected)
+
+
+def _without_selected_hosts(result, selected):
+    # Replace only the old physical projection; all unrelated edges survive.
+    return [row for row in result if row not in selected]
+
+
 def recover_missing_physical_hosts(router, template, normalized, accepted, candidates, *,
                                    entities, pair_contexts, progress=None, checkpoint=None):
-    """Recover a missing physical owner with a separate closed host-set decision.
+    """Resolve an incomplete physical owner with a separate closed host-set decision.
 
     A negative generic relation audit is not authority to register a detached
     extra block. The host supplies real registry IDs and the approved roles,
@@ -330,7 +342,7 @@ def recover_missing_physical_hosts(router, template, normalized, accepted, candi
         blocks = sorted({edge["target_id"] for edge in edges})
         selected = [row for row in result if row["source_id"] == source
                     and _physical_host_edge(row, entities)]
-        if selected:
+        if _host_set_already_complete(blocks, selected):
             contracts[source] = {"mode": "existing_blocks",
                                  "blocks": sorted(row["target_id"] for row in selected)}
             continue
@@ -338,6 +350,7 @@ def recover_missing_physical_hosts(router, template, normalized, accepted, candi
         entity = entities[source]
         choice, mode, hosts = _select_physical_host_set(
             router, template, normalized, source, blocks, entity, entities, witnesses, progress, checkpoint)
+        result = _without_selected_hosts(result, selected)
         witness = witnesses[choice["witness"]]
         proof = {"contract": AUDIT_VERSION, "requirement_id": witness["requirement_id"],
                  "source_clause": witness["text"], "attachment": "physical_block_entity_host"}

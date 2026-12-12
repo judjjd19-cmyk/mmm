@@ -129,3 +129,46 @@ def test_empty_edge_adjudication_requires_separate_physical_owner_decision(monke
         assert contracts['storage']['blocks'] == sorted(hosts)
     assert len(calls) == 1
     assert (entities, candidates, pairs) == before
+
+
+@pytest.mark.parametrize("mode,hosts", [("existing_blocks", ["bench", "press"]),
+                                        ("existing_blocks", ["press"]),
+                                        ("owned_block", []), ("unresolved", [])])
+def test_partial_host_projection_is_replaced_by_complete_selection(monkeypatch, mode, hosts):
+    from copy import deepcopy
+    from minecraft_mod_ai.content_relation_adjudication import recover_missing_physical_hosts
+    entities = {
+        "storage": {"entity_id": "storage", "kind": "block_entity", "role": "Shared storage",
+                    "requirement_refs": ["r"]},
+        **{name: {"entity_id": name, "kind": "block", "role": "Station", "requirement_refs": ["r"]}
+           for name in ("bench", "press", "panel")},
+    }
+    candidates = add_block_entity_host_candidates([], entities)
+    pairs = {("storage", name): {"requirements": [{"requirement_id": "r", "requirement":
+              "Storage may attach to the press and bench; the panel is decorative."}]}
+             for name in ("bench", "press", "panel")}
+    prior = [{"source_id": "storage", "target_id": "bench", "relation_type": "requires"},
+             {"source_id": "press", "target_id": "panel", "relation_type": "requires"}]
+    before = deepcopy(prior)
+    calls = []
+
+    def choose(*args, **kwargs):
+        selection = kwargs["selector_context"]["physical_host_selection"]
+        calls.append(selection)
+        assert {row["entity_id"] for row in selection["candidate_blocks"]} == {"bench", "press", "panel"}
+        return {"mode": mode, "blocks": hosts, "witness": next(iter(selection["witnesses"]))}
+
+    monkeypatch.setattr(runtime, "_relation_selector", choose)
+    args = (object(), {}, {}, prior, candidates)
+    kwargs = {"entities": entities, "pair_contexts": pairs}
+    if mode == "unresolved":
+        with pytest.raises(ValueError, match="BLOCK_ENTITY_HOST_SET_UNRESOLVED"):
+            recover_missing_physical_hosts(*args, **kwargs)
+    else:
+        edges, contracts = recover_missing_physical_hosts(*args, **kwargs)
+        assert edges[0] == prior[1]
+        assert {row["target_id"] for row in edges[1:]} == set(hosts)
+        assert all(row["relation_evidence"]["attachment"] == "physical_block_entity_host" for row in edges[1:])
+        assert contracts["storage"]["blocks"] == sorted(hosts)
+    assert len(calls) == 1
+    assert prior == before
