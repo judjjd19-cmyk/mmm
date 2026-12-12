@@ -405,6 +405,152 @@ def _generate_native_template_arguments(
     return _architecture_impl__generate_native_template_arguments((router, role, messages, tool_name, parameters, description))
 
 
+def _planner_output_ceiling(router, response_schema, effective_schema, output_token_ceiling):
+    role = "planner"
+    try:
+        # A caller may prove a larger, *still finite* single-record
+        # decoder budget before inference. This is used for atomic
+        # full-row authoring; ordinary planner field pages retain the
+        # original 4096-token ceiling and all host-side validation.
+        from .execution_contract_policy import (
+            PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+            PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING,
+            SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
+            PLANNER_BUDGET_PROFILE_COMPOUND,
+        )
+        profile = response_schema.get(SCHEMA_PLANNER_BUDGET_PROFILE_KEY)
+        if profile not in (None, "", PLANNER_BUDGET_PROFILE_COMPOUND):
+            raise ValueError(
+                "UNKNOWN_PLANNER_BUDGET_PROFILE: " + str(profile)
+            )
+        # The host schema owns which pre-paged compound responses may
+        # exceed one ordinary field page. Every actual decode ceiling is
+        # still proven here against the EFFECTIVE llama transport schema.
+        base_ceiling = (
+            PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING
+            if profile == PLANNER_BUDGET_PROFILE_COMPOUND
+            else PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+        )
+        ceiling = (
+            max(base_ceiling, int(output_token_ceiling))
+            if output_token_ceiling is not None
+            else base_ceiling
+        )
+        required_ceiling = structured_output_token_ceiling(
+            effective_schema, absolute_ceiling=ceiling)
+    except ValueError as exc:
+        raise ValueError(
+            "MODEL_TRANSPORT_NOT_FINITE: effective decoder schema lost "
+            f"required lexical bound: {exc}"
+        ) from exc
+    from .token_budgeted_text import has_token_budgeted_text
+    open_text = has_token_budgeted_text(effective_schema)
+    if open_text:
+        from .model_context_budget import effective_context_tokens
+        config = _role_config(router, role)
+        if config is not None:
+            runtime_context = effective_context_tokens(config)
+            if runtime_context > 0:
+                required_ceiling = max(required_ceiling, runtime_context)
+    if output_token_ceiling is not None and not open_text:
+        requested_ceiling = max(1, int(output_token_ceiling))
+        if requested_ceiling < required_ceiling:
+            raise ValueError(
+                "FIXED_TEMPLATE_OUTPUT_BUDGET_TOO_SMALL: planner structured "
+                "output requires the schema-proven decode bound before inference: "
+                f"requested={requested_ceiling} required={required_ceiling}"
+            )
+
+    return required_ceiling
+
+
+def generate_fixed_planner_value(
+    router: Any,
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    response_schema: Mapping[str, Any],
+    output_token_ceiling: int | None = None,
+    allow_repair_reasoning: bool = False,
+    validate_planner_value: Any = None,
+) -> Any:
+    """Generate bounded planner data and validate before publication or replay."""
+    if validate_planner_value is not None and not callable(validate_planner_value):
+        raise TypeError("fixed-template semantic validator must be callable")
+    if not isinstance(response_schema, Mapping):
+        raise TypeError("fixed-template generation requires a response_schema mapping")
+    role = "planner"
+    # Model transport uses the projected decoder schema; the original
+    # logical host schema (including allOf and cross-field constraints)
+    # remains the final validation authority. Checking the unprojected
+    # schema as if it were a decoder rejects legitimate host-only rules
+    # before inference can ever begin.
+    from jsonschema import Draft202012Validator
+    from .model_output_atomicity_contract import (
+        effective_model_transport_schema,
+    )
+    Draft202012Validator.check_schema(response_schema)
+    effective_schema = effective_model_transport_schema(response_schema)
+    assert_atomic_model_schema(
+        effective_schema, surface="fixed planner template",
+    )
+    # Planner output is data, never an action. No semantic prelude,
+    # native function call, or unconstrained source authoring.
+    required_ceiling = _planner_output_ceiling(
+        router, response_schema, effective_schema, output_token_ceiling,
+    )
+    force_non_thinking = True
+    if allow_repair_reasoning and repair_reasoning_metadata():
+        from .qwen_family_capabilities import qwen_family_name
+
+        # Only an explicitly scoped semantic repair can opt into Qwen4's
+        # separate reasoning channel while retaining the same JSON sampler.
+        force_non_thinking = qwen_family_name(_role_config(router, role)) != "qwen4"
+
+    def decode(raw):
+        _reject_undeclared_fields(raw, response_schema)
+        validated = validate_structured_output(
+            raw,
+            response_format=_JSON_FIXTURE_FORMAT,
+            response_schema=response_schema,
+        )
+        value = json.loads(validated)
+        # The unprojected host contract and caller's semantic checks
+        # remain authoritative even when replaying a previously accepted
+        # decoder response.
+        Draft202012Validator(response_schema).validate(value)
+        if validate_planner_value is not None:
+            validate_planner_value(value)
+        return value
+
+    def infer(delegate):
+        raw = _structured_text_generator(delegate)(
+            role,
+            messages,
+            media_paths=(),
+            response_format=_JSON_FIXTURE_FORMAT,
+            response_schema=effective_schema,
+            enable_tools=False,
+            output_token_ceiling=required_ceiling,
+            force_non_thinking=force_non_thinking,
+        )
+        return raw, decode(raw)
+
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        # The construction router deliberately retires raw generate_text.
+        # Use its validated inference transaction, never an unjournaled
+        # bypass or a native tool call for a planner data record.
+        return router.generate_validated_structured_data(
+            role, messages, data_name="fixed_planner_template",
+            parameters=response_schema, validate=decode, infer=infer,
+            transport_schema=effective_schema,
+            output_token_ceiling=required_ceiling,
+            force_non_thinking=force_non_thinking,
+        )
+    return infer(router)[1]
+
+
+
 def generate_fixed_template_value(
     router: Any,
     role: str,
@@ -421,112 +567,15 @@ def generate_fixed_template_value(
     allow_repair_reasoning: bool = False,
 ) -> Any:
     """Return host-validated structured data through exactly one role transport."""
-
+    if role == "planner":
+        return generate_fixed_planner_value(
+            router, messages, response_schema=response_schema,
+            output_token_ceiling=output_token_ceiling,
+            allow_repair_reasoning=allow_repair_reasoning,
+        )
     if not isinstance(response_schema, Mapping):
         raise TypeError("fixed-template generation requires a response_schema mapping")
-    if role == "planner":
-        # Model transport uses the projected decoder schema; the original
-        # logical host schema (including allOf and cross-field constraints)
-        # remains the final validation authority. Checking the unprojected
-        # schema as if it were a decoder rejects legitimate host-only rules
-        # before inference can ever begin.
-        from jsonschema import Draft202012Validator
-        from .model_output_atomicity_contract import (
-            effective_model_transport_schema,
-        )
-        Draft202012Validator.check_schema(response_schema)
-        effective_schema = effective_model_transport_schema(response_schema)
-        assert_atomic_model_schema(
-            effective_schema, surface="fixed planner template",
-        )
-        # Planner output is data, never an action. No semantic prelude,
-        # native function call, or unconstrained source authoring.
-        generate_text = _structured_text_generator(router)
-    else:
-        assert_atomic_model_schema(
-            response_schema,
-            surface=f"fixed template for role {role!r}",
-        )
-
-    if role == "planner":
-        try:
-            # A caller may prove a larger, *still finite* single-record
-            # decoder budget before inference. This is used for atomic
-            # full-row authoring; ordinary planner field pages retain the
-            # original 4096-token ceiling and all host-side validation.
-            from .execution_contract_policy import (
-                PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
-                PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING,
-                SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
-                PLANNER_BUDGET_PROFILE_COMPOUND,
-            )
-            profile = response_schema.get(SCHEMA_PLANNER_BUDGET_PROFILE_KEY)
-            if profile not in (None, "", PLANNER_BUDGET_PROFILE_COMPOUND):
-                raise ValueError(
-                    "UNKNOWN_PLANNER_BUDGET_PROFILE: " + str(profile)
-                )
-            # The host schema owns which pre-paged compound responses may
-            # exceed one ordinary field page. Every actual decode ceiling is
-            # still proven here against the EFFECTIVE llama transport schema.
-            base_ceiling = (
-                PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING
-                if profile == PLANNER_BUDGET_PROFILE_COMPOUND
-                else PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
-            )
-            ceiling = (
-                max(base_ceiling, int(output_token_ceiling))
-                if output_token_ceiling is not None
-                else base_ceiling
-            )
-            required_ceiling = structured_output_token_ceiling(
-                effective_schema, absolute_ceiling=ceiling)
-        except ValueError as exc:
-            raise ValueError(
-                "MODEL_TRANSPORT_NOT_FINITE: effective decoder schema lost "
-                f"required lexical bound: {exc}"
-            ) from exc
-        from .token_budgeted_text import has_token_budgeted_text
-        open_text = has_token_budgeted_text(effective_schema)
-        if open_text:
-            from .model_context_budget import effective_context_tokens
-            config = _role_config(router, role)
-            if config is not None:
-                runtime_context = effective_context_tokens(config)
-                if runtime_context > 0:
-                    required_ceiling = max(required_ceiling, runtime_context)
-        if output_token_ceiling is not None and not open_text:
-            requested_ceiling = max(1, int(output_token_ceiling))
-            if requested_ceiling < required_ceiling:
-                raise ValueError(
-                    "FIXED_TEMPLATE_OUTPUT_BUDGET_TOO_SMALL: planner structured "
-                    "output requires the schema-proven decode bound before inference: "
-                    f"requested={requested_ceiling} required={required_ceiling}"
-                )
-
-        force_non_thinking = True
-        if allow_repair_reasoning and repair_reasoning_metadata():
-            from .qwen_family_capabilities import qwen_family_name
-
-            # Only an explicitly scoped semantic repair can opt into Qwen4's
-            # separate reasoning channel while retaining the same JSON sampler.
-            force_non_thinking = qwen_family_name(_role_config(router, role)) != "qwen4"
-        raw = generate_text(
-            role,
-            messages,
-            media_paths=(),
-            response_format=_JSON_FIXTURE_FORMAT,
-            response_schema=effective_schema,
-            enable_tools=False,
-            output_token_ceiling=required_ceiling,
-            force_non_thinking=force_non_thinking,
-        )
-        _reject_undeclared_fields(raw, response_schema)
-        validated = validate_structured_output(
-            raw,
-            response_format=_JSON_FIXTURE_FORMAT,
-            response_schema=response_schema,
-        )
-        return json.loads(validated)
+    assert_atomic_model_schema(response_schema, surface=f"fixed template for role {role!r}")
 
     if _structured_text_transport_required(router, role):
         generate_text = _structured_text_generator(router)
@@ -610,7 +659,7 @@ def generate_fixed_template_value(
     return json.loads(validated)
 
 
-__all__ = ["generate_fixed_template_value"]
+__all__ = ["generate_fixed_template_value", "generate_fixed_planner_value"]
 
 def _architecture_impl__structured_text_transport_required(_ctx):
     (router, role) = _ctx

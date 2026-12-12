@@ -66,11 +66,29 @@ def test_predicate_return_and_effect_statement_delimiters_are_host_owned():
     assert router.calls[0][1]["additionalProperties"] is False
 
 
-def test_early_return_from_captured_production_cannot_be_an_effect_operation():
-    router = _bodies("target.mutate(); return;", "target.mutate(); return;")
+def test_model_owned_return_value_cannot_be_an_effect_operation():
+    router = _bodies("target.mutate(); return true;", "target.mutate(); return true;")
     with pytest.raises(ValueError, match="CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED"):
         scoped_callback(router, [], data_name="replay", frame=frame())
     assert len(router.calls) == 2
+
+
+def test_void_early_exit_is_valid_but_receipt_return_is_host_owned():
+    router = _bodies("if (!target.active) { return; } target.mutate(); return;")
+    result = scoped_callback(router, [], data_name="early_exit", frame=frame("boolean"),
+                             effect_receipt=True)
+    assert result.count("break __mmmTypedEffectExit;") == 2
+    assert result.count("return __mmmTypedEffectApplied;") == 1
+    assert result.index("target.mutate();") < result.index("__mmmTypedEffectApplied = true;")
+    assert "return;" not in result
+    assert len(router.calls) == 1
+
+
+def test_bare_return_without_effect_cannot_complete_callback():
+    router = _bodies("return;", "return;")
+    with pytest.raises(ValueError, match="EFFECT_REQUIRED"):
+        scoped_callback(router, [], data_name="empty_exit", frame=frame("boolean"),
+                        effect_receipt=True)
 
 
 def test_host_closes_control_flow_and_names_local_values():
@@ -85,11 +103,11 @@ def test_host_closes_control_flow_and_names_local_values():
 
 
 def test_invalid_call_argument_is_corrected_with_rejected_payload_present():
-    rejected = "target.mutate(1); return;"
+    rejected = "target.mutate(1); return true;"
     router = _bodies(rejected, "target.mutate(1);")
     result = scoped_callback(router, [], data_name="correction", frame=frame())
     assert "target.mutate(1);" in result
-    assert "return;" not in result
+    assert "return true;" not in result
     assert _last_payload(router)["previous_implementation"] == {"implementation": rejected}
     assert "CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED" in _last_payload(router)["diagnostic"]
 

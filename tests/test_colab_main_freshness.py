@@ -133,8 +133,9 @@ def test_pinned_build_rejects_changed_plan_and_runtime(tmp_path):
 
     checkout, old, commit = _history(tmp_path)
     state, arguments, sealed, plan, proposal = _run_inputs(checkout, commit)
-    check = lambda **overrides: assert_colab_plan_run(
-        sealed, state, **{**arguments, "plan_path": plan, "proposal": proposal, **overrides})
+    def check(**overrides):
+        return assert_colab_plan_run(
+            sealed, state, **{**arguments, "plan_path": plan, "proposal": proposal, **overrides})
     with pytest.raises(RuntimeError, match="PLAN_DRIFT"):
         check(proposal=SimpleNamespace(to_dict=lambda: {"feature": "different"}))
     with pytest.raises(RuntimeError, match="CONTEXT_DRIFT"):

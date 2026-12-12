@@ -114,6 +114,17 @@ class _ObservedFailureRouter:
             role, self._messages(messages), **kwargs
         )
 
+    def generate_text(self, role, messages, **kwargs):
+        # Only the fixed planner's constrained JSON transaction may use this
+        # internal transport. Preserve gameplay evidence just as for bounded
+        # structured data; do not reopen free-form Java/text or tools.
+        if (role != "planner" or kwargs.get("response_format") != "json"
+                or not isinstance(kwargs.get("response_schema"), dict)
+                or kwargs.get("enable_tools") is not False
+                or kwargs.get("media_paths") or kwargs.get("tool_stage") is not None):
+            raise AttributeError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED: generate_text")
+        return self.router.generate_text(role, self._messages(messages), **kwargs)
+
     def __getattr__(self, name):
         if name in {"generate_java_source", "generate_source_member_candidate"}:
             raise AttributeError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED: " + name)
