@@ -177,7 +177,9 @@ def render_value_dispatch(plan, *, field, owner, condition, effect, arguments, a
     names = [_identifier(name.strip()) for name in arguments.split(",")]
     if owner not in names or plan["name"] not in names or _SNAPSHOT in names:
         raise ValueError("CALLBACK_VALUE_TRANSITION_INPUT_MISSING")
-    statements = [_snapshot_declaration(plan)]
+    from .block_instance_history import instance_attempt_guard, render_instance_attempt
+    guard = instance_attempt_guard(plan, owner)
+    statements = ([guard] if guard else []) + [_snapshot_declaration(plan)]
     if plan.get("apply_initial") is False:
         statements.extend([
             f"if (!({contains})) {{",
@@ -187,10 +189,15 @@ def render_value_dispatch(plan, *, field, owner, condition, effect, arguments, a
     statements.append(f"if (!this.{condition}({arguments})) return;")
     if plan.get("guarded") is True:
         statements.append("if (!" + _changed(plan, field, owner, _SNAPSHOT) + ") return;")
-    statements.extend([
-        f"if (this.{effect}({arguments})) {{",
-        f"    {write}{_SNAPSHOT});",
-        *(["    " + after_success] if after_success else []),
-        "}",
-    ])
+    if guard:
+        statements.extend(render_instance_attempt(plan, owner=owner,
+            action=f"this.{effect}({arguments})", commit=f"{write}{_SNAPSHOT})",
+            after_success=after_success))
+    else:
+        statements.extend([
+            f"if (this.{effect}({arguments})) {{",
+            f"    {write}{_SNAPSHOT});",
+            *(["    " + after_success] if after_success else []),
+            "}",
+        ])
     return "\n".join(statements)

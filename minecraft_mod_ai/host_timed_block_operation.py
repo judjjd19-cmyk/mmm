@@ -49,7 +49,7 @@ REGISTRY_MEMBERS = '''    // MMM:HOST_TIMED_BLOCK_OPERATION_V1
         net.minecraft.server.level.ServerPlayer player;
         net.minecraft.world.item.ItemStack payload;
         String operation;
-        int ticks;
+        long dueTick;
     }
     private static final ThreadLocal<TimedStart> mmmTimedStart = new ThreadLocal<>();
 
@@ -61,7 +61,7 @@ REGISTRY_MEMBERS = '''    // MMM:HOST_TIMED_BLOCK_OPERATION_V1
             if (!effect.getAsBoolean() || reservation.entity == null) return false;
             if (reservation.level.getBlockEntity(reservation.entity.getBlockPos()) != reservation.entity) return false;
             return reservation.entity.commitTimedOperation(reservation.level, reservation.player,
-                reservation.payload, reservation.operation, reservation.ticks);
+                reservation.payload, reservation.operation, reservation.dueTick);
         } finally {
             mmmTimedStart.remove();
         }
@@ -78,12 +78,17 @@ REGISTRY_MEMBERS = '''    // MMM:HOST_TIMED_BLOCK_OPERATION_V1
         if (reservation == null || reservation.entity != null) return false;
         if (!(serverLevel.getBlockEntity(pos) instanceof GeneratedBlockEntity entity)
                 || entity.mmmDueTick >= 0 || entity.mmmCompleting) return false;
+        // Use absolute world game time: unloaded chunks do not pause this
+        // timer, and time while the server is stopped does not count.
+        long now = serverLevel.getGameTime();
+        if (now < 0 || now > Long.MAX_VALUE - (long) ticks) return false;
+        var captured = payload.copy();
         reservation.entity = entity;
         reservation.level = serverLevel;
         reservation.player = player;
-        reservation.payload = payload.copy();
+        reservation.payload = captured;
         reservation.operation = operation;
-        reservation.ticks = ticks;
+        reservation.dueTick = now + (long) ticks;
         return true;
     }
 
@@ -102,12 +107,15 @@ ENTITY_MEMBERS = '''        private long mmmDueTick = -1L;
 
         private boolean commitTimedOperation(net.minecraft.server.level.ServerLevel level,
                 net.minecraft.server.level.ServerPlayer player, net.minecraft.world.item.ItemStack payload,
-                String operation, int ticks) {
-            if (mmmDueTick >= 0 || mmmCompleting) return false;
-            mmmDueTick = Math.addExact(level.getGameTime(), (long) ticks);
+                String operation, long dueTick) {
+            if (mmmDueTick >= 0 || mmmCompleting || dueTick < 0) return false;
+            // Precompute potentially failing values before publishing fields.
+            var actor = player.getUUID();
+            var captured = payload.copy();
+            mmmDueTick = dueTick;
             mmmOperation = operation;
-            mmmActor = player.getUUID();
-            mmmPayload = payload.copy();
+            mmmActor = actor;
+            mmmPayload = captured;
             setChanged();
             return true;
         }

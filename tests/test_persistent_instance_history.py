@@ -91,7 +91,7 @@ public class Registry {
     subprocess.run(["java", "-cp", str(tmp_path), "demo.Registry"], check=True, capture_output=True, text=True)
 
 
-def _dispatch(mode, kind, *, item_types=()):
+def _dispatch(mode, kind, *, item_types=(), after_success=""):
     values, clocks = {}, {}
     inputs = [{"name": "sample", "type": kind, "snapshot_kind": "stable_membership", "item_types": list(item_types)}]
     bind_sampled_history(behavior(), event(), mode, inputs, "matchesBehavior" + "a" * 20, values, clocks)
@@ -100,12 +100,23 @@ def _dispatch(mode, kind, *, item_types=()):
     predicate = (render_value_predicate(transition, field=transition["field"], owner="owner")
                  if transition and not transition["guarded"] else "return allowed;")
     dispatch = render_sampled_dispatch(transition, clock, inputs=["owner", "sample"], condition="matches", effect="apply",
-        arguments="owner, sample", tick="sample", after_success="")
+        arguments="owner, sample", tick="sample", after_success=after_success)
     assert "WeakHashMap" not in dispatch and "InstanceHistory" in dispatch
     return f'''
-        int count; boolean allowed = true, succeeds = true;
+        int count, completions; boolean allowed = true, succeeds = true;
+        boolean failEffect, failCompletion, reenter;
         boolean matches(BlockEntity owner, {kind} sample) {{ {predicate} }}
-        boolean apply(BlockEntity owner, {kind} sample) {{ if (!succeeds) return false; count++; return true; }}
+        boolean apply(BlockEntity owner, {kind} sample) {{
+            if (!succeeds) return false;
+            count++;
+            if (reenter) {{ reenter = false; handle(owner, sample); }}
+            if (failEffect) throw new IllegalStateException("effect failed");
+            return true;
+        }}
+        void publish() {{
+            completions++;
+            if (failCompletion) throw new IllegalStateException("publication failed");
+        }}
         void handle(BlockEntity owner, {kind} sample) {{ {dispatch} }}
 '''
 
@@ -162,4 +173,42 @@ def test_saved_exact_clock_sample_deduplicates_repeated_and_adjacent_values(tmp_
         f.handle(a, 24001L); expect(f.count, 1);
         f.succeeds = false; f.handle(a, 24002L); a = reload(a); f.succeeds = true;
         f.handle(a, 24002L); expect(f.count, 2); f.handle(a, 24002L); expect(f.count, 2);
+    ''')
+
+
+@pytest.mark.parametrize("mode", ["value_change_0", "value_transition_0",
+    "guarded_value_change_0", "guarded_value_transition_0", "on_rising_edge", "once_per_sample_value"])
+@pytest.mark.parametrize("failure", ["failEffect", "failCompletion"])
+def test_uncertain_sample_attempt_is_not_replayed_after_reload(tmp_path, mode, failure):
+    feature = _dispatch(mode, "long", after_success="this.publish();")
+    inputs = [{"name": "sample", "type": "long", "snapshot_kind": "stable_membership", "item_types": []}]
+    key = history_contract(behavior(), event(), mode, inputs)["key"]
+    before = ('f.handle(a, 0L);' if "value_transition" in mode else "")
+    # The committed history must stay at its actual previous value, including
+    # the baseline for non-initial value transitions.
+    _compile(tmp_path, feature, f'''
+        Feature f = new Feature(); GeneratedBlockEntity a = new GeneratedBlockEntity();
+        {before}
+        String old = readInstanceHistory(a, "{key}");
+        f.{failure} = true;
+        try {{ f.handle(a, 1L); throw new AssertionError("expected failure"); }}
+        catch (IllegalStateException expected) {{}}
+        expect(f.count, 1);
+        if (!java.util.Objects.equals(old, readInstanceHistory(a, "{key}")))
+            throw new AssertionError("partial attempt committed history");
+        a = reload(a); f = new Feature();
+        f.handle(a, 1L); f.handle(a, 2L); expect(f.count, 0);
+        GeneratedBlockEntity b = new GeneratedBlockEntity();
+        {"f.handle(b, 0L);" if "value_transition" in mode else ""}
+        f.handle(b, 1L); expect(f.count, 1); expect(f.completions, 1);
+    ''')
+
+
+@pytest.mark.parametrize("mode", ["value_change_0", "on_rising_edge", "once_per_sample_value"])
+def test_reentrant_sample_attempt_is_not_executed_twice(tmp_path, mode):
+    _compile(tmp_path, _dispatch(mode, "long", after_success="this.publish();"), '''
+        Feature f = new Feature(); GeneratedBlockEntity a = new GeneratedBlockEntity();
+        f.reenter = true; f.handle(a, 1L);
+        expect(f.count, 1); expect(f.completions, 1);
+        a = reload(a); f = new Feature(); f.handle(a, 1L); expect(f.count, 0);
     ''')

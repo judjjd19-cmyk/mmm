@@ -1873,6 +1873,7 @@ private static final ThreadLocal<Boolean> $mmmInsideTransaction =
         ThreadLocal.withInitial(() -> Boolean.FALSE);
 private static final ThreadLocal<java.util.Set<String>> $mmmTouchedStates =
         ThreadLocal.withInitial(java.util.HashSet::new);
+private static final ThreadLocal<Throwable> $mmmRollbackCause = new ThreadLocal<>();
 
 private static java.util.List<String> $mmmChangedInvariantFailures(
         java.util.Set<String> touched,
@@ -1911,7 +1912,14 @@ private static void $mmmAtomicStateAction(
         Runnable action
 ) {
     if (Boolean.TRUE.equals($mmmInsideTransaction.get())) {
-        action.run();
+        try {
+            action.run();
+        } catch (RuntimeException | Error failure) {
+            // A caught inner failure must not turn a partial write into a
+            // successful outer transaction.
+            if ($mmmRollbackCause.get() == null) $mmmRollbackCause.set(failure);
+            throw failure;
+        }
         return;
     }
     var previousGlobal = new java.util.HashMap<String, Object>($mmmState);
@@ -1924,8 +1932,14 @@ private static void $mmmAtomicStateAction(
             ? null : new java.util.HashMap<String, Object>(context);
     $mmmInsideTransaction.set(Boolean.TRUE);
     $mmmTouchedStates.get().clear();
+    $mmmRollbackCause.remove();
     try {
         action.run();
+        Throwable nestedFailure = $mmmRollbackCause.get();
+        if (nestedFailure != null) {
+            throw new IllegalStateException("STRUCTURED_STATE_TRANSACTION_ROLLBACK_ONLY: "
+                    + operation, nestedFailure);
+        }
         var failures = $mmmChangedInvariantFailures($mmmTouchedStates.get(), context);
         if (!failures.isEmpty()) {
             throw new IllegalStateException(
@@ -1952,6 +1966,7 @@ private static void $mmmAtomicStateAction(
     } finally {
         $mmmInsideTransaction.remove();
         $mmmTouchedStates.remove();
+        $mmmRollbackCause.remove();
     }
 }
 

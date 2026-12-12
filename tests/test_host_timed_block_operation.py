@@ -106,3 +106,14 @@ def test_dispatch_preserves_guard_and_transaction():
     assert body.index('matchesBehaviorX') < body.index(call)
     assert body.count('applyBehaviorX(') == 1
     assert 'if (!' + call + ')' in body
+
+
+def test_timed_reservation_preflights_absolute_deadline_and_stale_owner():
+    from minecraft_mod_ai.host_timed_block_operation import ENTITY_MEMBERS, REGISTRY_MEMBERS
+    source = mold()
+    assert "now > Long.MAX_VALUE - (long) ticks" in REGISTRY_MEMBERS
+    assert "reservation.dueTick = now + (long) ticks;" in REGISTRY_MEMBERS
+    assert "mmmDueTick = dueTick;" in ENTITY_MEMBERS
+    assert "serverLevel.getGameTime() < entity.mmmDueTick" in ENTITY_MEMBERS
+    ticker = source.index("private static void tickInstance(")
+    assert source.index("serverLevel.getBlockEntity(pos) != entity", ticker) < source.index("tickTimedOperation(level, pos, state, entity);", ticker)

@@ -55,9 +55,11 @@ def _registry_members(count):
 def _instance_method(count, timed):
     invoke = "        private static void tickInstance(net.minecraft.world.level.Level level, BlockPos pos,\n                BlockState state, GeneratedBlockEntity entity) {\n"
     invoke += "            if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel)) return;\n"
+    invoke += "            if (serverLevel.getBlockEntity(pos) != entity) return;\n"
     if timed:
         invoke += "            tickTimedOperation(level, pos, state, entity);\n"
-    invoke += "            if (serverLevel.getBlockEntity(pos) != entity) return;\n            BlockState actual = serverLevel.getBlockState(pos);\n"
+        invoke += "            if (serverLevel.getBlockEntity(pos) != entity) return;\n"
+    invoke += "            BlockState actual = serverLevel.getBlockState(pos);\n"
     for i in range(count):
         block = "BLOCK" if count == 1 else "BLOCK_" + str(i)
         invoke += (f"            if (actual.getBlock() == {block}) {{\n"

@@ -1,7 +1,8 @@
 """Compile sampled activation storage and dispatch from the exact callback ABI."""
 from __future__ import annotations
 
-from .block_instance_history import history_contract, instance_access
+from .block_instance_history import (history_contract, instance_access, instance_attempt_guard,
+                                     render_instance_attempt)
 from .block_instance_tick_abi import is_block_instance_tick
 from .sampled_value_transition import history_field_name, render_history_field, render_value_dispatch, resolve_activation
 
@@ -56,11 +57,21 @@ def render_clock_dispatch(plan, *, owner, condition, effect, arguments, inputs, 
         if tick is None or tick not in inputs:
             raise ValueError("CALLBACK_CYCLIC_TIME_BINDING_NOT_IN_HANDLER")
         applied, write, _ = _clock_access(plan, owner, tick)
-        return (f"if (!({active})) return;\nif ({applied}) return;\n"
-                f"if ({action}) {{\n    {write};\n" + completed + "}")
+        prefix = f"if (!({active})) return;\nif ({applied}) return;\n"
+        guard = instance_attempt_guard(plan, owner)
+        if guard:
+            return guard + "\n" + prefix + "\n".join(render_instance_attempt(
+                plan, owner=owner, action=action, commit=write, after_success=after_success))
+        return prefix + f"if ({action}) {{\n    {write};\n" + completed + "}"
     applied, write, clear = _clock_access(plan, owner, None)
-    return (f"if (!({active})) {{\n    {clear};\n    return;\n}}\n"
-            f"if (!({applied}) && {action}) {{\n    {write};\n" + completed + "}")
+    prefix = f"if (!({active})) {{\n    {clear};\n    return;\n}}\n"
+    guard = instance_attempt_guard(plan, owner)
+    if guard:
+        lines = render_instance_attempt(plan, owner=owner, action=action, commit=write,
+                                        after_success=after_success)
+        return (guard + "\n" + prefix + f"if (!({applied})) {{\n"
+                + "\n".join("    " + line for line in lines) + "\n}")
+    return prefix + f"if (!({applied}) && {action}) {{\n    {write};\n" + completed + "}"
 
 
 def render_sampled_dispatch(transition, history, *, inputs, condition, effect, arguments, tick, after_success):

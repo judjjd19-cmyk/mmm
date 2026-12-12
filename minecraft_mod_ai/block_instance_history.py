@@ -104,3 +104,39 @@ def instance_access(storage, owner):
     return (f"{registry}.readInstanceHistory({args})",
             f"{registry}.writeInstanceHistory({args}, ",
             f"{registry}.clearInstanceHistory({args})")
+
+
+def _attempt_access(plan, owner):
+    """Separate uncertainty from the last committed observation."""
+    storage = plan.get("instance_history")
+    if not storage:
+        return None
+    key = hashlib.sha256(("mmm/block-instance-attempt-v1:" + storage["key"]).encode()).hexdigest()
+    return instance_access({**storage, "key": key}, owner)
+
+
+def instance_attempt_guard(plan, owner):
+    attempt = _attempt_access(plan, owner)
+    return f"if ({attempt[0]} != null) return;" if attempt else ""
+
+
+def render_instance_attempt(plan, *, owner, action, commit, after_success=""):
+    """Persist in-flight before external effects; never replay an uncertain attempt.
+
+    A normal false receipt retains the existing clean-rejection retry contract.
+    An exception (including completion publication failure) leaves a durable
+    pending marker. This is not rollback of external Minecraft mutations or a
+    disk-flush guarantee. Recovery must reconcile the actual game state.
+    """
+    attempt = _attempt_access(plan, owner)
+    if not attempt:
+        raise ValueError("BLOCK_INSTANCE_ATTEMPT_STORAGE_REQUIRED")
+    _, write, clear = attempt
+    return [
+        f'{write}"pending");',
+        f"if ({action}) {{",
+        *("    " + line for line in after_success.splitlines()),
+        f"    {commit};",
+        "}",
+        f"{clear};",
+    ]
