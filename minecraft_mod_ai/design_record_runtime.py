@@ -1076,7 +1076,9 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         for record in pair_records:
             key = (record["relation_type"], record["source_id"], record["target_id"])
             candidates.setdefault(key, record)
-    from .content_relation_adjudication import add_block_entity_host_candidates, review_source_edges
+    from .content_relation_adjudication import (
+        add_block_entity_host_candidates, review_source_edges, recover_missing_physical_hosts,
+    )
     proposals = add_block_entity_host_candidates(candidates.values(), entity_by_id)
     pairs = {(row["source_id"], row["target_id"]) for row in proposals}
     selected_contexts = {
@@ -1089,6 +1091,11 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         entities=entity_by_id, pair_contexts=selected_contexts,
         progress=progress, checkpoint=safe_checkpoint,
     )
+    audited, contracts = recover_missing_physical_hosts(
+        router, template, normalized, audited, proposals, entities=entity_by_id,
+        pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint)
+    normalized = {**normalized, "_relation_candidates": list(proposals),
+                  "_physical_host_contracts": contracts}
     for record in audited:
         key = _record_key(record)
         if key not in seen:
@@ -1186,6 +1193,8 @@ def run_record_template(
         "records": records,
         "reason": "" if records else "No applicable records in the supplied context.",
         "evidence_refs": _evidence_refs(normalized, allowed_refs),
+        **({key: normalized[key] for key in ("_relation_candidates", "_physical_host_contracts")
+            if key in normalized} if identifier == "design/content_relation" else {}),
     }
 
 

@@ -240,20 +240,24 @@ def materialized_timer_owners(context):
         # Validate the COMPLETE deterministic mold, not an isolated marker.
         package, _, cls = path.removeprefix("src/main/java/").removesuffix(".java").replace("/", ".").rpartition(".")
         match = re.search(r'Identifier\.fromNamespaceAndPath\("([a-z0-9_.-]+)", "([a-z0-9_.-]+)"\)', source)
-        bound = re.search(r'Bound block was not registered: ([a-z0-9_.-]+):([a-z0-9_.-]+)"', source)
-        registry = re.search(r'\n        ([\w.]+)\.initialize\(\);\n        if \(BLOCK == null\)', source)
-        if not match or not bound or match[1] != bound[1]:
+        bound = re.findall(r'Bound block was not registered: ([a-z0-9_.-]+):([a-z0-9_.-]+)"', source)
+        registry = re.search(r'\n        ([\w.]+)\.initialize\(\);\n        if \(BLOCK(?:_[0-9]+)? == null\)', source)
+        if not match or not bound or any(match[1] != namespace for namespace, _ in bound):
             continue
         from .host_block_entity_shell import basic_block_entity_candidate_contract
         version = str(context.get("target", {}).get("minecraft_version") or "26.2")
         expected = basic_block_entity_candidate_contract(package_name=package, class_name=cls,
             mod_id=match[1], subject=match[2], minecraft_version=version,
-            bound_block_subject=bound[2], bound_registry_owner=registry[1] if registry else None)
+            bound_block_subject=bound[0][1] if len(bound) == 1 else None,
+            bound_block_subjects=tuple(subject for _, subject in bound) if len(bound) > 1 else (),
+            bound_registry_owner=registry[1] if registry else None)
         if expected["render_mold"] != source:
             continue
         owner = package + "." + cls
         result[owner] = {"owner": owner, "path": path, "sha256": page["source_sha256"],
-                         "block_id": bound[1] + ":" + bound[2], "entity_id": match[2]}
+                         **({"block_id": bound[0][0] + ":" + bound[0][1]} if len(bound) == 1 else
+                            {"block_ids": [namespace + ":" + subject for namespace, subject in bound]}),
+                         "entity_id": match[2]}
     return result
 
 

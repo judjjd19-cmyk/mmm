@@ -27,6 +27,7 @@ def basic_block_entity_candidate_contract(
     minecraft_version: str,
     bound_block_subject: str | None = None,
     bound_registry_owner: str | None = None,
+    bound_block_subjects: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Generate an actual baseline registered block entity, with no AI calls."""
     if not _JAVA_FQCN.fullmatch(package_name) or not _JAVA_CLASS.fullmatch(class_name):
@@ -35,11 +36,17 @@ def basic_block_entity_candidate_contract(
         raise ValueError("HOST_BLOCK_ENTITY_REGISTRY_IDENTITY_INVALID")
     if not re.fullmatch(r"26\.(?:1|2)(?:\.[0-9]+)?", minecraft_version):
         raise ValueError("HOST_BLOCK_ENTITY_UNREVIEWED_API_EPOCH")
+    if bound_block_subjects:
+        if (bound_block_subject is not None or len(bound_block_subjects) < 2
+                or len(set(bound_block_subjects)) != len(bound_block_subjects)
+                or tuple(sorted(bound_block_subjects)) != tuple(bound_block_subjects)
+                or any(not _REGISTRY_PART.fullmatch(value) for value in bound_block_subjects)):
+            raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
     if bound_block_subject is not None and not _REGISTRY_PART.fullmatch(bound_block_subject):
         raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
     if bound_registry_owner is not None and not _JAVA_FQCN.fullmatch(bound_registry_owner):
         raise ValueError("HOST_BLOCK_ENTITY_BOUND_REGISTRY_OWNER_INVALID")
-    if bound_registry_owner is not None and bound_block_subject is None:
+    if bound_registry_owner is not None and bound_block_subject is None and not bound_block_subjects:
         raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
     # Do not derive behavior from prose. Only the exact approved registry
     # namespace/path is injected, and the host owns all source code.
@@ -141,13 +148,40 @@ public final class {class_name} implements ModInitializer {{
 """
         source = source.replace("    @Override\n    public void onInitialize()", 
                                 method + "    @Override\n    public void onInitialize()", 1)
-    if bound_block_subject is not None:
+    if bound_block_subjects:
+        from .block_entity_owner_binding import bound_block_factory_method
+        # Each exact registry job calls its own factory. No ordering or name
+        # resemblance decides which instances are valid for the type.
+        fields = ["BLOCK_" + str(i) for i in range(len(bound_block_subjects))]
+        source = source.replace("    public static Block BLOCK;", "\n".join(
+            "    public static Block " + field + ";" for field in fields), 1)
+        start = source.index("        ResourceKey<Block> blockKey =")
+        end = source.index("        TYPE = Registry.register(", start)
+        checks = (["        " + bound_registry_owner + ".initialize();"] if bound_registry_owner else [])
+        checks += [f'        if ({field} == null) throw new IllegalStateException("Bound block was not registered: {mod_id}:{subject_id}");'
+                   for field, subject_id in zip(fields, bound_block_subjects, strict=True)]
+        source = source[:start] + "\n".join(checks) + "\n" + source[end:]
+        source = source.replace("GeneratedBlockEntity::new, BLOCK).build()",
+                                "GeneratedBlockEntity::new, " + ", ".join(fields) + ").build()", 1)
+        methods = []
+        for field, subject_id in zip(fields, bound_block_subjects, strict=True):
+            method = bound_block_factory_method(bound_block_subjects, subject_id)
+            methods.append(f"""    public static Block {method}(BlockBehaviour.Properties properties) {{
+        if ({field} != null) throw new IllegalStateException("Bound block constructed twice");
+        {field} = new GeneratedBlock(properties);
+        return {field};
+    }}
+
+""")
+        source = source.replace("    @Override\n    public void onInitialize()",
+                                "".join(methods) + "    @Override\n    public void onInitialize()", 1)
+    if bound_block_subject is not None or bound_block_subjects:
         from .host_timed_block_operation import extend_timed_block_entity
         source = extend_timed_block_entity(source)
     return {
         "render_mold": source,
         "slots": [],
-        "capability": ("basic_block_entity_with_bound_block" if bound_block_subject is not None
+        "capability": ("basic_block_entity_with_bound_block" if bound_block_subject is not None or bound_block_subjects
                        else "basic_block_entity_with_owned_block"),
         "entrypoint": package_name + "." + class_name,
     }

@@ -11,7 +11,7 @@ import json
 from copy import deepcopy
 
 RESOURCE_KINDS = frozenset({"crafting_recipe", "smelting_recipe", "registry_tag"})
-AUDIT_VERSION = "mmm/content-edge-adjudication-v3"
+AUDIT_VERSION = "mmm/content-edge-adjudication-v4"
 
 
 def _digest(value):
@@ -22,7 +22,9 @@ def _digest(value):
 def audit_identity(design):
     return _digest({"version": AUDIT_VERSION,
                     "entities": design.get("_content_entities", []),
-                    "relations": design.get("_content_relations", [])})
+                    "relations": design.get("_content_relations", []),
+                    "candidate_edges": design.get("_relation_candidates", []),
+                    "physical_hosts": design.get("_physical_host_contracts", {})})
 
 
 def _physical_host_edge(edge, entities):
@@ -57,7 +59,7 @@ def needs_relation_audit(design):
                 if isinstance(e, dict) and "entity_id" in e}
     ordinary = [e for e in design.get("_content_relations", ())
                 if entities.get(e.get("source_id"), {}).get("kind") not in RESOURCE_KINDS]
-    candidates = add_block_entity_host_candidates(ordinary, entities)
+    candidates = add_block_entity_host_candidates([*ordinary, *design.get("_relation_candidates", ())], entities)
     return bool(candidates and design.get("_relation_audit") != audit_identity(design))
 
 
@@ -77,8 +79,8 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     if not candidates:
         return []
     # Evaluate physical host binding on its own focused page. A block
-    # entity has a single supported host in the current factory contract.
-    # Do not bury this choice in dozens of unrelated loot/UI/dependency edges.
+    # entity type can have multiple distinct registered host blocks.
+    # Keep physical attachment separate from unrelated dependency edges.
     host_groups = {}
     ordinary = []
     for edge in candidates:
@@ -115,7 +117,8 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         transfer = edge["relation_type"] in {"drops", "runtime_item_output"}
         native = {"block": "block_break", "entity": "entity_death"}.get(source_entity["kind"])
         events = ([native, "runtime_item_output"] if transfer and native
-                  else [] if transfer else ["accepted"])
+                  else [] if transfer else ["physical_attachment", "accepted"]
+                  if physical_host_page else ["accepted"])
         selected = {"not_required": None}
         for row in evidence:
             identity = _digest({k: v for k, v in row.items() if k != "id"})
@@ -133,7 +136,7 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
             entity_catalog[endpoint] = {key: entity[key] for key in (
                 "entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
                 if key in entity}
-        contexts = context.get("design_contexts", [])
+        contexts = [] if physical_host_page else context.get("design_contexts", [])
         context_hashes = []
         for item in contexts:
             identity = _digest(item)
@@ -153,6 +156,18 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         return []
     schema = {"type": "object", "properties": properties,
               "required": list(properties), "additionalProperties": False}
+    # Constrained output size is not an input-complexity bound. Keep the
+    # second semantic review small even when a large enum can fit the model
+    # context; no evidence is truncated or discarded by page splitting.
+    selector_context = {"edge_adjudication": payload, "entities": entity_catalog,
+                        "evidence_catalog": evidence_catalog, "design_context_catalog": context_catalog}
+    input_bytes = len(json.dumps(selector_context, ensure_ascii=False).encode("utf-8"))
+    if len(candidates) > 1 and input_bytes > 16000:
+        mid = len(candidates) // 2
+        return [*review_source_edges(router, template, normalized, candidates[:mid],
+                    entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint),
+                *review_source_edges(router, template, normalized, candidates[mid:],
+                    entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)]
     # Batch independent candidate decisions across sources. Split before
     # inference using the decoder's existing atomic budget, rather than
     # inventing a fixed maximum number of relations or truncating witnesses.
@@ -168,14 +183,15 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     try:
         result = _relation_selector(
             router, template, normalized, selector_id=AUDIT_VERSION,
-            selector_context={"edge_adjudication": payload, "entities": entity_catalog,
-                              "evidence_catalog": evidence_catalog, "design_context_catalog": context_catalog},
+            selector_context=selector_context,
             response_schema=schema,
             progress=progress, checkpoint=checkpoint,
             instruction=((
                 "This page only resolves the existing physical host block of one block entity. "
-                "Use the declared endpoint roles and original evidence. Accept at most one "
-                "actual attachment; reject incidental prerequisites and unrelated blocks. "
+                "Use the declared endpoint roles and original evidence. Choose physical_attachment "
+                "for EACH existing block whose instances physically create this same block entity "
+                "type. Multiple alternative block variants may share a type. Do not use accepted "
+                "for a multi-host type. Reject incidental prerequisites and unrelated blocks. "
                 "If no existing block is the physical host, reject every candidate. "
                 if physical_host_page else "") + (
                 "Independently evaluate each proposed directed relation against the exact "
@@ -220,16 +236,105 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
                 if k not in {"transfer_evidence", "relation_evidence"}}
         proof = {"requirement_id": witness["requirement_id"],
                  "source_clause": witness["text"]}
-        if event != "accepted":
+        if event not in {"accepted", "physical_attachment"}:
             edge["relation_type"] = "runtime_item_output" if event == "runtime_item_output" else "drops"
             edge["transfer_evidence"] = {"event": event, **proof}
         edge["relation_evidence"] = {"contract": AUDIT_VERSION, **proof}
+        if event == "physical_attachment":
+            edge["relation_evidence"]["attachment"] = "physical_block_entity_host"
         output[(edge["relation_type"], edge["source_id"], edge["target_id"])] = edge
-    if physical_host_page and len(output) > 1:
+    if physical_host_page and len(output) > 1 and not all(
+            row["relation_evidence"].get("attachment") == "physical_block_entity_host"
+            for row in output.values()):
         raise ValueError("BLOCK_ENTITY_ATTACHMENT_AMBIGUOUS: " + candidates[0]["source_id"])
     print("CONTENT_RELATION_ADJUDICATION:", "proposed=", len(candidates),
           "accepted=", len(output), flush=True)
     return list(output.values())
+
+
+def recover_missing_physical_hosts(router, template, normalized, accepted, candidates, *,
+                                   entities, pair_contexts, progress=None, checkpoint=None):
+    """Recover a missing physical owner with a separate closed host-set decision.
+
+    A negative generic relation audit is not authority to register a detached
+    extra block. The host supplies real registry IDs and the approved roles,
+    and preserves an exact owned witness for each accepted attachment. If no
+    planned block is its host, the separate owned-block decision is explicit.
+    """
+    from .design_record_runtime import _relation_selector, _item_transfer_evidence
+    from jsonschema import Draft202012Validator
+
+    groups = {}
+    for edge in candidates:
+        if _physical_host_edge(edge, entities):
+            groups.setdefault(edge["source_id"], []).append(edge)
+    result = list(accepted)
+    contracts = {}
+    for source, edges in sorted(groups.items()):
+        blocks = sorted({edge["target_id"] for edge in edges})
+        selected = [row for row in result if row["source_id"] == source
+                    and _physical_host_edge(row, entities)]
+        if selected:
+            contracts[source] = {"mode": "existing_blocks",
+                                 "blocks": sorted(row["target_id"] for row in selected)}
+            continue
+        entity = entities[source]
+        # The semantic choice does not need the repeated unrelated worksheet
+        # catalog or a cross-product of witness IDs and relation labels.
+        evidence = {}
+        for target in blocks:
+            pair = pair_contexts[(source, target)]
+            for witness in _item_transfer_evidence(normalized, pair):
+                rid = witness["requirement_id"]
+                if rid in entity.get("requirement_refs", ()):
+                    evidence.setdefault((rid, witness["text"]), witness)
+        # Prefer exact approved role/obligation records attached to this type.
+        # A witness is copied from existing records, never generated as text.
+        refs = [rid for rid in entity.get("requirement_refs", ())
+                if any(key[0] == rid for key in evidence)]
+        for rid in refs:
+            for value in [entity.get("role"), *entity.get("implementation_obligations", ())]:
+                if isinstance(value, str) and value.strip():
+                    evidence.setdefault((rid, value), {"requirement_id": rid, "text": value})
+        witnesses = {"w" + str(i): row for i, row in enumerate(evidence.values())}
+        if not witnesses:
+            # Legacy direct graph callers can lack owned requirement refs.
+            # They have no authority to invent a physical relation.
+            raise ValueError("BLOCK_ENTITY_HOST_EVIDENCE_REQUIRED: " + source)
+        fields = {"mode": {"type": "string", "enum": ["existing_blocks", "owned_block", "unresolved"]},
+                  "blocks": {"type": "array", "items": {"type": "string", "enum": blocks},
+                             "uniqueItems": True, "maxItems": len(blocks)},
+                  "witness": {"type": "string", "enum": list(witnesses)}}
+        schema = {"type": "object", "properties": fields, "required": list(fields),
+                  "additionalProperties": False}
+        role_keys = ("entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
+        choice = _relation_selector(router, template, normalized,
+            selector_id=AUDIT_VERSION + ":physical-host-set:" + source,
+            selector_context={"physical_host_selection": {"type": {k: entity[k] for k in role_keys if k in entity},
+                "candidate_blocks": [{k: entities[target][k] for k in role_keys if k in entities[target]}
+                                     for target in blocks], "witnesses": witnesses}},
+            response_schema=schema, progress=progress, checkpoint=checkpoint,
+            instruction=("Resolve the actual registered host set of this placed block entity type. "
+                         "Select existing_blocks and ALL candidate blocks whose instances use this type. "
+                         "Alternative block variants may share the same type. Select owned_block only "
+                         "if its approved role really requires a separate physical block, not a state "
+                         "object attached to an existing planned block. Select unresolved if evidence "
+                         "is insufficient. The witness identifies an existing approved type obligation. "
+                         "Do not invent an entity, block, or Java code."))
+        Draft202012Validator(schema).validate(choice)
+        mode, hosts = choice["mode"], sorted(choice["blocks"])
+        if mode == "unresolved" or (mode == "existing_blocks") != bool(hosts):
+            raise ValueError("BLOCK_ENTITY_HOST_SET_UNRESOLVED: " + source)
+        witness = witnesses[choice["witness"]]
+        proof = {"contract": AUDIT_VERSION, "requirement_id": witness["requirement_id"],
+                 "source_clause": witness["text"], "attachment": "physical_block_entity_host"}
+        contracts[source] = {"mode": mode, "blocks": hosts,
+                             "requirement_id": proof["requirement_id"], "source_clause": proof["source_clause"]}
+        for target in hosts:
+            result.append({"source_id": source, "target_id": target, "relation_type": "requires",
+                           "relation_evidence": deepcopy(proof)})
+        print("CONTENT_PHYSICAL_HOST_SET_RECOVERED: " + source + " " + json.dumps(hosts), flush=True)
+    return result, contracts
 
 
 def restore_saved_content_relations(router, plan):
@@ -279,7 +384,10 @@ def restore_saved_content_relations(router, plan):
                   "requirements": list(requirements.values()), "design_contexts": []}
     resource, groups = [], {}
     pair_contexts = {}
-    for edge in add_block_entity_host_candidates(design["_content_relations"], entities):
+    candidates_by_id = {(row["source_id"], row["target_id"], row["relation_type"]): row
+                        for row in [*design.get("_relation_candidates", ()), *design["_content_relations"]]}
+    candidates = add_block_entity_host_candidates(candidates_by_id.values(), entities)
+    for edge in candidates:
         source, target = edge["source_id"], edge["target_id"]
         if entities[source]["kind"] in RESOURCE_KINDS:
             resource.append(edge)
@@ -317,6 +425,12 @@ def restore_saved_content_relations(router, plan):
     accepted = [edge for page in deterministic_model_map(router, tuple(groups), audit,
                 role="planner", thread_name_prefix="saved-relation-audit") for edge in page]
 
+    accepted, contracts = recover_missing_physical_hosts(router, template, normalized,
+        accepted, candidates, entities=entities, pair_contexts=pair_contexts,
+        progress=progress, checkpoint=persist)
+    design["_physical_host_contracts"] = contracts
+    design["_relation_candidates"] = [deepcopy(row) for row in candidates
+        if entities[row["source_id"]]["kind"] not in RESOURCE_KINDS]
     capabilities = {eid: fact_type_for_content_kind(row["kind"]) for eid, row in entities.items()}
     # Generate the old relation projection into clean dummy modules. Remove
     # precisely those fact IDs and config values; preserve any independent

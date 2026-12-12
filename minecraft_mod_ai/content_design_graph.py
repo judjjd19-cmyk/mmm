@@ -600,7 +600,13 @@ def _lower_content_relations(modules, facts, relations, capabilities):
                     fact_type=FactType.CONTENT_RELATION,
                     subject=source,
                     object=target,
-                    value={"relation": rel_type},
+                    value={"relation": rel_type, **(
+                        {"relation_evidence": dict(edge["relation_evidence"])}
+                        if (rel_type == "requires" and src_cap == FactType.BLOCK_ENTITY_EXISTS
+                            and tgt_cap == FactType.BLOCK_EXISTS
+                            and isinstance(edge.get("relation_evidence"), Mapping)
+                            and edge["relation_evidence"].get("attachment") == "physical_block_entity_host")
+                        else {})},
                     provenance=FactProvenance.DESIGN,
                     parent_requirement=edge["parent_requirement"],
                 )
@@ -978,15 +984,21 @@ def compile_content_graph(
         if checkpoint is not None:
             checkpoint(binding, accepted)
 
+    relation_metadata = {}
+
     def records(identifier, context):
-        return run_record_template(
+        batch = run_record_template(
             router,
             identifier,
             context=context,
             allowed_refs=(),
             progress=progress,
             checkpoint=save,
-        )["records"]
+        )
+        if identifier == "design/content_relation":
+            relation_metadata.update({key: deepcopy(batch[key]) for key in (
+                "_relation_candidates", "_physical_host_contracts") if key in batch})
+        return batch["records"]
 
     # First discover nodes for each requirement; then bind edges against the complete host graph.
     owned = []
@@ -1851,6 +1863,7 @@ def compile_content_graph(
            if request_requirements else {}),
         **({"_content_requirements": content_requirements} if content_requirements else {}),
         "_content_relations": relations,
+        **relation_metadata,
         "_research_facts": research_facts,
         "_mod_id": effective_mod_id,
     }

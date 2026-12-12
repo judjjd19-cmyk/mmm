@@ -4,40 +4,59 @@ from __future__ import annotations
 import re
 
 
-def resolve_block_entity_owners(facts):
-    """Bind a block entity to an explicit single block dependency.
+def resolve_block_entity_host_sets(facts):
+    """Resolve a type's exact physical host set, preserving legacy single edges.
 
-    Keep the original registry ID of the block and the independent type ID.
-    No names, source prompts or display-name similarity participate.
-    An ambiguous attachment is not automatically resolved to the first block.
+    Multiple hosts require explicit physical-attachment receipts on ALL edges.
+    One block cannot belong to two competing entity factories.
     """
     from .implementation_fact import FactType
     blocks = {f.subject for f in facts if f.fact_type == FactType.BLOCK_EXISTS}
     entities = {f.subject for f in facts if f.fact_type == FactType.BLOCK_ENTITY_EXISTS}
     candidates = {}
+    proofs = {}
     for fact in facts:
         if (fact.fact_type != FactType.CONTENT_RELATION or fact.subject not in entities
                 or fact.object not in blocks or not isinstance(fact.value, dict)
                 or fact.value.get("relation") not in {"requires", "attached_to"}):
             continue
         candidates.setdefault(fact.subject, set()).add(fact.object)
+        proof = fact.value.get("relation_evidence")
+        if (isinstance(proof, dict) and proof.get("contract") == "mmm/content-edge-adjudication-v4"
+                and proof.get("attachment") == "physical_block_entity_host"
+                and isinstance(proof.get("source_clause"), str) and proof["source_clause"].strip()):
+            proofs.setdefault(fact.subject, set()).add(fact.object)
     result = {}
     reverse = {}
     for entity, attached in sorted(candidates.items()):
-        if len(attached) != 1:
+        if len(attached) > 1 and proofs.get(entity) != attached:
             raise ValueError("BLOCK_ENTITY_ATTACHMENT_AMBIGUOUS: " + entity)
-        block = next(iter(attached))
-        if block in reverse and reverse[block] != entity:
-            raise ValueError("BLOCK_ENTITY_BLOCK_FACTORY_CONFLICT: " + block)
-        result[entity] = block
-        reverse[block] = entity
+        for block in sorted(attached):
+            if block in reverse and reverse[block] != entity:
+                raise ValueError("BLOCK_ENTITY_BLOCK_FACTORY_CONFLICT: " + block)
+            reverse[block] = entity
+        result[entity] = tuple(sorted(attached))
     return result
+
+
+def resolve_block_entity_owners(facts):
+    """Compatibility adapter for legacy callers expecting one block per type."""
+    sets = resolve_block_entity_host_sets(facts)
+    if any(len(hosts) != 1 for hosts in sets.values()):
+        raise ValueError("BLOCK_ENTITY_MULTIPLE_HOSTS_REQUIRE_SET_API")
+    return {owner: hosts[0] for owner, hosts in sets.items()}
+
+
+def bound_block_factory_method(hosts, subject):
+    if subject not in hosts or len(hosts) != len(set(hosts)) or tuple(sorted(hosts)) != tuple(hosts):
+        raise ValueError("BLOCK_ENTITY_BOUND_FACTORY_OWNER_INVALID")
+    return "createBoundBlock" if len(hosts) == 1 else "createBoundBlock" + str(hosts.index(subject))
 
 
 def lower_bound_block_factory(rendered, java_constant, factory):
     """Replace only the approved block constructor, keeping BlockItem and ID."""
     if (not isinstance(factory, str)
-            or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+\.createBoundBlock", factory)
+            or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+\.createBoundBlock(?:[0-9]+)?", factory)
             or not isinstance(java_constant, str)
             or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", java_constant)):
         raise ValueError("BLOCK_ENTITY_BOUND_FACTORY_INVALID")

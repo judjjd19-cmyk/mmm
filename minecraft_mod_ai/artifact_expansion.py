@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Fail-closed lowering of atomic PromptFacts into concrete ArtifactJobs."""
 
+import json
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -196,6 +197,7 @@ def _canonical_candidate_inputs(
     parent_requirement: str = "",
     source_presentation: bool = False,
     bound_block_subject: str | None = None,
+    bound_block_subjects: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Build the persisted host-owned input contract for a generator candidate."""
 
@@ -335,8 +337,9 @@ def _canonical_candidate_inputs(
             subject=subject,
             minecraft_version=minecraft_version,
             bound_block_subject=bound_block_subject,
+            bound_block_subjects=bound_block_subjects,
             bound_registry_owner=(package_name + ".registry.ModBlocks"
-                                  if bound_block_subject is not None else None),
+                                  if bound_block_subject is not None or bound_block_subjects else None),
         )
     if screen_contract:
         bindings["host_screen_capability"] = screen_contract["capability"]
@@ -347,6 +350,8 @@ def _canonical_candidate_inputs(
         if bound_block_subject is not None:
             bindings["bound_block_subject"] = bound_block_subject
             bindings["bound_block_factory"] = block_entity_contract["entrypoint"] + ".createBoundBlock"
+        if bound_block_subjects:
+            bindings["bound_block_subjects_json"] = json.dumps(list(bound_block_subjects))
     host_contract = screen_contract or block_entity_contract
     spec = {
         "leaf_id": canonical_leaf,
@@ -563,9 +568,9 @@ def expand_facts_to_jobs(
     # Resolve actual typed graph endpoints, never the prompt, class-name
     # resemblance or a guessed registry ID. One block cannot be constructed
     # by two independent block-entity factories.
-    from .block_entity_owner_binding import resolve_block_entity_owners
-    entity_to_block = resolve_block_entity_owners(facts) if minecraft_version.startswith("26.") else {}
-    block_to_entity = {block: entity for entity, block in entity_to_block.items()}
+    from .block_entity_owner_binding import resolve_block_entity_host_sets, bound_block_factory_method
+    entity_to_blocks = resolve_block_entity_host_sets(facts) if minecraft_version.startswith("26.") else {}
+    block_to_entity = {block: entity for entity, blocks in entity_to_blocks.items() for block in blocks}
 
     # One loot table belongs to one registered owner, not one edge. Validate
     # every atomic fact before any owner-level job is constructed, so an
@@ -690,8 +695,12 @@ def expand_facts_to_jobs(
                         subject=subject,
                         minecraft_version=minecraft_version,
                         context_id=version_context.context_id,
-                        bound_block_subject=(entity_to_block.get(subject)
-                            if canonical_leaf == "minecraft/block_entity/registry" else None),
+                        bound_block_subject=(entity_to_blocks[subject][0]
+                            if canonical_leaf == "minecraft/block_entity/registry"
+                            and len(entity_to_blocks.get(subject, ())) == 1 else None),
+                        bound_block_subjects=(entity_to_blocks[subject]
+                            if canonical_leaf == "minecraft/block_entity/registry"
+                            and len(entity_to_blocks.get(subject, ())) > 1 else ()),
                     ),
                 }
                 
@@ -797,7 +806,8 @@ def expand_facts_to_jobs(
             if template_id == "fabric/block/register_basic" and subject in block_to_entity:
                 entity_owner = block_to_entity[subject]
                 port_name = entity_owner + ".block_entity_registry_artifact"
-                factory = package_name + ".generated." + _java_type_name(entity_owner) + "Registry.createBoundBlock"
+                factory = (package_name + ".generated." + _java_type_name(entity_owner) + "Registry."
+                           + bound_block_factory_method(entity_to_blocks[entity_owner], subject))
                 deterministic_inputs["bound_block_factory"] = factory
                 requires.append(port_name)
                 required_types[port_name] = {"kind": "GENERIC", "target_type": "code_fragment"}
