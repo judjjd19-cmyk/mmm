@@ -469,3 +469,65 @@ def test_pinned_runtime_observation_is_not_promoted():
     result = reconcile_behavior_state(BindingRouter(), p)
     assert result.request_scope["behavior_requirements"][0]["runtime_state_reads"] == ["credits"]
     assert result.request_scope["behavior_requirements"][0]["state_reads"] == []
+
+
+
+def test_legacy_scope_placeholder_with_writer_materializes_concrete_block_field():
+    ref = "supported_owner_scope.work_progress"
+    original = plan(reads=[ref], writes=[ref])
+    router = BindingRouter([{"owner": "block"}, {"type": "int"},
+                            {"unit": "steps"}, {"default": "0"}, {"domain": "nonnegative"}])
+    result = reconcile_behavior_state(router, original)
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["state_reads"] == row["state_writes"] == ["work_progress"]
+    assert result.structured_sections["state_model"]["specification"]["variables"][-1] == {
+        "name": "work_progress", "owner": "block", "type": "int",
+        "unit": "steps", "default": "0", "domain": "nonnegative"}
+    assert original.request_scope["behavior_requirements"][0]["state_reads"] == [ref]
+    assert reconcile_behavior_state(BindingRouter(), result).to_dict() == result.to_dict()
+
+
+def test_saved_placeholder_writer_is_reopened_without_losing_readers():
+    ref = "supported_owner_scope.work_progress"
+    original = plan()
+    behavior = original.request_scope["behavior_requirements"][0]
+    behavior.update(runtime_state_reads=[ref], runtime_state_writes=[ref])
+    original.request_scope["behavior_state_bindings"] = {ref: {
+        "original_name": ref, "binding": "world_state", "observation": "unverified runtime owner",
+        "semantic_status": "model_authored_unverified"}}
+    before = original.to_dict()
+    result = reconcile_behavior_state(BindingRouter([
+        {"owner": "block"}, {"type": "long"}, {"unit": "ticks"},
+        {"default": "0"}, {"domain": "nonnegative"}]), original)
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["state_reads"] == row["state_writes"] == ["work_progress"]
+    assert row["runtime_state_reads"] == row["runtime_state_writes"] == []
+    assert original.to_dict() == before
+    assert reconcile_behavior_state(BindingRouter(), result).to_dict() == result.to_dict()
+
+
+def test_placeholder_read_without_writer_does_not_invent_storage():
+    ref = "supported_owner_scope.work_progress"
+    router = BindingRouter()
+    result = reconcile_behavior_state(router, plan(reads=[ref]))
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["runtime_state_reads"] == [ref]
+    assert row["state_reads"] == []
+    assert router.calls == []
+
+
+def test_placeholder_cannot_replace_pinned_source():
+    ref = "supported_owner_scope.work_progress"
+    original = plan()
+    original.request_scope["behavior_requirements"][0]["runtime_state_writes"] = [ref]
+    original.request_scope["behavior_state_bindings"] = {ref: {
+        "original_name": ref, "binding": "world_state", "observation": "existing API",
+        "verified_symbol_ref": "pinned:owner"}}
+    with pytest.raises(ValueError, match="PLACEHOLDER_PINNED_OWNER"):
+        reconcile_behavior_state(BindingRouter(), original)
+
+
+def test_placeholder_cannot_become_native_state_clone():
+    ref = "supported_owner_scope.health"
+    with pytest.raises(ValueError, match="PLACEHOLDER_NATIVE_COLLISION"):
+        reconcile_behavior_state(BindingRouter([{"owner": "player"}]), plan(writes=[ref]))

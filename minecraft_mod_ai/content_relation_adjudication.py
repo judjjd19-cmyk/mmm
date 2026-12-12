@@ -11,7 +11,7 @@ import json
 from copy import deepcopy
 
 RESOURCE_KINDS = frozenset({"crafting_recipe", "smelting_recipe", "registry_tag"})
-AUDIT_VERSION = "mmm/content-edge-adjudication-v2"
+AUDIT_VERSION = "mmm/content-edge-adjudication-v3"
 
 
 def _digest(value):
@@ -25,6 +25,31 @@ def audit_identity(design):
                     "relations": design.get("_content_relations", [])})
 
 
+def _physical_host_edge(edge, entities):
+    return (edge.get("relation_type") == "requires"
+            and entities.get(edge.get("source_id"), {}).get("kind") == "block_entity"
+            and entities.get(edge.get("target_id"), {}).get("kind") == "block")
+
+
+def add_block_entity_host_candidates(candidates, entities):
+    """Physical host recall is a typed prerequisite, not sparse model recall.
+
+    Every possible existing block host is reviewed, but no association is
+    accepted merely because of kind, name, or shared requirement membership.
+    """
+    result = list(candidates)
+    existing = {(row["source_id"], row["target_id"], row["relation_type"])
+                for row in result}
+    for source, entity in entities.items():
+        if entity.get("kind") != "block_entity":
+            continue
+        for target, block in entities.items():
+            if block.get("kind") == "block" and (source, target, "requires") not in existing:
+                result.append({"source_id": source, "target_id": target,
+                               "relation_type": "requires"})
+    return result
+
+
 def needs_relation_audit(design):
     if not isinstance(design, dict):
         return False
@@ -32,7 +57,8 @@ def needs_relation_audit(design):
                 if isinstance(e, dict) and "entity_id" in e}
     ordinary = [e for e in design.get("_content_relations", ())
                 if entities.get(e.get("source_id"), {}).get("kind") not in RESOURCE_KINDS]
-    return bool(ordinary and design.get("_relation_audit") != audit_identity(design))
+    candidates = add_block_entity_host_candidates(ordinary, entities)
+    return bool(candidates and design.get("_relation_audit") != audit_identity(design))
 
 
 def review_source_edges(router, template, normalized, candidates, *, entities, pair_contexts,
@@ -50,10 +76,31 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     )
     if not candidates:
         return []
+    # Evaluate physical host binding on its own focused page. A block
+    # entity has a single supported host in the current factory contract.
+    # Do not bury this choice in dozens of unrelated loot/UI/dependency edges.
+    host_groups = {}
+    ordinary = []
+    for edge in candidates:
+        if _physical_host_edge(edge, entities):
+            host_groups.setdefault(edge["source_id"], []).append(edge)
+        else:
+            ordinary.append(edge)
+    pages = ([ordinary] if ordinary else []) + list(host_groups.values())
+    if len(pages) > 1:
+        return [edge for page in pages for edge in review_source_edges(
+            router, template, normalized, page, entities=entities,
+            pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)]
+    physical_host_page = bool(host_groups)
     payload, properties, choices = [], {}, {}
     evidence_catalog = {}
     entity_catalog = {}
     context_catalog = {}
+    # The checkpoint hashes the whole exact payload already. Sending a
+    # repeated 64-character SHA for each witness/reference wastes the small
+    # model's context. Compact IDs are page-local aliases, never evidence.
+    evidence_ids = {}
+    context_ids = {}
     for i, edge in enumerate(candidates):
         source, target = edge["source_id"], edge["target_id"]
         source_entity, target_entity = entities[source], entities[target]
@@ -72,7 +119,8 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         selected = {"not_required": None}
         for row in evidence:
             identity = _digest({k: v for k, v in row.items() if k != "id"})
-            evidence_catalog.setdefault(identity, {"requirement_id": row["requirement_id"], "text": row["text"]})
+            alias = evidence_ids.setdefault(identity, "w" + str(len(evidence_ids)))
+            evidence_catalog.setdefault(alias, {"requirement_id": row["requirement_id"], "text": row["text"]})
         for event in events:
             for row in evidence:
                 selected[event + ":" + row["id"]] = (event, row)
@@ -81,20 +129,23 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         properties[key] = {"type": "string", "enum": list(selected)}
         # Do not show the first model's evidence/event as proof. The second
         # decision sees actual endpoint roles and original pair source only.
-        entity_catalog[source] = source_entity
-        entity_catalog[target] = target_entity
+        for endpoint, entity in ((source, source_entity), (target, target_entity)):
+            entity_catalog[endpoint] = {key: entity[key] for key in (
+                "entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
+                if key in entity}
         contexts = context.get("design_contexts", [])
         context_hashes = []
         for item in contexts:
             identity = _digest(item)
-            context_catalog[identity] = item
-            context_hashes.append(identity)
+            alias = context_ids.setdefault(identity, "d" + str(len(context_ids)))
+            context_catalog[alias] = item
+            context_hashes.append(alias)
         payload.append({
             "candidate_id": key,
             "source_id": source,
             "target_id": target,
             "relation_family": "item_transfer" if transfer else edge["relation_type"],
-            "evidence": {row["id"]: _digest({k: v for k, v in row.items() if k != "id"})
+            "evidence": {row["id"]: evidence_ids[_digest({k: v for k, v in row.items() if k != "id"})]
                          for row in evidence},
             "design_context_refs": context_hashes,
         })
@@ -121,7 +172,12 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
                               "evidence_catalog": evidence_catalog, "design_context_catalog": context_catalog},
             response_schema=schema,
             progress=progress, checkpoint=checkpoint,
-            instruction=(
+            instruction=((
+                "This page only resolves the existing physical host block of one block entity. "
+                "Use the declared endpoint roles and original evidence. Accept at most one "
+                "actual attachment; reject incidental prerequisites and unrelated blocks. "
+                "If no existing block is the physical host, reject every candidate. "
+                if physical_host_page else "") + (
                 "Independently evaluate each proposed directed relation against the exact "
                 "two endpoint roles and its own evidence. Choose not_required when the "
                 "source does not perform this specific action on or with the target. "
@@ -138,7 +194,7 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
                 "Resolve source_id and target_id from entities. The candidate evidence "
                 "maps its local witness IDs to evidence_catalog entries; use only its "
                 "local witness ID in the decision."
-            ),
+            )),
         )
     except Exception as exc:
         boundary = completion_boundary_error(exc)
@@ -169,6 +225,8 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
             edge["transfer_evidence"] = {"event": event, **proof}
         edge["relation_evidence"] = {"contract": AUDIT_VERSION, **proof}
         output[(edge["relation_type"], edge["source_id"], edge["target_id"])] = edge
+    if physical_host_page and len(output) > 1:
+        raise ValueError("BLOCK_ENTITY_ATTACHMENT_AMBIGUOUS: " + candidates[0]["source_id"])
     print("CONTENT_RELATION_ADJUDICATION:", "proposed=", len(candidates),
           "accepted=", len(output), flush=True)
     return list(output.values())
@@ -221,7 +279,7 @@ def restore_saved_content_relations(router, plan):
                   "requirements": list(requirements.values()), "design_contexts": []}
     resource, groups = [], {}
     pair_contexts = {}
-    for edge in design["_content_relations"]:
+    for edge in add_block_entity_host_candidates(design["_content_relations"], entities):
         source, target = edge["source_id"], edge["target_id"]
         if entities[source]["kind"] in RESOURCE_KINDS:
             resource.append(edge)

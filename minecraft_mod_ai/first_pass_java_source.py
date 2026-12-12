@@ -521,6 +521,7 @@ def compose_first_pass_java(
     event_candidates = []
     pending_custom_source_sites = []
     pending_ui_source_plans = []
+    timer_plans = {}
     runtime_source_planner = None
     runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
     bridge_exports = {}
@@ -616,10 +617,24 @@ def compose_first_pass_java(
             # The rule-only route cannot invent a custom owner. Source-owned
             # mode below searches exact inspected source sites instead.
             raise ValueError("JAVA_HOST_FABRIC_EVENT_ABI_UNAVAILABLE")
+        if source_owned:
+            from .host_timed_block_operation import plan_timed_operations, timed_callback
+            timer_plans = plan_timed_operations(router, behaviors, construction_context,
+                side=str(spec.get("side") or "COMMON").upper())
         if event_candidates or source_owned or declared_ui:
             from .host_behavior_event_binding import select_behavior_callback
             for behavior in behaviors:
                 behavior_id = str(behavior["behavior_id"])
+                if behavior_id in timer_plans:
+                    event = timed_callback(timer_plans[behavior_id])
+                    if not callback_contract_check(event, behavior):
+                        raise ValueError("TIMED_OPERATION_CALLBACK_OWNER_MISMATCH: " + behavior_id)
+                    bound_events[behavior_id] = event
+                    if source_work_graph is not None:
+                        from .feature_source_work_graph import bind_planned_ui_occurrence
+                        source_work_graph = bind_planned_ui_occurrence(source_work_graph, behavior_id, {
+                            "callback": event, "files": event["producer_source_paths"]})
+                    continue
                 if behavior_id in declared_ui:
                     bound_events[behavior_id] = declared_ui[behavior_id]
                     if source_work_graph is not None:
@@ -1149,11 +1164,18 @@ def compose_first_pass_java(
                         "activeCondition" + condition.removeprefix("matchesBehavior"),
                         event["parameters"][0], sampling,
                     )
+                from .host_timed_block_operation import operation_instruction
+                timer_instruction = timer_predicate = ""
+                for plan in timer_plans.values():
+                    if behavior_id in (plan["start"], plan["completion"]):
+                        timer_instruction = operation_instruction(plan, start=behavior_id == plan["start"])
+                        timer_predicate = operation_instruction(plan, start=behavior_id == plan["start"], predicate=True)
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "
                                 + str(row.get("trigger") or row["intent"])
-                                + ". Return boolean; perform no gameplay effects or state mutations.",
+                                + ". Return boolean; perform no gameplay effects or state mutations. "
+                                + timer_predicate,
                      "host_condition_behavior": behavior_id, "verified_event_callback": event,
                      "host_runtime_inputs": runtime_inputs,
                      **({"host_value_transition": value_histories[behavior_id]}
@@ -1163,7 +1185,7 @@ def compose_first_pass_java(
                                 "and the host's trigger predicate passed: "
                                 + str(row.get("effects") or row["intent"])
                                 + "; required runtime mutations: "
-                                + ", ".join(row.get("runtime_state_writes") or ()),
+                                + ", ".join(row.get("runtime_state_writes") or ()) + ". " + timer_instruction,
                      "host_effect_behavior": behavior_id, "verified_event_callback": event,
                      "host_runtime_inputs": runtime_inputs},
                 ])
@@ -2019,10 +2041,13 @@ def compose_first_pass_java(
                 target_path=spec["target_path"],
             )
             setup = ""
+            if unit_event.get("provenance") == "host_timed_block_operation":
+                operation = json.dumps(unit_event["operation"])
+                setup = f"if (!{operation}.equals({inputs[4]})) return false;\n"
             compiled = callback_values.get(host_unit["host_handler_behavior"])
             if compiled:
                 from .host_source_callback_values import render_callback_values
-                setup = render_callback_values(
+                setup += render_callback_values(
                     compiled, unhandled=" " + results["unhandled"] if results else "") + "\n"
                 inputs.extend(row["name"] for row in compiled[2])
             condition, effect = host_unit["host_condition_method"], host_unit["host_effect_method"]
@@ -2052,6 +2077,13 @@ def compose_first_pass_java(
                 after_success += "\n" + "\n".join(bridge_completion_statement(
                     bridge, unit_event, api=bridge_api, package=package_name)
                     for bridge in bridge_exports[host_unit["host_handler_behavior"]])
+            timed_start = next((plan for plan in timer_plans.values()
+                                if plan["start"] == host_unit["host_handler_behavior"]), None)
+            effect_call = None
+            if timed_start is not None:
+                if history or transition is not None:
+                    raise ValueError("TIMED_OPERATION_START_MUST_BE_ORIGINAL_OCCURRENCE")
+                effect_call = timed_start["owner"] + ".runTimedOperationStart(() -> this." + effect + "(" + arguments + "))"
             if transition is not None:
                 from .sampled_value_transition import render_value_dispatch
                 statement = render_value_dispatch(
@@ -2087,6 +2119,7 @@ def compose_first_pass_java(
             else:
                 statement = render_callback_dispatch(
                     condition, effect, arguments, results, after_success=after_success,
+                    effect_call=effect_call,
                 )
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
             return

@@ -48,6 +48,13 @@ def _explicit_state_identity(reference):
     return None
 
 
+def _legacy_scope_placeholder(reference):
+    """The former planner instruction exposed a metasyntactic owner name."""
+    match = re.fullmatch(r"supported_owner_scope[.:]([A-Za-z_][A-Za-z0-9_]{0,127})",
+                         str(reference))
+    return match[1] if match else None
+
+
 def _canonical_targets(reference, variables):
     parts = _identifier_parts(reference)
     if not parts:
@@ -189,6 +196,13 @@ def _validate_replayed_binding(reference, binding, variables):
         qualified = _explicit_state_identity(reference)
         if qualified is not None and (row.get("owner"), row.get("name")) != qualified:
             raise ValueError("BEHAVIOR_STATE_QUALIFIED_OWNER_DRIFT: " + reference)
+        placeholder = _legacy_scope_placeholder(reference)
+        if placeholder is not None:
+            from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
+            if (row.get("owner") not in CALLBACK_STATE_SCOPE_CHOICES
+                    or row.get("name") != placeholder
+                    or _native_scoped_field(row["owner"], placeholder)):
+                raise ValueError("BEHAVIOR_STATE_PLACEHOLDER_OWNER_DRIFT: " + reference)
     elif kind == "registry_collection":
         if not isinstance(binding.get("producer"), dict):
             raise ValueError("REGISTRY_COLLECTION_STATE_OWNER_DRIFT: " + reference)
@@ -291,6 +305,27 @@ def _declare_missing_scalar(router, name, context, variables):
 
 
 def _resolve_unbound_state(router, name, uses, context, variables):
+    placeholder = _legacy_scope_placeholder(name)
+    if placeholder is not None and any(use["access"] == "state_writes" for use in uses):
+        # The old planner explicitly reserved this spelling for NEW mod-owned
+        # fields with a writer. It is not a live Minecraft owner. Ask for the
+        # concrete scope and keep the original writer/reader obligations intact.
+        from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
+        owner = _choose(router, "owner", {
+            "type": "string", "enum": list(CALLBACK_STATE_SCOPE_CHOICES)}, {
+            **context, "instruction": (
+                "Resolve the actual scope of this declared new mod-owned field. "
+                "Choose block for independent placed-block state, not world/server. "
+                "Use a shared scope only if the approved behavior requires it. "
+                "Do not substitute a native field or invent a writer."),
+            "fixed_field": placeholder,
+        })
+        if _native_scoped_field(owner, placeholder):
+            raise ValueError("BEHAVIOR_STATE_PLACEHOLDER_NATIVE_COLLISION: " + name)
+        row = _declare_missing_scalar(router, owner + "." + placeholder, context, variables)
+        return {"original_name": name, "binding": "new_scalar_state",
+                "state_name": row["name"], "variable": row,
+                "semantic_status": "model_authored_unverified"}
     if _runtime_owned_state_reference(name, variables):
         # The owner is a live Minecraft object, not another host-created
         # scalar. Preserve reads AND writes as explicit runtime obligations.
@@ -423,6 +458,37 @@ def _migrate_legacy_native_scalars(scope, sections):
     return removed
 
 
+def _restore_placeholder_writers(scope):
+    """Undo only unverified runtime bindings of the old placeholder syntax.
+
+    Never remove a pinned producer, existing declaration, or read-only
+    observation. Reconciliation must obtain a real scoped declaration before
+    the source planner can consume the reference.
+    """
+    bindings = scope.get("behavior_state_bindings", {})
+    if not isinstance(bindings, dict):
+        raise ValueError("BEHAVIOR_STATE_SAVED_BINDINGS_INVALID")
+    behaviors = scope.get("behavior_requirements", ())
+    written = {name for behavior in behaviors
+               for field in ("state_writes", "runtime_state_writes")
+               for name in behavior.get(field, ()) if _legacy_scope_placeholder(name)}
+    for name in sorted(written):
+        prior = bindings.get(name)
+        if prior is not None:
+            if not isinstance(prior, dict) or prior.get("binding") != "world_state":
+                continue
+            if prior.get("original_name") != name or prior.get("verified_symbol_ref"):
+                raise ValueError("BEHAVIOR_STATE_PLACEHOLDER_PINNED_OWNER: " + name)
+            del bindings[name]
+        for behavior in behaviors:
+            for field, runtime_field in (("state_reads", "runtime_state_reads"),
+                                         ("state_writes", "runtime_state_writes")):
+                runtime = list(behavior.get(runtime_field, ()))
+                if name in runtime:
+                    behavior[field] = list(dict.fromkeys([*behavior.get(field, ()), name]))
+                    behavior[runtime_field] = [ref for ref in runtime if ref != name]
+
+
 def _restore_declared_runtime_aliases(scope, variables):
     """Promote only provisional observations with exact declared identities.
 
@@ -505,6 +571,7 @@ def reconcile_behavior_state(router, plan):
     # Old serialized plans can already contain a wrongly chosen canonical alias.
     # Audit it BEFORE the no-unresolved-references fast return.
     _audit_saved_bindings(scope, variables)
+    _restore_placeholder_writers(scope)
     collection_writes(scope, sections)
     known = {row["name"] for row in variables}
     # Earlier plans may put a reference into the runtime list even after its
@@ -546,7 +613,7 @@ def reconcile_behavior_state(router, plan):
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     checkpoint = BehaviorPlanningCheckpoint(scope, router)
-    identity = _digest({"schema": "mmm/behavior-state-bindings-v7",
+    identity = _digest({"schema": "mmm/behavior-state-bindings-v8",
                         "variables": variables, "behaviors": behaviors})
     path = (checkpoint.root / "state-bindings" / (identity + ".json")
             if checkpoint.enabled else None)

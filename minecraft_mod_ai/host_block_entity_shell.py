@@ -141,6 +141,9 @@ public final class {class_name} implements ModInitializer {{
 """
         source = source.replace("    @Override\n    public void onInitialize()", 
                                 method + "    @Override\n    public void onInitialize()", 1)
+    if bound_block_subject is not None:
+        from .host_timed_block_operation import extend_timed_block_entity
+        source = extend_timed_block_entity(source)
     return {
         "render_mold": source,
         "slots": [],

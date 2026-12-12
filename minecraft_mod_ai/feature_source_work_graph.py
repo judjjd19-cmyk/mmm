@@ -241,7 +241,7 @@ def bind_selected_hooks(
         if selected_id in materialized:
             row["evidence"]["source_kind"] = (
                 event["provenance"] if event.get("provenance") in {
-                    "host_typed_ui_action", "host_source_ui_action"
+                    "host_typed_ui_action", "host_source_ui_action", "host_timed_block_operation"
                 }
                 else "materialized_custom_mixin")
         if row.get("status") != "verified":
