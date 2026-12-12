@@ -9,7 +9,7 @@ from minecraft_mod_ai.construction_host_source import compose_host_java_source
 
 R = "net.minecraft.core.Registry"
 B = "net.minecraft.core.registries.BuiltInRegistries"
-I = "net.minecraft.resources.Identifier"
+IDENTIFIER = "net.minecraft.resources.Identifier"
 F = "net.fabricmc.fabric.api.particle.v1.FabricParticleTypes"
 S = "net.minecraft.core.particles.SimpleParticleType"
 P = "net.minecraft.core.particles.ParticleType"
@@ -34,12 +34,12 @@ def _method(owner, name, parameters, returns):
 
 
 def _symbols():
-    rows = {x: _class(x, P if x == S else "") for x in (R, B, I, F, S, P)}
+    rows = {x: _class(x, P if x == S else "") for x in (R, B, IDENTIFIER, F, S, P)}
     rows.update(dict([
         _method(F, "simple", (), S),
         _method(F, "simple", ("boolean",), S),
-        _method(I, "fromNamespaceAndPath", (STR, STR), I),
-        _method(R, "register", (R, I, OBJ), OBJ),
+        _method(IDENTIFIER, "fromNamespaceAndPath", (STR, STR), IDENTIFIER),
+        _method(R, "register", (R, IDENTIFIER, OBJ), OBJ),
         _method(R, "register", (R, STR, OBJ), OBJ),
     ]))
     rows[B + "#PARTICLE_TYPE" + _desc(R)] = {
@@ -68,7 +68,7 @@ def _render(spec=SPEC, symbols=None):
 def test_registration_uses_real_common_registry_and_factory():
     source = _render()
     assert R + ".register(" + B + ".PARTICLE_TYPE" in source
-    assert I + '.fromNamespaceAndPath("testmod", "dust")' in source
+    assert IDENTIFIER + '.fromNamespaceAndPath("testmod", "dust")' in source
     assert F + ".simple(false)" in source
     assert "public static final " + S + " PARTICLE_TYPE" in source
     assert "public static void register()" in source
@@ -104,7 +104,7 @@ def test_missing_or_planned_registry_field_is_not_evidence():
 
 def test_string_overload_is_selected_only_when_verified():
     symbols = _symbols()
-    symbols.pop(_method(R, "register", (R, I, OBJ), OBJ)[0])
+    symbols.pop(_method(R, "register", (R, IDENTIFIER, OBJ), OBJ)[0])
     assert '"testmod:dust"' in _render(symbols=symbols)
     symbols.pop(_method(R, "register", (R, STR, OBJ), OBJ)[0])
     with pytest.raises(ValueError, match="REGISTER_ABI_UNVERIFIED"):

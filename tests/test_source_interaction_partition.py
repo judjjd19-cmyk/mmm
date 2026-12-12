@@ -1,9 +1,8 @@
 from copy import deepcopy
-from types import SimpleNamespace
 import pytest
 
 from minecraft_mod_ai.source_interaction_partition import (
-    PARTITION, partition_candidates, apply_partition, validate_partition_rows,
+    partition_candidates, apply_partition, validate_partition_rows,
 )
 from minecraft_mod_ai.source_ui_actions import is_native_interaction
 from minecraft_mod_ai.typed_action_authoring import _selected_action_arguments

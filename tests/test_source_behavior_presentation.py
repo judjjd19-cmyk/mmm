@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from minecraft_mod_ai.source_behavior_presentation import (
-    CLIENT, COMMON, KEY, _semantic_identity, needs_behavior_side_authoring,
+    CLIENT, KEY, _semantic_identity, needs_behavior_side_authoring,
     presentation_behavior_ids, presentation_records, snapshot_routes,
 )
 

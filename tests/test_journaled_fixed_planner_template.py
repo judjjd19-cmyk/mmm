@@ -1,5 +1,4 @@
 """The fixed planner transport must work inside any source journal, not just packets."""
-import json
 
 import pytest
 
