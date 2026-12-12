@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from .block_instance_history import HISTORY_REGISTRY_MEMBERS
+
 PROVENANCE = "host_block_instance_tick"
 PARAMETERS = ["net.minecraft.world.level.block.entity.BlockEntity",
               "net.minecraft.server.level.ServerLevel", "net.minecraft.core.BlockPos",
@@ -47,7 +49,7 @@ def _registry_members(count):
             }});
 
 '''
-    return source
+    return source + HISTORY_REGISTRY_MEMBERS
 
 
 def _instance_method(count, timed):

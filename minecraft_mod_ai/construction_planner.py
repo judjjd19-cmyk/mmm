@@ -290,7 +290,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                 item.get("source_span", {}).get("text") or item["statement"])
             for item in scope.get("requirements", ())
         }
-        from .source_occurrence_integrity import occurrence_family
+        from .compound_runtime_interactions import runtime_occurrence_family
         native_contracts = {receipt["behavior_id"]: receipt["occurrence"]
                             for receipt in scope.get("source_ui_behavior_plan", {}).values()
                             if isinstance(receipt.get("occurrence"), dict)}
@@ -304,7 +304,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
             # language. Its exact source record is checked at plan admission.
             native_trigger = (native.get("source_requirement_id") == row["requirement_id"]
                               and native.get("trigger") == row.get("trigger")
-                              and native.get("family") == occurrence_family(row)
+                              and native.get("family") == runtime_occurrence_family(row)
                               and bool(native.get("family")))
             if native_trigger:
                 diagnostic = None

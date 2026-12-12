@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from .block_instance_tick_abi import TICKER_MEMBER, extend_instance_sampling
+from .block_instance_history import with_instance_history
 
 MARKER = "// MMM:HOST_TIMED_BLOCK_OPERATION_V1"
 EVENT = "TIMED_OPERATION_FINISHED"
@@ -161,6 +162,9 @@ ENTITY_MEMBERS = '''        private long mmmDueTick = -1L;
         }
 
 '''
+
+
+ENTITY_MEMBERS = with_instance_history(ENTITY_MEMBERS)
 
 
 def extend_timed_block_entity(source):

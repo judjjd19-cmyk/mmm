@@ -48,13 +48,24 @@ def _has_sampled_owner(event):
     return bool(params and (params[0] in _OWNERS or is_block_instance_tick(event)))
 
 
+def _snapshot_for_event(event, row):
+    from .block_instance_tick_abi import is_block_instance_tick
+    strategy = snapshot_strategy(row)
+    if not is_block_instance_tick(event) or strategy in (None, "scalar"):
+        return strategy
+    # In-memory registered object identity cannot survive save/load. Only
+    # a producer with an explicit stable scalar membership ABI can persist it.
+    kinds = row.get("item_types", ())
+    return strategy if kinds and all(kind in _SCALARS for kind in kinds) else None
+
+
 def activation_options(event, runtime_inputs):
     params = event.get("parameters") or ()
     if not _has_sampled_owner(event):
         return {}
     result = {}
     for index, row in enumerate(runtime_inputs):
-        strategy = snapshot_strategy(row)
+        strategy = _snapshot_for_event(event, row)
         if strategy is None:
             continue
         for mode, (initial, guarded) in _MODES.items():
@@ -104,8 +115,18 @@ def render_history_field(field, owner_type):
             "new java.util.WeakHashMap<>();")
 
 
-def snapshot_expression(plan):
-    name = _identifier(plan["name"])
+def _persistent_snapshot(plan, name):
+    registry = plan["instance_history"]["registry"]
+    strategy = plan["snapshot_strategy"]
+    if strategy == "scalar":
+        return f"{registry}.snapshotInstanceValue({name})"
+    if strategy in {"list", "set"}:
+        unordered = str(strategy == "set").lower()
+        return f"{registry}.snapshotInstanceMembers({name}, {unordered})"
+    raise ValueError("BLOCK_INSTANCE_HISTORY_SNAPSHOT_UNSUPPORTED")
+
+
+def _volatile_snapshot(plan, name):
     strategy = plan["snapshot_strategy"]
     if strategy == "scalar":
         return name
@@ -115,39 +136,60 @@ def snapshot_expression(plan):
     return f"({name} == null ? null : {copies[strategy]}({name}))"
 
 
-def _changed(field, owner, snapshot):
-    history = _history(field)
+def snapshot_expression(plan):
+    name = _identifier(plan["name"])
+    renderer = _persistent_snapshot if plan.get("instance_history") else _volatile_snapshot
+    return renderer(plan, name)
+
+
+def _snapshot_declaration(plan):
+    kind = "String" if plan.get("instance_history") else "Object"
+    return f"final java.lang.{kind} {_SNAPSHOT} = {snapshot_expression(plan)};"
+
+
+def _history_access(plan, field, owner):
     owner = _identifier(owner)
-    return (f"(!{history}.containsKey({owner}) || "
-            f"!java.util.Objects.equals({history}.get({owner}), {snapshot}))")
+    if plan.get("instance_history"):
+        from .block_instance_history import instance_access
+        read, write, _ = instance_access(plan["instance_history"], owner)
+        return read + " != null", read, write
+    history = _history(field)
+    return (f"{history}.containsKey({owner})", f"{history}.get({owner})",
+            f"{history}.put({owner}, ")
+
+
+def _changed(plan, field, owner, snapshot):
+    contains, read, _ = _history_access(plan, field, owner)
+    return (f"(!({contains}) || "
+            f"!java.util.Objects.equals({read}, {snapshot}))")
 
 
 def render_value_predicate(plan, *, field, owner):
     if plan.get("guarded") is not False:
         raise ValueError("CALLBACK_VALUE_TRANSITION_GUARD_REQUIRED")
-    return "return " + _changed(field, owner, snapshot_expression(plan)) + ";"
+    return "return " + _changed(plan, field, owner, snapshot_expression(plan)) + ";"
 
 
 def render_value_dispatch(plan, *, field, owner, condition, effect, arguments, after_success=""):
     """Sample before effect. Commit history only after successful effects."""
-    history = _history(field)
+    contains, _, write = _history_access(plan, field, owner)
     owner, condition, effect = map(_identifier, (owner, condition, effect))
     names = [_identifier(name.strip()) for name in arguments.split(",")]
     if owner not in names or plan["name"] not in names or _SNAPSHOT in names:
         raise ValueError("CALLBACK_VALUE_TRANSITION_INPUT_MISSING")
-    statements = [f"final java.lang.Object {_SNAPSHOT} = {snapshot_expression(plan)};"]
+    statements = [_snapshot_declaration(plan)]
     if plan.get("apply_initial") is False:
         statements.extend([
-            f"if (!{history}.containsKey({owner})) {{",
-            f"    {history}.put({owner}, {_SNAPSHOT});",
+            f"if (!({contains})) {{",
+            f"    {write}{_SNAPSHOT});",
             "    return;", "}",
         ])
     statements.append(f"if (!this.{condition}({arguments})) return;")
     if plan.get("guarded") is True:
-        statements.append("if (!" + _changed(field, owner, _SNAPSHOT) + ") return;")
+        statements.append("if (!" + _changed(plan, field, owner, _SNAPSHOT) + ") return;")
     statements.extend([
         f"if (this.{effect}({arguments})) {{",
-        f"    {history}.put({owner}, {_SNAPSHOT});",
+        f"    {write}{_SNAPSHOT});",
         *(["    " + after_success] if after_success else []),
         "}",
     ])

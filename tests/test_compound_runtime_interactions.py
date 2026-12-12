@@ -138,3 +138,24 @@ def test_unproven_effect_or_operand_partition_does_not_invent_an_event(intent, i
 ])
 def test_class_identifier_segmentation_preserves_primary_activation(trigger, family):
     assert occurrence_family(trigger) == family
+
+
+def test_saved_sampled_trigger_preserves_approved_activation_not_its_guard():
+    from minecraft_mod_ai.construction_planner import author_behavior_requirements
+
+    plan, _ = _fixture()
+    record = plan.structured_sections["resources_and_ui"]["specification"]["interactions"][0]
+    record["trigger"] = "On each in-game day transition, if the stored button state is active"
+    record["server_action"] = {"intent": "Advance stored work.", "inputs": []}
+    record["client_feedback"] = "Display remaining work."
+    bound = bind_source_ui_behavior_scope(Router(), plan, package="demo")
+    sampled, = [row for row in bound.request_scope["behavior_requirements"]
+                if runtime_occurrence_family(row) == "sampled_world_clock"]
+    restored = author_behavior_requirements(bound.request_scope, None)
+    assert next(row.trigger for row in restored if row.behavior_id == sampled["behavior_id"]) == sampled["trigger"]
+    # A receipt belonging to a different family cannot authorize that trigger.
+    invalid = deepcopy(bound.request_scope)
+    receipt = next(row for row in invalid[PLAN_KEY].values() if row["behavior_id"] == sampled["behavior_id"])
+    receipt["occurrence"]["family"] = "block_use"
+    restored = author_behavior_requirements(invalid, None)
+    assert next(row.trigger for row in restored if row.behavior_id == sampled["behavior_id"]) == ""

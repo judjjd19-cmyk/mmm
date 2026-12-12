@@ -1150,20 +1150,9 @@ def compose_first_pass_java(
                 else:
                     from .registry_collection_state import projection_activation
                     sampling = projection_activation(projection, event, runtime_inputs)
-                from .sampled_value_transition import (
-                    history_field_name, resolve_activation,
-                )
-                transition = resolve_activation(sampling, event, runtime_inputs)
-                if transition is not None:
-                    value_histories[behavior_id] = {
-                        **transition,
-                        "field": history_field_name(condition.removeprefix("matchesBehavior")),
-                    }
-                if sampling in {"on_rising_edge", "once_per_sample_value"}:
-                    clock_histories[behavior_id] = (
-                        "activeCondition" + condition.removeprefix("matchesBehavior"),
-                        event["parameters"][0], sampling,
-                    )
+                from .sampled_history_compiler import bind_sampled_history
+                transition = bind_sampled_history(row, event, sampling, runtime_inputs,
+                                                  condition, value_histories, clock_histories)
                 from .host_timed_block_operation import operation_instruction
                 timer_instruction = timer_predicate = ""
                 for plan in timer_plans.values():
@@ -2084,38 +2073,12 @@ def compose_first_pass_java(
                 if history or transition is not None:
                     raise ValueError("TIMED_OPERATION_START_MUST_BE_ORIGINAL_OCCURRENCE")
                 effect_call = timed_start["owner"] + ".runTimedOperationStart(() -> this." + effect + "(" + arguments + "))"
-            if transition is not None:
-                from .sampled_value_transition import render_value_dispatch
-                statement = render_value_dispatch(
-                    transition, field=transition["field"], owner=inputs[0],
+            if transition is not None or history:
+                from .sampled_history_compiler import render_sampled_dispatch
+                statement = render_sampled_dispatch(transition, history, inputs=inputs,
                     condition=condition, effect=effect, arguments=arguments,
-                    after_success=after_success,
-                )
-            elif history:
-                field, _, sampling = history
-                world = inputs[0]
-                active = f"this.{condition}({arguments})"
-                if sampling == "once_per_sample_value":
-                    tick = bound_cycle_time_by_behavior.get(
-                        host_unit["host_handler_behavior"])
-                    if tick not in inputs:
-                        raise ValueError("CALLBACK_CYCLIC_TIME_BINDING_NOT_IN_HANDLER")
-                    statement = (
-                        f"if (!({active})) return;\n"
-                        f"if (this.{field}.containsKey({world}) "
-                        f"&& this.{field}.get({world}).longValue() == {tick}) return;\n"
-                        f"if (this.{effect}({arguments})) {{\n"
-                        f"    this.{field}.put({world}, java.lang.Long.valueOf({tick}));\n"
-                        + ("    " + after_success + "\n" if after_success else "") + "}"
-                    )
-                else:
-                    statement = (
-                        f"if (!({active})) {{\n"
-                        f"    this.{field}.remove({world});\n    return;\n}}\n"
-                        f"if (!this.{field}.contains({world}) && this.{effect}({arguments})) {{\n"
-                        f"    this.{field}.add({world});\n"
-                        + ("    " + after_success + "\n" if after_success else "") + "}"
-                    )
+                    tick=bound_cycle_time_by_behavior.get(host_unit["host_handler_behavior"]),
+                    after_success=after_success)
             else:
                 statement = render_callback_dispatch(
                     condition, effect, arguments, results, after_success=after_success,
@@ -2419,18 +2382,8 @@ def compose_first_pass_java(
         if construction_context is not None:
             construction_context.setdefault("incremental_state", {})[
                 "source_platform_data_receipts"] = source_data_receipts
-    for name, world_type, sampling in clock_histories.values():
-        if sampling == "once_per_sample_value":
-            finished.append(
-                f"private final java.util.Map<{world_type}, java.lang.Long> {name} = "
-                "new java.util.WeakHashMap<>();")
-        else:
-            finished.append(f"private final java.util.Set<{world_type}> {name} = "
-                            "java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());")
-    from .sampled_value_transition import render_history_field
-    for transition in value_histories.values():
-        finished.append(render_history_field(
-            transition["field"], transition["owner_type"]))
+    from .sampled_history_compiler import render_history_members
+    finished.extend(render_history_members(clock_histories, value_histories))
     if callback_values or value_producers:
         from .host_source_callback_values import verify_callback_value_uses
         for behavior in behaviors:
