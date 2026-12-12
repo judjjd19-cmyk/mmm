@@ -54,7 +54,7 @@ def _worksheet_cache_identity(scope):
         # Old checkpoints could freeze a raw unresolved envelope after
         # rejecting a valid same-owner worksheet quotation. Do not replay
         # that obsolete interpretation as a completed requirement.
-        authority["worksheet_source_anchor_version"] = 2
+        authority["worksheet_source_anchor_version"] = 3
     return authority
 
 

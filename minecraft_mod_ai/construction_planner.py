@@ -75,12 +75,12 @@ def _next_source_quote_bounds(source, quote, claimed):
 
 
 def _bind_approved_source_quote(scope, requirement, source_text, row, claimed):
-    """Map a quoted approved worksheet clause back to its original source.
+    """Resolve literal source, canonical statement, or owned worksheet evidence.
 
-    The model authors behavior semantics, not a new provenance owner.
-    Literal user quotes keep their exact intervals. A literal clause of a
-    same-requirement approved worksheet record inherits that requirement's
-    already verified source span. Other owners and invented prose never do.
+    The model authors semantics, not provenance. The exact current approved
+    statement is an existing host-owned record, even when its translation is
+    not literal user text. Map it (or an owned worksheet clause) back to the
+    pinned original interval. Never accept a guessed paraphrase or sibling.
     """
     from .request_scope import _source_quote_bounds
 
@@ -96,6 +96,14 @@ def _bind_approved_source_quote(scope, requirement, source_text, row, claimed):
             or span.get("text") != source_text or prompt[start:end] != source_text
             or not isinstance(quote, str) or not any(c.isalnum() for c in quote)):
         return row
+
+    statement = requirement.get("statement")
+    if (isinstance(statement, str) and statement.strip()
+            and " ".join(statement.split()) == " ".join(quote.split())):
+        print("CONSTRUCTION_BEHAVIOR_CANONICAL_SOURCE_BOUND: " + json.dumps({
+            "requirement_id": parent, "source_start": start, "source_end": end,
+        }, ensure_ascii=False), flush=True)
+        return {**row, "source_quote": source_text}
 
     def literal_fields(value):
         if isinstance(value, str):
@@ -204,7 +212,8 @@ def bind_worksheet_occurrence_contracts(plan):
     if occurrence_changed:
         for key in ("behavior_requirements", "behavior_state_bindings",
                     "source_ui_behavior_plan", "behavior_source_remainders",
-                    "behavior_owned_source_remainders", "behavior_state_scope_joins"):
+                    "behavior_owned_source_remainders", "behavior_state_scope_joins",
+                    "behavior_source_reauthoring"):
             updated.pop(key, None)
         updated[WORKSHEET_OCCURRENCES] = contracts
     updated[WORKSHEET_STATE_AUTHORITY] = authority
@@ -225,7 +234,9 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
         "independent behavior. Never paraphrase previously output behavior as new work. "
         "Keep atomic transactions together, and do not invent mechanics. "
         "Use a contiguous quote from source_text, allowing different "
-        "whitespace. Shared quotes are permitted for distinct actions. "
+        "whitespace. Alternatively copy the complete CURRENT approved statement "
+        "verbatim; the host resolves its pinned source interval. Never translate "
+        "or paraphrase a quote yourself. Shared quotes are permitted for distinct actions. "
         "Use the approved statement and previous behaviors for semantic coverage; "
         "remaining_source_text is original provenance, not a new assigned feature. "
         "If there is no new action, return status=complete, not a duplicate. "
@@ -262,7 +273,8 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
         }, ensure_ascii=False)}]
 
 
-def author_behavior_requirements(scope, router, *, checkpoint=None):
+def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behaviors=(),
+                                 require_complete=False):
     result = []
     saved = scope.get("behavior_requirements")
     if saved is not None:
@@ -320,6 +332,18 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
         anchored = []
         seen = set()
         prior = []
+        # Recovery can reuse already authored occurrence owners as context,
+        # without allowing their broad source quotes to discharge missing work.
+        for existing in prior_behaviors:
+            if existing.requirement_id != parent or existing.source_status != "grounded":
+                continue
+            bounds = _next_source_quote_bounds(source_text, existing.source_quote, ())
+            if bounds is None:
+                raise ValueError("CONSTRUCTION_BEHAVIOR_REPAIR_SOURCE_DRIFT: " + existing.behavior_id)
+            seen.add((*bounds, existing.intent.strip().casefold()))
+            prior.append({"intent": existing.intent, "source_quote": existing.source_quote,
+                          "trigger": existing.trigger, "effects": existing.effects,
+                          "source_start": bounds[0], "source_end": bounds[1]})
         stop_reason = "source_exhausted"
         # Source length does not bound the number of independently observable
         # actions. The model finishes explicitly; a duplicate or ungrounded
@@ -422,6 +446,10 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
                 grounded_trigger, row["effects"], tuple(row["state_reads"]),
                 tuple(row["state_writes"]),
             ))
+        if require_complete and stop_reason != "model_complete":
+            # A repaired envelope is transactional: a duplicate or rejected
+            # decision cannot make a partially repaired requirement complete.
+            raise _InvalidGroundedBehaviorDecision(stop_reason, row)
         missing = list(_unclaimed_source(source_text, anchored))
         # If the model cannot interpret a remaining source excerpt, preserve
         # its *exact* text as an unresolved work obligation. No inferred event,
@@ -447,6 +475,86 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
     return tuple(result)
 
 
+def _repair_saved_whole_envelopes(scope, behaviors, router):
+    """Re-author a previously rejected whole requirement, not its siblings.
+
+    Late native/UI actions remain active context but are not proof that the
+    independently requested output was planned. The standard author and
+    source checks must produce new grounded work and explicitly finish.
+    Failed recovery preserves the original raw envelope and the old plan.
+    """
+    from .construction_source_remainders import _eligible_remainder
+
+    if router is None or "behavior_requirements" not in scope:
+        return tuple(behaviors)
+    result = list(behaviors)
+    for requirement in scope.get("requirements", ()):
+        rid = requirement["requirement_id"]
+        source = (requirement.get("source_span") or {}).get("text")
+        if (not isinstance(source, str) or not source.strip()
+                or requirement.get("source_recovery")
+                or not scope.get(WORKSHEET_OCCURRENCES, {}).get(rid)):
+            continue
+        owned = [row for row in result if row.requirement_id == rid]
+        raw = [row for row in owned if row.source_status == "source_preserved_unresolved"]
+        grounded = [row for row in owned if row.source_status == "grounded"]
+        if (len(raw) != 1 or not _eligible_remainder(raw[0])
+                or raw[0].source_quote.strip() != source.strip()
+                or raw[0].behavior_id in scope.get("behavior_owned_source_remainders", {})
+                or any(not row.behavior_id.startswith(("source_ui.", "source_native."))
+                       for row in grounded)):
+            continue
+        local = {**scope, "requirements": [requirement]}
+        local.pop("behavior_requirements", None)
+        try:
+            repaired = author_behavior_requirements(
+                local, router, prior_behaviors=grounded, require_complete=True)
+        except _InvalidGroundedBehaviorDecision:
+            continue
+        if (not repaired or any(row.source_status != "grounded" for row in repaired)
+                or {row.behavior_id for row in repaired} & {row.behavior_id for row in result}):
+            continue
+        # The source is preserved verbatim in the original approved scope and
+        # in this explicit recovery receipt. It is not a fabricated callback.
+        receipt = {"source_behavior": raw[0].to_dict(),
+                   "owner_behavior_ids": [row.behavior_id for row in repaired],
+                   "status": "reauthored_runtime_unverified"}
+        scope.setdefault("behavior_source_reauthoring", {})[raw[0].behavior_id] = receipt
+        result = [row for row in result if row.behavior_id != raw[0].behavior_id]
+        result.extend(repaired)
+        print("CONSTRUCTION_WHOLE_SOURCE_REAUTHORED: " + json.dumps({
+            "requirement_id": rid, "raw_behavior_id": raw[0].behavior_id,
+            "new_behavior_ids": receipt["owner_behavior_ids"],
+        }), flush=True)
+    return tuple(result)
+
+
+def _validate_reauthored_source_owners(scope, behaviors):
+    """An archived repair cannot outlive the newly authored work it cites."""
+    from .construction_source_remainders import _eligible_remainder, _anchor
+
+    requirements = {r["requirement_id"]: r for r in scope.get("requirements", ())}
+    active = {row.behavior_id: row for row in behaviors}
+    receipts = scope.get("behavior_source_reauthoring", {})
+    if not isinstance(receipts, dict):
+        raise ValueError("CONSTRUCTION_SOURCE_REAUTHOR_LEDGER_INVALID")
+    for bid, receipt in receipts.items():
+        raw = BehaviorRequirement(**receipt["source_behavior"])
+        if raw.requirement_id not in requirements:
+            continue  # the graph lowerer may be scoped to a subset of features
+        parent = requirements[raw.requirement_id]
+        owners = receipt["owner_behavior_ids"]
+        if (bid != raw.behavior_id or bid in active or not _eligible_remainder(raw)
+                or receipt.get("status") != "reauthored_runtime_unverified"
+                or _anchor(scope, parent, raw.source_quote) is None
+                or not isinstance(owners, list) or not owners or len(set(owners)) != len(owners)
+                or any(owner not in active or active[owner].requirement_id != raw.requirement_id
+                       or active[owner].source_status != "grounded"
+                       or _anchor(scope, parent, active[owner].source_quote) is None
+                       for owner in owners)):
+            raise ValueError("CONSTRUCTION_SOURCE_REVIEW_REQUIRED: " + bid)
+
+
 def bind_behavior_scope(scope, router):
     """Bind the execution-only behavior ledger to the original source scope.
 
@@ -465,6 +573,8 @@ def bind_behavior_scope(scope, router):
     # records instead of independently inferring and racing to overwrite.
     with checkpoint.claim():
         behaviors = author_behavior_requirements(bounded, router, checkpoint=checkpoint)
+        _validate_reauthored_source_owners(bounded, behaviors)
+        behaviors = _repair_saved_whole_envelopes(bounded, behaviors, router)
         from .construction_source_remainders import reconcile_source_remainders
         behaviors = reconcile_source_remainders(bounded, behaviors, router)
     bounded["behavior_requirements"] = [row.to_dict() for row in behaviors]
@@ -473,6 +583,7 @@ def bind_behavior_scope(scope, router):
 
 def plan_construction_tasks(scope, source_evidence, target_symbols, router):
     behaviors = author_behavior_requirements(scope, router)
+    _validate_reauthored_source_owners(scope, behaviors)
     unresolved = [row.behavior_id for row in behaviors
                   if row.source_status == "source_preserved_unresolved"]
     if unresolved:
