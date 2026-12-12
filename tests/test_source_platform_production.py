@@ -69,7 +69,9 @@ def test_bound_candidate_projects_all_owned_resource_rows_into_production(
         }
         assert by_concern["resources_and_ui.assets"]["source_records"][0]["kind"] == "registry"
         assert by_concern["resources_and_ui.displayed_state"]["source_records"][0]["state"]
-        assert set(request_catalog["host_constraints"]) == {"data_resources", "registries"}
+        constraints = request_catalog["host_constraints"]
+        assert set(constraints) == {"data_resources", "registries", "content_identity_policy"}
+        assert constraints["content_identity_policy"] == "material_and_runtime_separate_v1"
         return {"modules": [], "assets": [], "_implementation_facts": []}
 
     monkeypatch.setattr("minecraft_mod_ai.content_design_graph.compile_content_graph", content_discovery)

@@ -11,6 +11,7 @@ from minecraft_mod_ai.runtime_content_ownership import interaction_fact_owners
 from minecraft_mod_ai.source_ui_actions import native_action_contract
 from minecraft_mod_ai.construction_direct_writer import _digest
 from minecraft_mod_ai.source_ui_state_planning import PLAN_KEY
+from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
 
 
 def _fixture():
@@ -24,9 +25,13 @@ def _fixture():
     source = ("Implement the declared resources_and_ui.interactions obligation from the "
               "authoritative source_records supplied with this requirement.\n"
               "Authoritative authored source_records: " + json.dumps(rows, ensure_ascii=False, sort_keys=True))
+    specification = {concern: [] for concern in DETAIL_RECORDS["resources_and_ui"]}
+    specification.update(interactions=rows, inapplicable_concerns=[])
     plan = SimpleNamespace(
         requested_prompt="Plant and process resources",
-        structured_sections={"resources_and_ui": {"specification": {"interactions": rows}}},
+        structured_sections={"resources_and_ui": {
+            "specification": specification, "constraint_evidence_refs": [],
+        }},
         typed_plan_ir={},
         request_scope={"requirements": [{"requirement_id": r, "statement": r,
                                         "implementation_role": "gameplay"} for r in feature_ids],

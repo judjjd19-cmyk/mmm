@@ -1,3 +1,4 @@
+import ast
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,7 +69,25 @@ def test_existing_zip_upload_is_explicit_and_bound_to_revise_mode() -> None:
     assert "report.has_gradle_project" in run_modes
     assert "existing_input=EXISTING_INPUT" in cells["plan"]
     assert "approval_hash" not in "\n".join(cells.values())
-    assert "complete_proposal" not in "\n".join(cells.values())
+    # The pinned plan contract requires the proposal only for admission and
+    # re-verification. It must never bypass the session's approved reply.
+    uses = []
+    for cell_id in ("configuration", "setup", "existing-input", "registry", "plan", "build", "download"):
+        tree = ast.parse(cells[cell_id])
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "complete_proposal":
+                uses.append((cell_id, node))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr in {"seal_colab_plan_run", "assert_colab_plan_run"}:
+                proposal = next(kw.value for kw in node.keywords if kw.arg == "proposal")
+                assert isinstance(proposal, ast.Attribute)
+                assert ast.unparse(proposal) == "reply.complete_proposal"
+                uses.remove((cell_id, proposal))
+    assert uses == []
+    assert "module.seal_colab_plan_run(" in cells["plan"]
+    assert cells["build"].index("module.assert_colab_plan_run(") < cells["build"].index("session.build(reply,")
 
 
 def test_setup_stops_managed_server_before_same_commit_engine_reload(
