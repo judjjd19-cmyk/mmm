@@ -93,3 +93,90 @@ def test_saved_graph_repair_keeps_identities_and_independent_facts(monkeypatch):
     assert result["modules"][0]["config"]["runtime_item_outputs"] == ["output"]
     assert "drops" not in result["modules"][0]["config"]
     assert "drops" in plan.content_design["modules"][0]["config"]
+
+
+
+def test_empty_sparse_relations_still_review_every_possible_block_entity_host(monkeypatch):
+    entities = [{"entity_id": eid, "kind": kind, "requirement_refs": ["r"],
+                 "implementation_obligations": [role]}
+                for eid, kind, role in (("terminal", "block", "Storage terminal"),
+                    ("panel", "block", "Unrelated panel"),
+                    ("storage", "block_entity", "Physically hosted by terminal"))]
+    quote = "The storage block entity belongs to the placed terminal block."
+    context = {"requirement": quote, "requirements": [{"requirement_id": "r", "requirement": quote}],
+               "entity_ids": [entity["entity_id"] for entity in entities], "entities": entities}
+    seen = []
+    def select(*a, **kw):
+        payload = kw["selector_context"]
+        if "edge_adjudication" not in payload:
+            return {"relations": []}
+        rows = payload["edge_adjudication"]
+        seen.extend((row["source_id"], row["target_id"]) for row in rows)
+        assert "physical host" in kw["instruction"]
+        assert all(len(alias) < 10 for alias in payload["evidence_catalog"])
+        return {row["candidate_id"]: ("accepted:" + next(iter(row["evidence"]))
+                    if row["target_id"] == "terminal" else "not_required") for row in rows}
+    monkeypatch.setattr(runtime, "_relation_selector", select)
+    monkeypatch.setattr(runtime, "deterministic_model_map", lambda _r, ids, fn, **kw: [fn(i) for i in ids])
+    result, _ = runtime._run_relations(object(), "design/content_relation", context, {}, None)
+    assert set(seen) == {("storage", "terminal"), ("storage", "panel")}
+    assert [(row["source_id"], row["target_id"], row["relation_type"]) for row in result] == [
+        ("storage", "terminal", "requires")]
+    assert result[0]["relation_evidence"]["source_clause"] == quote
+    assert needs_relation_audit({"_content_entities": entities, "_content_relations": []})
+
+
+def test_block_entity_host_review_rejects_ambiguous_attachment(monkeypatch):
+    from minecraft_mod_ai.content_relation_adjudication import add_block_entity_host_candidates
+    entities = {eid: {"entity_id": eid, "kind": kind} for eid, kind in (
+        ("storage", "block_entity"), ("a", "block"), ("b", "block"))}
+    candidates = add_block_entity_host_candidates([], entities)
+    pairs = {(row["source_id"], row["target_id"]): {"requirements": [
+        {"requirement_id": "r", "requirement": "An ambiguous host"}]} for row in candidates}
+    monkeypatch.setattr(runtime, "_relation_selector", lambda *a, **kw: {
+        row["candidate_id"]: "accepted:" + next(iter(row["evidence"]))
+        for row in kw["selector_context"]["edge_adjudication"]})
+    with pytest.raises(ValueError, match="BLOCK_ENTITY_ATTACHMENT_AMBIGUOUS"):
+        review_source_edges(object(), {}, {}, candidates, entities=entities, pair_contexts=pairs)
+
+
+
+def test_saved_empty_relation_graph_reopens_physical_host_review(monkeypatch):
+    from dataclasses import dataclass
+    from minecraft_mod_ai.complete_spec import ProductionModule
+    from minecraft_mod_ai.implementation_fact import FactType, ImplementationFact
+    from minecraft_mod_ai.block_entity_owner_binding import resolve_block_entity_owners
+    from minecraft_mod_ai.content_relation_adjudication import audit_identity
+    import minecraft_mod_ai.parallel_model_tasks as parallel
+
+    @dataclass
+    class Plan:
+        content_design: dict
+        requested_prompt: str
+        request_scope: dict
+
+    quote = "Storage is attached to the placed terminal."
+    entities = [{"entity_id": eid, "kind": kind, "role": role,
+                 "implementation_obligations": [role], "requirement_refs": ["r"],
+                 "source_clauses": [quote]} for eid, kind, role in (
+                    ("terminal", "block", "Placed terminal"),
+                    ("storage", "block_entity", "Attached storage"))]
+    modules = [ProductionModule(row["entity_id"], row["kind"], {}) for row in entities]
+    facts = [ImplementationFact("terminal.exists", FactType.BLOCK_EXISTS, "terminal", parent_requirement="r"),
+             ImplementationFact("storage.exists", FactType.BLOCK_ENTITY_EXISTS, "storage", parent_requirement="r")]
+    design = {"_content_entities": entities, "_content_relations": [],
+              "_implementation_facts": [f.to_dict() for f in facts],
+              "modules": [{"module_id": m.module_id, "kind": m.kind, "config": m.config,
+                           "depends_on": [], "required_gates": []} for m in modules],
+              "_relation_audit": "obsolete-audit"}
+    original = Plan(design, quote, {"requirements": [{"requirement_id": "r", "statement": quote}]})
+    monkeypatch.setattr(parallel, "deterministic_model_map", lambda _r, ids, fn, **kw: [fn(i) for i in ids])
+    monkeypatch.setattr(runtime, "_relation_selector", lambda *a, **kw: {
+        row["candidate_id"]: "accepted:" + next(iter(row["evidence"]))
+        for row in kw["selector_context"]["edge_adjudication"]})
+    restored = restore_saved_content_relations(object(), original).content_design
+    assert design["_content_relations"] == []
+    assert restored["_relation_audit"] == audit_identity(restored)
+    assert not needs_relation_audit(restored)
+    assert resolve_block_entity_owners([ImplementationFact.from_dict(f) for f in restored["_implementation_facts"]]) == {
+        "storage": "terminal"}

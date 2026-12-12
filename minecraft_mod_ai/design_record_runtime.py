@@ -1076,15 +1076,16 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         for record in pair_records:
             key = (record["relation_type"], record["source_id"], record["target_id"])
             candidates.setdefault(key, record)
-    pairs = {(row["source_id"], row["target_id"]) for row in candidates.values()}
+    from .content_relation_adjudication import add_block_entity_host_candidates, review_source_edges
+    proposals = add_block_entity_host_candidates(candidates.values(), entity_by_id)
+    pairs = {(row["source_id"], row["target_id"]) for row in proposals}
     selected_contexts = {
         (source, target): _pair_relation_prompt_context(
             normalized, entity_by_id[source], entity_by_id[target], entity_by_id)
         for source, target in sorted(pairs)
     }
-    from .content_relation_adjudication import review_source_edges
     audited = review_source_edges(
-        router, template, normalized, list(candidates.values()),
+        router, template, normalized, proposals,
         entities=entity_by_id, pair_contexts=selected_contexts,
         progress=progress, checkpoint=safe_checkpoint,
     )
