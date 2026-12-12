@@ -12,6 +12,17 @@ from minecraft_mod_ai.production_state_compiler import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_behavior_state_cache(monkeypatch):
+    """Mock decisions must not share Colab production checkpoints.
+
+    Checkpoint tests opt in explicitly with their own tmp_path. In particular,
+    a Colab setup receipt otherwise enables caching even without a cache root.
+    """
+    monkeypatch.delenv("MMM_COLAB_SETUP_RECEIPT", raising=False)
+    monkeypatch.delenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", raising=False)
+
+
 def variable(name="credits", kind="long", default="0"):
     return {"name": name, "owner": "server", "type": kind,
             "unit": "units", "default": default, "domain": "nonnegative"}
