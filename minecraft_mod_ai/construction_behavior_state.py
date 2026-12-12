@@ -338,6 +338,14 @@ def _resolve_unbound_state(router, name, uses, context, variables):
         return {"original_name": name, "binding": "world_state",
                 "observation": name,
                 "semantic_status": "host_classified_unbound_read"}
+    if _explicit_state_identity(name) is not None:
+        # Qualified writer names are the planner's explicit declaration of a
+        # new mod-owned field. The native identity test above already excluded
+        # known Minecraft fields. A free-text observation cannot supply storage.
+        row = _declare_missing_scalar(router, name, context, variables)
+        return {"original_name": name, "binding": "new_scalar_state",
+                "state_name": row["name"], "variable": row,
+                "semantic_status": "model_authored_unverified"}
     kind = _choose(router, "binding", {
         "type": "string", "enum": ["new_scalar_state", "world_state"]}, context)
     result = {"original_name": name, "binding": kind,
@@ -489,6 +497,36 @@ def _restore_placeholder_writers(scope):
                     behavior[runtime_field] = [ref for ref in runtime if ref != name]
 
 
+def _restore_unproved_scoped_writers(scope, variables):
+    """Reopen only unpinned model-authored qualified fields with real writers.
+
+    This is the same declaration contract used for new plans. Existing native
+    fields, read-only observations, verified source pins and canonical owners
+    retain their own authority. Never turn a runtime observation into storage
+    merely because its name contains a scope.
+    """
+    bindings = scope.get("behavior_state_bindings", {})
+    behaviors = scope.get("behavior_requirements", ())
+    written = {name for behavior in behaviors
+               for field in ("state_writes", "runtime_state_writes")
+               for name in behavior.get(field, ())
+               if _explicit_state_identity(name) is not None
+               and not _runtime_owned_state_reference(name, variables)}
+    for name in sorted(written):
+        prior = bindings.get(name)
+        if prior is None or prior.get("binding") != "world_state" or prior.get("verified_symbol_ref"):
+            continue
+        if prior.get("semantic_status") not in {"model_authored_unverified", "host_classified_unbound_read"}:
+            continue
+        del bindings[name]
+        for behavior in behaviors:
+            for field, runtime_field in (("state_reads", "runtime_state_reads"),
+                                         ("state_writes", "runtime_state_writes")):
+                if name in behavior.get(runtime_field, ()):
+                    behavior[field] = list(dict.fromkeys([*behavior.get(field, ()), name]))
+                    behavior[runtime_field] = [ref for ref in behavior[runtime_field] if ref != name]
+
+
 def _restore_declared_runtime_aliases(scope, variables):
     """Promote only provisional observations with exact declared identities.
 
@@ -572,6 +610,7 @@ def reconcile_behavior_state(router, plan):
     # Audit it BEFORE the no-unresolved-references fast return.
     _audit_saved_bindings(scope, variables)
     _restore_placeholder_writers(scope)
+    _restore_unproved_scoped_writers(scope, variables)
     collection_writes(scope, sections)
     known = {row["name"] for row in variables}
     # Earlier plans may put a reference into the runtime list even after its
@@ -613,7 +652,7 @@ def reconcile_behavior_state(router, plan):
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     checkpoint = BehaviorPlanningCheckpoint(scope, router)
-    identity = _digest({"schema": "mmm/behavior-state-bindings-v8",
+    identity = _digest({"schema": "mmm/behavior-state-bindings-v9",
                         "variables": variables, "behaviors": behaviors})
     path = (checkpoint.root / "state-bindings" / (identity + ".json")
             if checkpoint.enabled else None)

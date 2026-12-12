@@ -345,6 +345,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                           "trigger": existing.trigger, "effects": existing.effects,
                           "source_start": bounds[0], "source_end": bounds[1]})
         stop_reason = "source_exhausted"
+        completion_repair = None
         # Source length does not bound the number of independently observable
         # actions. The model finishes explicitly; a duplicate or ungrounded
         # response terminates the existing recovery path. The actual runtime
@@ -352,9 +353,21 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
         while True:
             remaining = list(_unclaimed_source(source_text, anchored))
             messages = _behavior_messages(scope, requirement, source_text, remaining, prior)
+            if completion_repair is not None:
+                feedback = json.loads(messages[-1]["content"])
+                feedback.update({
+                    "invalid_terminal": completion_repair,
+                    "repair": ("A completion must have no intent, source quote, trigger, effects or state accesses. "
+                               "If the rejected state accesses describe a missing occurrence, author "
+                               "that occurrence with status=behavior and its real source. Otherwise "
+                               "return a clean completion. Do not discard requested work."),
+                })
+                messages[-1] = {"role": "user", "content": json.dumps(feedback, ensure_ascii=False)}
             def validate_source_before_publication(candidate):
                 row = _validate_native_arguments(candidate, _BEHAVIOR_SCHEMA)
-                if row["status"] != "behavior":
+                if row["status"] == "complete":
+                    if any(row[key] for key in ("intent", "source_quote", "trigger", "effects", "state_reads", "state_writes")):
+                        raise _InvalidGroundedBehaviorDecision("nonempty_completion", row)
                     return row
                 row = _bind_approved_source_quote(
                     scope, requirement, source_text, row, anchored)
@@ -389,6 +402,16 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                         )
                     )
             except _InvalidGroundedBehaviorDecision as exc:
+                if exc.reason == "nonempty_completion":
+                    if completion_repair is None:
+                        completion_repair = exc.result
+                        print("CONSTRUCTION_BEHAVIOR_TERMINAL_REPAIR: " + parent, flush=True)
+                        continue
+                    # Full character coverage is not semantic completion. A
+                    # second invalid terminal cannot publish a complete plan.
+                    raise ValueError("CONSTRUCTION_BEHAVIOR_COMPLETION_INVALID: " + parent) from exc
+                if completion_repair is not None:
+                    raise ValueError("CONSTRUCTION_BEHAVIOR_COMPLETION_REPAIR_INVALID: " + parent) from exc
                 stop_reason = exc.reason
                 row = exc.result
                 print("CONSTRUCTION_BEHAVIOR_SOURCE_RECOVERY: " +
@@ -402,6 +425,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                 # Unclaimed source is emitted as explicit unresolved work.
                 # Never journal the invalid semantic choice as successful.
                 break
+            completion_repair = None
             if row["status"] == "complete":
                 stop_reason = "model_complete"
                 break

@@ -768,7 +768,17 @@ def finalize_source_ui_behavior_scope(plan, *, package):
         for decision in receipt["decisions"]:
             name, kind = decision["name"], decision["kind"]
             binding = bindings.get(name, {})
-            if kind != "runtime":
+            if binding.get("binding") in {"new_scalar_state", "canonical_state"}:
+                # A previously unbound observation may have acquired an exact
+                # canonical producer. Validate that binding, including native
+                # ownership and the declared scope, before translating the
+                # old decision's reference. Keep its original quote and access.
+                from .construction_behavior_state import _validate_replayed_binding
+                _validate_replayed_binding(name, binding, list(variables.values()))
+                name, kind = binding["state_name"], "canonical"
+                if name not in variables:
+                    raise ValueError("SOURCE_UI_STATE_CANONICAL_DECLARATION_MISSING: " + name)
+            elif kind != "runtime":
                 if binding.get("binding") == "world_state":
                     kind = "runtime"
                 elif binding.get("state_name"):

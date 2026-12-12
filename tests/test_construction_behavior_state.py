@@ -451,7 +451,7 @@ def test_existing_runtime_alias_is_restored_without_model():
 
 def test_qualified_field_declares_exact_owner_and_reuses_field():
     p = plan(reads=["WorkProgress"], writes=["block.work_progress"])
-    router = BindingRouter([{"binding": "new_scalar_state"}, {"type": "int"},
+    router = BindingRouter([{"type": "int"},
                             {"unit": "steps"}, {"default": "0"}, {"domain": "nonnegative"}])
     result = reconcile_behavior_state(router, p)
     row = result.request_scope["behavior_requirements"][0]
@@ -542,3 +542,35 @@ def test_placeholder_cannot_become_native_state_clone():
     ref = "supported_owner_scope.health"
     with pytest.raises(ValueError, match="PLACEHOLDER_NATIVE_COLLISION"):
         reconcile_behavior_state(BindingRouter([{"owner": "player"}]), plan(writes=[ref]))
+
+
+@pytest.mark.parametrize("scope", ["block", "player", "world"])
+def test_saved_qualified_writer_reopens_without_native_producer(scope):
+    ref = scope + ".work_progress"
+    original = plan()
+    behavior = original.request_scope["behavior_requirements"][0]
+    behavior.update(runtime_state_reads=[ref], runtime_state_writes=[ref])
+    original.request_scope["behavior_state_bindings"] = {ref: {
+        "original_name": ref, "binding": "world_state", "observation": "invented field",
+        "semantic_status": "model_authored_unverified"}}
+    before = original.to_dict()
+    result = reconcile_behavior_state(BindingRouter([
+        {"type": "int"}, {"unit": "steps"}, {"default": "0"}, {"domain": "nonnegative"}]), original)
+    row = result.request_scope["behavior_requirements"][0]
+    assert row["state_reads"] == row["state_writes"] == ["work_progress"]
+    assert row["runtime_state_reads"] == row["runtime_state_writes"] == []
+    assert result.structured_sections["state_model"]["specification"]["variables"][-1]["owner"] == scope
+    assert original.to_dict() == before
+    assert reconcile_behavior_state(BindingRouter(), result).to_dict() == result.to_dict()
+
+
+@pytest.mark.parametrize("ref,pinned", [("player.inventory", False), ("block.work_progress", True)])
+def test_qualified_native_or_pinned_writer_is_not_cloned(ref, pinned):
+    original = plan()
+    row = original.request_scope["behavior_requirements"][0]
+    row["runtime_state_writes"] = [ref]
+    original.request_scope["behavior_state_bindings"] = {ref: {
+        "original_name": ref, "binding": "world_state", "observation": ref,
+        "semantic_status": "model_authored_unverified", **({"verified_symbol_ref": "real:api"} if pinned else {})}}
+    result = reconcile_behavior_state(BindingRouter(), original)
+    assert result.to_dict() == original.to_dict()
