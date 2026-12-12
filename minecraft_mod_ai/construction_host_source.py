@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 
+from .block_instance_sampling_runtime import requires_runtime_graph
+
 from .construction_direct_writer import (
     _claim_checkpoint,
     _digest,
@@ -393,8 +395,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source_platform_records=json.loads(
                     bindings.get("source_platform_records_json") or "[]"),
             )
-            if source_route is None and (bindings.get("source_behavior_completion_exports_json")
-                                         or bindings.get("source_completion_bridge_exports_json")):
+            if source_route is None and requires_runtime_graph(bindings):
                 from .incremental_java_work_order import build_host_member_source_graph
                 source_route = build_host_member_source_graph(
                     behavior_rows, prompt["runtime_state_bindings"],
@@ -512,8 +513,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # separate exact-record receipt, even if a template compiles.
                 source = structural_source
                 if (source is None and not bindings.get("source_platform_records_json")
-                        and not bindings.get("source_behavior_completion_exports_json")
-                        and not bindings.get("source_completion_bridge_exports_json")):
+                        and not requires_runtime_graph(bindings)):
                     source = verified_entity_type_source(
                         effective_spec, contract, prompt["inspected_target_api"],
                         package=package, name=name, behaviors=behavior_rows,

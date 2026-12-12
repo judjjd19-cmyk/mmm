@@ -90,6 +90,42 @@ def _reachable_registration_calls(body: str) -> list[str]:
         if node.type == "method_invocation"
     ]
 
+def _registered_event_catalog(inspected_events, materialized_events):
+    from .block_instance_tick_abi import PROVENANCE, is_block_instance_tick
+    available = {str(row.get("event_id") or ""): row for row in inspected_events}
+    sampled = {}
+    for row in materialized_events:
+        if row.get("provenance") == PROVENANCE:
+            if not is_block_instance_tick(row) or row.get("event_id") in available or row.get("behavior_id") in sampled:
+                raise ValueError("FEATURE_PROOF_INSTANCE_EVENT_RECEIPT_INVALID")
+            sampled[row["behavior_id"]] = row
+            continue
+        _add_materialized_event(available, row)
+    if {row["event_id"] for row in sampled.values()} & available.keys():
+        raise ValueError("FEATURE_PROOF_DUPLICATE_EVENT_ID")
+    return available, sampled
+
+
+def _add_materialized_event(available, row):
+    if (row.get("provenance") not in {"verified_source_site_mixin", "host_typed_ui_action", "host_timed_block_operation"}
+            or not row.get("event_id") or not row.get("event_owner")
+            or row.get("event_field") != ("TIMED_OPERATION_FINISHED"
+                if row.get("provenance") == "host_timed_block_operation" else "EVENT")):
+        raise ValueError("FEATURE_PROOF_CUSTOM_EVENT_RECEIPT_INVALID")
+    if row["event_id"] in available:
+        raise ValueError("FEATURE_PROOF_DUPLICATE_EVENT_ID")
+    available[row["event_id"]] = row
+
+
+def _eligible_events(identity, explicit, available, sampled):
+    if identity in sampled:
+        row = sampled[identity]
+        if explicit and explicit != row["event_id"]:
+            raise ValueError("FEATURE_PROOF_INSTANCE_EVENT_OWNER_DRIFT: " + identity)
+        return [row]
+    return [available[explicit]] if explicit in available else [] if explicit else list(available.values())
+
+
 def validate_registered_event_sources(
     source: str,
     behaviors: Sequence[Mapping],
@@ -106,16 +142,7 @@ def validate_registered_event_sources(
 
     masked = _lexical_code(source)
     compact = re.sub(r"\s+", "", masked)
-    available = {str(row.get("event_id") or ""): row for row in inspected_events}
-    for row in materialized_events:
-        if (row.get("provenance") not in {"verified_source_site_mixin", "host_typed_ui_action", "host_timed_block_operation"}
-                or not row.get("event_id") or not row.get("event_owner")
-                or row.get("event_field") != ("TIMED_OPERATION_FINISHED"
-                    if row.get("provenance") == "host_timed_block_operation" else "EVENT")):
-            raise ValueError("FEATURE_PROOF_CUSTOM_EVENT_RECEIPT_INVALID")
-        if row["event_id"] in available:
-            raise ValueError("FEATURE_PROOF_DUPLICATE_EVENT_ID")
-        available[row["event_id"]] = row
+    available, sampled = _registered_event_catalog(inspected_events, materialized_events)
     for behavior in behaviors:
         identity = str(behavior.get("behavior_id") or "")
         if not identity:
@@ -129,8 +156,7 @@ def validate_registered_event_sources(
         if not re.search(r"\b" + re.escape(handler) + r"\b", body):
             raise ValueError("FEATURE_PROOF_HANDLER_NOT_CONNECTED: " + identity)
         explicit = str(behavior.get("event_binding") or "")
-        eligible = ([available[explicit]] if explicit in available else
-                    [] if explicit else list(available.values()))
+        eligible = _eligible_events(identity, explicit, available, sampled)
         found = False
         registration_calls = _reachable_registration_calls(body)
         for event in eligible:

@@ -209,3 +209,20 @@ def seed_source_ui_callbacks(builder, *, initial=True) -> None:
     for listener in reversed(listeners):
         builder.pending.remove(listener)
         builder.pending.appendleft(listener)
+
+
+def source_owned_runtime_work(bindings, behaviors, package, context, contract_check):
+    from .block_instance_sampling_plan import BINDING
+    from .block_instance_sampling_runtime import materialized_sampling_events
+    from .host_timed_block_operation import materialized_timer_owners
+    events, extra = source_owned_ui_work(bindings, behaviors, default_package=package)
+    if not bindings.get(BINDING):
+        return events, extra
+    sampled = materialized_sampling_events(bindings, behaviors, materialized_timer_owners(context or {}))
+    if events.keys() & sampled.keys():
+        raise ValueError("BLOCK_INSTANCE_SAMPLING_OCCURRENCE_CONFLICT")
+    rows = {row["behavior_id"]: row for row in behaviors}
+    for identity, event in sampled.items():
+        if not contract_check(event, rows[identity]):
+            raise ValueError("BLOCK_INSTANCE_SAMPLING_CALLBACK_OWNER_MISMATCH: " + identity)
+    return {**events, **sampled}, extra

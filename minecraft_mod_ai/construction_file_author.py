@@ -516,12 +516,8 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
             package=package, side=str(spec.get("side") or "COMMON").upper(),
         )
         registered_custom.extend(registered_ui)
-        from .host_timed_block_operation import completion_duration, verify_timed_operation_wiring
-        if any(completion_duration(row) is not None for row in checked_behaviors):
-            from .host_prerequisite_api import read_prerequisite_apis
-            timed_context = {**context, "host_verified_prerequisite_api": read_prerequisite_apis(
-                context, target_path=spec["target_path"], source_context=source_context)}
-            registered_custom.extend(verify_timed_operation_wiring(source, checked_behaviors, timed_context))
+        from .host_timed_block_operation import registered_block_runtime_events
+        registered_custom.extend(registered_block_runtime_events(source, checked_behaviors, context, spec, source_context))
         validate_registered_event_sources(
             source, checked_behaviors, checked_events,
             materialized_events=registered_custom)

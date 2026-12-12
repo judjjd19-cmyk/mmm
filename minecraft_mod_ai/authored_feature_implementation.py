@@ -71,6 +71,8 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_
     from .source_ui_actions import source_ui_callback
     owners = plan.content_design.get("_request_runtime_owners", ())
     requirement_ids = tuple(requirement_ids or (rid,))
+    from .block_instance_sampling_plan import bind_feature_sampling_contracts
+    bind_feature_sampling_contracts(plan, bindings, requirement_ids)
     callbacks = [{**source_ui_callback(row, package=package_name), "source_ui_record": deepcopy(row)}
                  for requirement_id in requirement_ids
                  for row in _source_ui_records(plan, requirement_id)]
@@ -779,3 +781,15 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
         canonical_leaf=leaf, implementation_id=binding["implementation_id"],
     )
     return module, job
+
+
+def route_content_runtime_owners(plan, modules, facts, route):
+    modules, facts = route(plan, modules, facts)
+    from .block_instance_sampling_plan import checked_sampling_plan, extend_sampling_artifacts
+    if not checked_sampling_plan(plan):
+        return modules, facts
+    from .block_entity_owner_binding import resolve_block_entity_host_sets
+    from .implementation_fact import ImplementationFact, FactType
+    return extend_sampling_artifacts(plan, modules, facts,
+        host_sets=resolve_block_entity_host_sets(facts), make_module=ProductionModule,
+        make_fact=ImplementationFact, fact_type=FactType)

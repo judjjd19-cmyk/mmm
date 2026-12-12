@@ -42,9 +42,15 @@ def snapshot_strategy(row):
     return None
 
 
+def _has_sampled_owner(event):
+    from .block_instance_tick_abi import is_block_instance_tick
+    params = event.get("parameters") or ()
+    return bool(params and (params[0] in _OWNERS or is_block_instance_tick(event)))
+
+
 def activation_options(event, runtime_inputs):
     params = event.get("parameters") or ()
-    if not params or params[0] not in _OWNERS:
+    if not _has_sampled_owner(event):
         return {}
     result = {}
     for index, row in enumerate(runtime_inputs):

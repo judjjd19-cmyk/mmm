@@ -69,7 +69,8 @@ def test_only_same_requirement_start():
 def test_exact_materialized_bound_mold(tmp_path):
     ctx = context(tmp_path)
     assert 'TIMED_OPERATION_FINISHED' not in mold(False)
-    assert 'createTickerHelper(type, TYPE, GeneratedBlockEntity::tickTimedOperation)' in mold()
+    assert 'createTickerHelper(type, TYPE, GeneratedBlockEntity::tickInstance)' in mold()
+    assert 'tickTimedOperation(level, pos, state, entity);' in mold()
     assert 'org.example.machine.MachineRegistry' in materialized_timer_owners(ctx)
     f = tmp_path / ctx['host_verified_prerequisite_api'][0]['path']
     f.write_text(f.read_text() + '\n// unauthorized edit\n')

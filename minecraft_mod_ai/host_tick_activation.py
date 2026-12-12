@@ -28,10 +28,7 @@ _ACTIVATION_SCHEMA = {
 }
 
 
-def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
-    """Return a structurally bound mode without guessing from trigger words."""
-    if not isinstance(selected_event, dict):
-        raise ValueError("CALLBACK_SAMPLED_EVENT_UNVERIFIED")
+def _sampled_event(selected_event):
     ticks = inspected_state_ticks([selected_event])
     # A host-planned Mixin into an inspected vanilla tick has the same sampled
     # recurrence semantics as a Fabric tick callback. Without this marker, a
@@ -43,7 +40,15 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
         and isinstance(selected_event.get("source_site_ref"), str)
         and bool(selected_event["source_site_ref"])
     )
-    if not (ticks or sampled_mixin):
+    from .block_instance_tick_abi import is_block_instance_tick
+    return bool(ticks or sampled_mixin or is_block_instance_tick(selected_event))
+
+
+def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
+    """Return a structurally bound mode without guessing from trigger words."""
+    if not isinstance(selected_event, dict):
+        raise ValueError("CALLBACK_SAMPLED_EVENT_UNVERIFIED")
+    if not _sampled_event(selected_event):
         # A non-tick occurrence executes each time its actual event fires.
         return "while_true"
     runtime_inputs = () if runtime_inputs is None else runtime_inputs

@@ -12,6 +12,8 @@ import json
 import re
 from pathlib import Path
 
+from .block_instance_tick_abi import TICKER_MEMBER, extend_instance_sampling
+
 MARKER = "// MMM:HOST_TIMED_BLOCK_OPERATION_V1"
 EVENT = "TIMED_OPERATION_FINISHED"
 PARAMETERS = ["net.minecraft.server.level.ServerLevel", "net.minecraft.core.BlockPos",
@@ -91,14 +93,6 @@ REGISTRY_MEMBERS = '''    // MMM:HOST_TIMED_BLOCK_OPERATION_V1
     }
 
 '''
-TICKER_MEMBER = '''        @Override
-        public <T extends BlockEntity> net.minecraft.world.level.block.entity.BlockEntityTicker<T> getTicker(
-                net.minecraft.world.level.Level level, BlockState state, BlockEntityType<T> type) {
-            if (!(level instanceof net.minecraft.server.level.ServerLevel)) return null;
-            return createTickerHelper(type, TYPE, GeneratedBlockEntity::tickTimedOperation);
-        }
-
-'''
 ENTITY_MEMBERS = '''        private long mmmDueTick = -1L;
         private String mmmOperation = "";
         private java.util.UUID mmmActor;
@@ -172,13 +166,16 @@ ENTITY_MEMBERS = '''        private long mmmDueTick = -1L;
 def extend_timed_block_entity(source):
     """Add a dormant capability only to the actual bound block's factory."""
     anchors = (("    @Override\n    public void onInitialize()", REGISTRY_MEMBERS),
-               ("        @Override\n        public BlockEntity newBlockEntity", TICKER_MEMBER),
                ("        public GeneratedBlockEntity(BlockPos pos, BlockState state)", ENTITY_MEMBERS))
     for anchor, content in anchors:
         if source.count(anchor) != 1:
             raise ValueError("TIMED_BLOCK_ENTITY_MOLD_DRIFT")
         source = source.replace(anchor, content + anchor, 1)
     return source
+
+
+def extend_bound_instance_lifecycle(source, count):
+    return extend_instance_sampling(extend_timed_block_entity(source), count, timed=True)
 
 
 def duration_ticks(text):
@@ -413,3 +410,16 @@ def verify_timed_operation_wiring(source, behaviors, context):
             for index, label in ((2, "actual initiating player"), (3, "captured timer payload"))], [_text(raw, effect)])
         result.append(event)
     return result
+
+
+def registered_block_runtime_events(source, behaviors, context, spec, source_context):
+    from .block_instance_sampling_plan import BINDING
+    from .block_instance_sampling_runtime import materialized_sampling_events
+    bindings = spec.get("bindings", {})
+    if not (bindings.get(BINDING) or any(completion_duration(row) is not None for row in behaviors)):
+        return []
+    from .host_prerequisite_api import read_prerequisite_apis
+    verified = {**context, "host_verified_prerequisite_api": read_prerequisite_apis(
+        context, target_path=spec["target_path"], source_context=source_context)}
+    return [*verify_timed_operation_wiring(source, behaviors, verified),
+            *materialized_sampling_events(bindings, behaviors, materialized_timer_owners(verified)).values()]

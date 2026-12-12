@@ -603,11 +603,11 @@ def compose_first_pass_java(
         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
     if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
         from .host_fabric_callback_abi import callback_interfaces
-        from .source_ui_callback_authoring import source_owned_ui_work
+        from .source_ui_callback_authoring import source_owned_runtime_work
 
         symbol_index = (construction_context or {}).get("symbols") or {}
         event_candidates = callback_interfaces(symbol_index, side=str(spec.get("side") or "COMMON"))
-        declared_ui, additional_ui = source_owned_ui_work(bindings, behaviors, default_package=package_name)
+        declared_ui, additional_ui = source_owned_runtime_work(bindings, behaviors, package_name, construction_context, callback_contract_check)
         site_bindings = (construction_context or {}).get("source_site_bindings") or {}
         if not isinstance(site_bindings, Mapping):
             raise ValueError("JAVA_SOURCE_SITE_BINDINGS_INVALID")

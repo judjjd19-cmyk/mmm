@@ -195,8 +195,8 @@ public final class {class_name} implements ModInitializer {{
     source = _render_multi_host(source, mod_id, bound_block_subjects, bound_registry_owner)
     bound = bound_block_subject is not None or bool(bound_block_subjects)
     if bound:
-        from .host_timed_block_operation import extend_timed_block_entity
-        source = extend_timed_block_entity(source)
+        from .host_timed_block_operation import extend_bound_instance_lifecycle
+        source = extend_bound_instance_lifecycle(source, max(1, len(bound_block_subjects)))
     return {
         "render_mold": source,
         "slots": [],

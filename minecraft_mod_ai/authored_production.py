@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .authored_plan import AuthoredPlan
+from .authored_feature_implementation import route_content_runtime_owners
 from .complete_spec import (
     AssetRequest,
     CompleteProposal,
@@ -788,7 +789,7 @@ def _compile_content_artifact_graph(
                 f"CONTENT_DESIGN_INVALID: _implementation_facts[{index}] must be an object"
             )
         parsed_facts.append(ImplementationFact.from_dict(dict(item)))
-    modules, facts = _route_saved_interactions(plan, modules, tuple(parsed_facts))
+    modules, facts = route_content_runtime_owners(plan, modules, tuple(parsed_facts), _route_saved_interactions)
     if modules and not facts:
         raise ValueError("CONTENT_ARTIFACT_FACTS_REQUIRED")
 
@@ -1299,10 +1300,9 @@ def compile_authored_design(
             design_content.pop(RECIPIENT_BINDING_KEY, None)
         plan = replace(plan, content_design=design_content)
         design["authored_plan"] = plan.to_dict()
-    # All expensive accepted content, typed IR, behavior and occurrence work
-    # is now available. Preserve it before the host compiler can fail.
-    from .prepared_plan_snapshot import persist_prepared_plan
-    persist_prepared_plan(plan)
+    # Preserve the complete typed runtime ownership plan before lowering.
+    from .prepared_plan_snapshot import persist_runtime_ready_plan
+    plan = persist_runtime_ready_plan(router, plan, adapter, design)
     from .request_scope_coverage import lower_with_scope_repair
     return lower_with_scope_repair(lower_bound_authored_plan, plan, design=design, base=base,
                                    adapter=adapter, production_state_section=production_state_section,
