@@ -48,9 +48,14 @@ def _atomic_write(path: Path, contents: str) -> None:
             os.unlink(temporary)
 
 
+def _real_source_symbol(row, kind):
+    return (isinstance(row, Mapping) and row.get("kind") == kind
+            and row.get("provenance") != "construction_plan")
+
+
 def _verified_method(symbols: Mapping, site_ref: str) -> dict:
     row = symbols.get(site_ref)
-    if not isinstance(row, Mapping) or row.get("kind") != "METHOD":
+    if not _real_source_symbol(row, "METHOD"):
         raise ValueError("SOURCE_SITE_METHOD_NOT_INSPECTED: " + site_ref)
     owner, name = row.get("owner"), row.get("name")
     if (not isinstance(owner, str) or not _CLASS.fullmatch(owner)
@@ -64,12 +69,11 @@ def _verified_method(symbols: Mapping, site_ref: str) -> dict:
     if (access & (8 | 256 | 1024 | 4096)) or row.get("static"):
         raise ValueError("SOURCE_SITE_NOT_INJECTABLE")
     parent = symbols.get(owner)
-    if not isinstance(parent, Mapping) or parent.get("kind") != "CLASS":
+    if not _real_source_symbol(parent, "CLASS"):
         # Bytecode symbol tables may key classes by an opaque symbol ID.
         # Require their actual inspected CLASS entry, not a string guess.
         parent = next((value for value in symbols.values()
-                       if isinstance(value, Mapping)
-                       and value.get("kind") == "CLASS"
+                       if _real_source_symbol(value, "CLASS")
                        and value.get("owner") == owner), None)
     if parent is None:
         raise ValueError("SOURCE_SITE_OWNER_NOT_INSPECTED")
@@ -79,6 +83,32 @@ def _verified_method(symbols: Mapping, site_ref: str) -> dict:
     checked = dict(row)
     checked.update(owner=owner, name=name, arguments=args, result=ret, descriptor=descriptor)
     return checked
+
+
+def _site_parameters(site):
+    return [site["owner"], *site["arguments"]]
+
+
+def inspected_site_callback_contract(symbols, site_ref):
+    """Exact future listener ABI, before any Mixin or event is generated.
+
+    No event ID is asserted here. Only the receiver and the actual method
+    parameters are available. An eventual registration must still be proven.
+    """
+    site = _verified_method(symbols, site_ref)
+    return {"source_site_ref": site_ref, "parameters": _site_parameters(site),
+            "return_type": "void", "throws": [], "type_parameters": [],
+            "provenance": "verified_source_site_mixin"}
+
+
+def site_satisfies_callback_contract(symbols, site_ref, contract_check):
+    if contract_check is None:
+        return True
+    try:
+        abi = inspected_site_callback_contract(symbols, site_ref)
+    except ValueError:
+        return False
+    return bool(contract_check(abi))
 
 
 def plan_verified_custom_event(
@@ -121,7 +151,7 @@ def plan_verified_custom_event(
     event_name, mixin_name = "MmmEvent" + digest, "MmmMixin" + digest
     event_owner = package + "." + event_name
     mixin_file = mod_id + ".mmm_" + digest + ".mixins.json"
-    args = [site["owner"], *site["arguments"]]
+    args = _site_parameters(site)
     declarations = ", ".join(
         type_name + " v" + str(i) for i, type_name in enumerate(args)
     )

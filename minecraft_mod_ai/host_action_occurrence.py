@@ -168,10 +168,24 @@ def _project_manual_occurrence(router, behavior, *, context, symbols, package, b
     )
 
 
+def _require_site_contract(behavior, source_ref, symbols, contract_check):
+    from .source_owned_custom_event import site_satisfies_callback_contract
+    if not site_satisfies_callback_contract(symbols, source_ref, contract_check):
+        raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
+                                    reason="source_site_missing_required_runtime_identity", inspected=1)
+
+
+def _admit_manual_occurrence(produced, contract_check):
+    if produced is None or contract_check is None:
+        return produced
+    return produced if contract_check(produced["callback"]) else None
+
+
 def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
-                                      symbols, package, bindings, side):
+                                      symbols, package, bindings, side, contract_check=None):
     """Resolve a pinned site or the exact native/manual producer contract."""
     if source_ref:
+        _require_site_contract(behavior, source_ref, symbols, contract_check)
         return source_ref, False, None
     if behavior.get("event_binding"):
         raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
@@ -183,18 +197,19 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
             "bindings": bindings, "side": side}
     if has_host_manual_occurrence(behavior, symbols=symbols, context=context,
                                   bindings=bindings, side=side):
-        produced = _project_manual_occurrence(router, behavior, **args)
+        produced = _admit_manual_occurrence(_project_manual_occurrence(router, behavior, **args), contract_check)
         if produced is not None:
             return None, False, produced
-    sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side)
+    sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side, contract_check=contract_check)
     if sampled:
         return sampled, True, None
     try:
-        return choose_verified_source_site(router, behavior, symbols, side=side), False, None
+        return choose_verified_source_site(router, behavior, symbols, side=side,
+                                           contract_check=contract_check), False, None
     except SourceHookUnavailable:
         if occurrence_family(behavior) is not None:
             raise
-        produced = _project_manual_occurrence(router, behavior, **args)
+        produced = _admit_manual_occurrence(_project_manual_occurrence(router, behavior, **args), contract_check)
         if produced is not None:
             return None, False, produced
         raise

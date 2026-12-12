@@ -4,8 +4,12 @@ from __future__ import annotations
 import json
 
 from .construction_type_contracts import inspected_subtype
-from .host_verified_callback_ops import _callback_parameters
 from .java_operation_ir import parameter_types
+
+
+def _callback_parameters(frame):
+    from .host_verified_callback_ops import _callback_parameters as parse_parameters
+    return parse_parameters(frame)
 
 
 def state_owners(section):
@@ -52,18 +56,17 @@ def _receivers(api, inputs, types):
     ]
 
 
-def _block_identity(api, inputs):
-    """Prove one server dimension and one real block coordinate, not a player position.
+_BLOCK_POSITIONS = ("net.minecraft.core.BlockPos", "net.minecraft.util.math.BlockPos")
+_BLOCK_HITS = ("net.minecraft.world.phys.BlockHitResult", "net.minecraft.util.hit.BlockHitResult")
+_BLOCK_ENTITIES = ("net.minecraft.world.level.block.entity.BlockEntity", "net.minecraft.block.entity.BlockEntity")
 
-    The returned identity is compatible with the existing owner-context
-    lowering. It is null on a client-side callback and is never globalized.
-    """
+
+def _direct_block_identity(api, inputs, targets):
+    """A direct coordinate or hit result belongs to the callback's verified world."""
     world = _identity(api, inputs, "world")
     if world is None:
         return None
-    positions = ("net.minecraft.core.BlockPos", "net.minecraft.util.math.BlockPos")
-    hits = ("net.minecraft.world.phys.BlockHitResult", "net.minecraft.util.hit.BlockHitResult")
-    targets = [(kind, name) for kind, name in inputs if kind in positions + hits]
+    positions, hits = _BLOCK_POSITIONS, _BLOCK_HITS
     if len(targets) != 1:
         return None
     kind, target = targets[0]
@@ -84,6 +87,83 @@ def _block_identity(api, inputs):
         f'({guard} ? null : {receiver}.{dimension_getter} + ":" + {position}.{packed[0]}())',
         "toString()",
     )
+
+
+def _block_entity_receiver(api, inputs):
+    """Accept an actual inspected BlockEntity subtype, never a name match."""
+    symbols = getattr(api, "type_symbols", {})
+    return [(kind, name) for kind, name in inputs if api._accessible(kind)
+            and any(inspected_subtype(symbols, kind, parent) for parent in _BLOCK_ENTITIES)]
+
+
+def _server_level_from_block_entity(api, kind, target):
+    getter = _getter(api, kind, ("getLevel", "getWorld"), (*_LEVELS, *(_BASE_TYPES[k] for k in _LEVELS)))
+    if getter is None:
+        return None
+    method, returned = getter
+    level = f"{target}.{method}()"
+    if returned in _LEVELS:
+        return returned, f"({target} == null ? null : {level})"
+    server = next((candidate for candidate in _LEVELS if _BASE_TYPES[candidate] == returned), None)
+    if server is None or not api._accessible(server) or not inspected_subtype(api.type_symbols, server, returned):
+        return None
+    return server, f"({target} != null && {level} instanceof {server} ? ({server}) {level} : null)"
+
+
+def _entity_block_identity(api, receiver):
+    kind, target = receiver
+    level = _server_level_from_block_entity(api, kind, target)
+    coordinate = _getter(api, kind, ("getBlockPos", "getPos"), _BLOCK_POSITIONS)
+    if level is None or coordinate is None:
+        return None
+    position = f"{target}.{coordinate[0]}()"
+    packed = _getter(api, coordinate[1], ("asLong",), ("long",))
+    if packed is None:
+        return None
+    world = _world_dimension(api, *level)
+    if world is None:
+        return None
+    receiver, dimension = world
+    return (f'({receiver} == null || {position} == null ? null : '
+            f'{receiver}.{dimension} + ":" + {position}.{packed[0]}())', "toString()")
+
+
+def _block_identity(api, inputs):
+    """Derive the actual dimension and position from a single owner.
+
+    Do not combine a BlockEntity position with an independently supplied world,
+    or infer a target block from a player. Ambiguous owner inputs are rejected.
+    """
+    targets = [(kind, name) for kind, name in inputs if kind in _BLOCK_POSITIONS + _BLOCK_HITS]
+    if targets:
+        return _direct_block_identity(api, inputs, targets)
+    entities = _block_entity_receiver(api, inputs)
+    return _entity_block_identity(api, entities[0]) if len(entities) == 1 else None
+
+
+def _world_dimension(api, kind, receiver):
+    key = _getter(api, kind, ("dimension", "getRegistryKey"), _KEYS)
+    if key is None:
+        return None
+    identifier = _getter(api, key[1], ("identifier", "location", "getValue"), _IDS)
+    return (receiver, f"{key[0]}().{identifier[0]}().toString()") if identifier else None
+
+
+def _world_receiver_from_owner(api, inputs):
+    # The world used for a block-scoped operation must come from its block
+    # entity, rather than an arbitrary player in another dimension.
+    entities = _block_entity_receiver(api, inputs)
+    if entities:
+        return _server_level_from_block_entity(api, *entities[0]) if len(entities) == 1 else None
+    players = _receivers(api, inputs, _PLAYERS)
+    if len(players) != 1:
+        return None
+    player_type, player = players[0]
+    bridge = _getter(api, player_type, ("level", "serverLevel", "getServerWorld"), _LEVELS)
+    if bridge is None:
+        return None
+    method, kind = bridge
+    return kind, f"({player} == null ? null : {player}.{method}())"
 
 
 def _identity(api, inputs, scope):
@@ -107,15 +187,10 @@ def _identity(api, inputs, scope):
         method, kind = bridge
         receiver = f"{source}.{method}()"
     elif scope not in {"player", "team"}:
-        players = _receivers(api, inputs, _PLAYERS)
-        if len(players) != 1:
+        owner = _world_receiver_from_owner(api, inputs)
+        if owner is None:
             return None
-        player_type, player = players[0]
-        bridge = _getter(api, player_type, ("level", "serverLevel", "getServerWorld"), types)
-        if bridge is None:
-            return None
-        method, kind = bridge
-        receiver = f"({player} == null ? null : {player}.{method}())"
+        kind, receiver = owner
     else:
         return None
     if scope == "team":
@@ -129,11 +204,7 @@ def _identity(api, inputs, scope):
     if scope == "player":
         uuid = _getter(api, kind, ("getUUID", "getUuid"), ("java.util.UUID",))
         return (receiver, f"{uuid[0]}()") if uuid else None
-    key = _getter(api, kind, ("dimension", "getRegistryKey"), _KEYS)
-    if key is None:
-        return None
-    identifier = _getter(api, key[1], ("identifier", "location", "getValue"), _IDS)
-    return (receiver, f"{key[0]}().{identifier[0]}().toString()") if identifier else None
+    return _world_dimension(api, kind, receiver)
 
 
 def callback_state_owner_conflicts(event, behavior, owners, api):

@@ -13,6 +13,7 @@ import re
 from .fixed_template_generation import _validate_native_arguments
 from .java_operation_ir import parameter_types
 from .source_owned_hook import SourceHookUnavailable
+from .source_owned_custom_event import site_satisfies_callback_contract
 
 
 _STOPWORDS = frozenset({
@@ -42,8 +43,22 @@ def _words(text: object) -> set[str]:
     return variants
 
 
+def _ranked_admitted_sites(matches, symbols, limit, contract_check):
+    # Filter before taking the top N. A large set of similar but uncallable
+    # symbols must not crowd a real owner-compatible source out of retrieval.
+    if limit <= 0:
+        return []
+    result = []
+    for _, ref, row in sorted(matches, key=lambda item: (-item[0], item[1])):
+        if site_satisfies_callback_contract(symbols, ref, contract_check):
+            result.append(row)
+        if len(result) >= limit:
+            break
+    return result
+
+
 def shortlist_verified_sites(behavior: Mapping, symbols: Mapping, *, limit=24,
-                            side="COMMON") -> list[dict]:
+                            side="COMMON", contract_check=None) -> list[dict]:
     """Include relevant *existing* Java methods, never an invented source owner."""
     words = _words(" ".join(str(behavior.get(key) or "") for key in (
         "trigger", "intent", "source_quote", "effects")))
@@ -111,13 +126,17 @@ def shortlist_verified_sites(behavior: Mapping, symbols: Mapping, *, limit=24,
             "return_type": row.get("return_type"),
             "source_path": source or None,
         }))
-    matches.sort(key=lambda item: (-item[0], item[1]))
-    return [row for _, _, row in matches[:limit]]
+    return _ranked_admitted_sites(matches, symbols, limit, contract_check)
 
+
+
+def _single_admitted_tick(entries, symbols, contract_check):
+    return (len(entries) == 1 and
+            site_satisfies_callback_contract(symbols, entries[0][0], contract_check))
 
 
 def choose_verified_sampled_tick_site(
-    router, behavior: Mapping, symbols: Mapping, *, side="COMMON",
+    router, behavior: Mapping, symbols: Mapping, *, side="COMMON", contract_check=None,
 ) -> str | None:
     """Find an inspected lifecycle producer for a sampled *state predicate*.
 
@@ -170,7 +189,7 @@ def choose_verified_sampled_tick_site(
     # Ambiguous overloads must not be resolved by a model's invented signature.
     inspected = {}
     for mode, entries in candidates.items():
-        if len(entries) != 1:
+        if not _single_admitted_tick(entries, symbols, contract_check):
             continue
         ref, row = entries[0]
         inspected[mode] = {
@@ -220,9 +239,10 @@ def choose_verified_sampled_tick_site(
     return inspected[mode]["ref"] if mode in inspected else None
 
 
-def choose_verified_source_site(router, behavior: Mapping, symbols: Mapping, *, side="COMMON") -> str:
+def choose_verified_source_site(router, behavior: Mapping, symbols: Mapping, *,
+                                side="COMMON", contract_check=None) -> str:
     behavior_id = str(behavior.get("behavior_id") or "")
-    candidates = shortlist_verified_sites(behavior, symbols, side=side)
+    candidates = shortlist_verified_sites(behavior, symbols, side=side, contract_check=contract_check)
     if not candidates:
         raise SourceHookUnavailable(
             behavior_id, reason="no_relevant_inspected_source_site", inspected=0)

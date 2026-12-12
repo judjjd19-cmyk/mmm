@@ -561,8 +561,7 @@ def compose_first_pass_java(
                 target_path=str(spec["target_path"]), owner=package_name + "." + class_name)
             if any(bridge_argument(bridge, event, bridge_api) is None for bridge in bridges):
                 return False
-        # A checked owner identity and a checked changing-value producer are
-        # independent obligations, and both must hold on ONE callback.
+        # Both owner identity and changing-value producer must hold on one callback ABI.
         if (state_identity_api is not None and callback_state_owner_conflicts(
                 event, behavior, canonical_state_owners, state_identity_api)):
             return False
@@ -749,6 +748,7 @@ def compose_first_pass_java(
                     router, behavior, source_ref=source_ref, context=construction_context,
                     symbols=symbol_index, package=package_name,
                     bindings=bindings, side=str(spec.get("side") or "COMMON").upper(),
+                    contract_check=lambda event, row=behavior: callback_contract_check(event, row),
                 )
                 if produced is not None:
                     from .source_occurrence_integrity import reject_ui_occurrence_substitution
