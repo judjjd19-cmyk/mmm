@@ -419,9 +419,17 @@ def generate_fixed_template_value(
     output_token_ceiling: int | None = None,
     single_pass: bool = False,
     allow_repair_reasoning: bool = False,
+    validate_planner_value: Any = None,
 ) -> Any:
-    """Return host-validated structured data through exactly one role transport."""
+    """Return host-validated structured data through exactly one role transport.
 
+    A planner semantic validator, when supplied, must raise on rejection.
+    It runs before durable construction publication and again on replay.
+    """
+    if validate_planner_value is not None and (
+        role != "planner" or not callable(validate_planner_value)
+    ):
+        raise TypeError("fixed-template semantic validator requires the planner role")
     if not isinstance(response_schema, Mapping):
         raise TypeError("fixed-template generation requires a response_schema mapping")
     if role == "planner":
@@ -441,7 +449,6 @@ def generate_fixed_template_value(
         )
         # Planner output is data, never an action. No semantic prelude,
         # native function call, or unconstrained source authoring.
-        generate_text = _structured_text_generator(router)
     else:
         assert_atomic_model_schema(
             response_schema,
@@ -510,23 +517,48 @@ def generate_fixed_template_value(
             # Only an explicitly scoped semantic repair can opt into Qwen4's
             # separate reasoning channel while retaining the same JSON sampler.
             force_non_thinking = qwen_family_name(_role_config(router, role)) != "qwen4"
-        raw = generate_text(
-            role,
-            messages,
-            media_paths=(),
-            response_format=_JSON_FIXTURE_FORMAT,
-            response_schema=effective_schema,
-            enable_tools=False,
-            output_token_ceiling=required_ceiling,
-            force_non_thinking=force_non_thinking,
-        )
-        _reject_undeclared_fields(raw, response_schema)
-        validated = validate_structured_output(
-            raw,
-            response_format=_JSON_FIXTURE_FORMAT,
-            response_schema=response_schema,
-        )
-        return json.loads(validated)
+        def decode(raw):
+            _reject_undeclared_fields(raw, response_schema)
+            validated = validate_structured_output(
+                raw,
+                response_format=_JSON_FIXTURE_FORMAT,
+                response_schema=response_schema,
+            )
+            value = json.loads(validated)
+            # The unprojected host contract and caller's semantic checks
+            # remain authoritative even when replaying a previously accepted
+            # decoder response.
+            Draft202012Validator(response_schema).validate(value)
+            if validate_planner_value is not None:
+                validate_planner_value(value)
+            return value
+
+        def infer(delegate):
+            raw = _structured_text_generator(delegate)(
+                role,
+                messages,
+                media_paths=(),
+                response_format=_JSON_FIXTURE_FORMAT,
+                response_schema=effective_schema,
+                enable_tools=False,
+                output_token_ceiling=required_ceiling,
+                force_non_thinking=force_non_thinking,
+            )
+            return raw, decode(raw)
+
+        from .construction_journal import JournaledConstructionRouter
+        if isinstance(router, JournaledConstructionRouter):
+            # The construction router deliberately retires raw generate_text.
+            # Use its validated inference transaction, never an unjournaled
+            # bypass or a native tool call for a planner data record.
+            return router.generate_validated_structured_data(
+                role, messages, data_name="fixed_planner_template",
+                parameters=response_schema, validate=decode, infer=infer,
+                transport_schema=effective_schema,
+                output_token_ceiling=required_ceiling,
+                force_non_thinking=force_non_thinking,
+            )
+        return infer(router)[1]
 
     if _structured_text_transport_required(router, role):
         generate_text = _structured_text_generator(router)

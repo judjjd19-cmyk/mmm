@@ -101,3 +101,99 @@ def test_legacy_semantic_contract_requires_one_closed_field_authoring(monkeypatc
                                                   package="demo", name="Result")
     assert len(calls) == 1
     assert "record Payload(int field_count, String field_status)" in source
+
+
+
+class _ConstrainedPlannerBackend:
+    def __init__(self, *values):
+        self.values = iter(values)
+        self.calls = []
+
+    def generate_text(self, role, messages, **kwargs):
+        assert role == "planner"
+        assert kwargs["response_format"] == "json"
+        assert kwargs["enable_tools"] is False
+        assert kwargs["response_schema"]
+        assert kwargs["output_token_ceiling"] > 0
+        self.calls.append((messages, kwargs))
+        return json.dumps(next(self.values))
+
+    def generate_tool_decision(self, *args, **kwargs):
+        pytest.fail("Planner data must not use native tools")
+
+
+def _journal(backend, tmp_path, config, *, observation=None):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    context = {"target": {"minecraft": "26.2", "loader": "fabric"},
+               "prerequisite_hashes": {}, "authoring_contract": {}}
+    if observation is not None:
+        context["runtime_repair_feedback"] = observation
+    return JournaledConstructionRouter(backend, tmp_path, config, context)
+
+
+def _legacy_packet(direction):
+    config, contract = spec(direction, {})
+    config["target_path"] = "src/main/java/demo/Result.java"
+    config["bindings"]["module_config_json"] = json.dumps({
+        "direction": direction, "packet_name": "result",
+        "implementation_obligations": ["Send a result count and status text."]})
+    return config, contract
+
+
+def _payload(journal, config, contract):
+    return host.verified_network_payload_source(
+        journal, config, contract, symbols(), package="demo", name="Result")
+
+
+@pytest.mark.parametrize("direction", ["server_to_client", "client_to_server"])
+def test_legacy_packet_uses_actual_journaled_planner_transport(tmp_path, direction):
+    config, contract = _legacy_packet(direction)
+    backend = _ConstrainedPlannerBackend({
+        "mode": "data", "fields": [{"name": "count", "type": "int"},
+                                   {"name": "status", "type": "string"}]})
+    journal = _journal(backend, tmp_path, config)
+    assert not hasattr(journal, "generate_text")
+    source = _payload(journal, config, contract)
+    assert "record Payload(int field_count, String field_status)" in source
+    assert len(backend.calls) == len(journal.rows) == 1
+    replay = _ConstrainedPlannerBackend()
+    assert _payload(_journal(replay, tmp_path, config), config, contract) == source
+    assert not replay.calls
+
+
+@pytest.mark.parametrize("value", [
+    {"mode": "unresolved", "fields": []},
+    {"mode": "data", "fields": []},
+    {"mode": "signal", "fields": [{"name": "count", "type": "int"}]},
+    {"mode": "data", "fields": [{"name": "count", "type": "int"},
+                                {"name": "count", "type": "string"}]},
+])
+def test_rejected_packet_semantics_never_poison_construction_resume(tmp_path, value):
+    config, contract = _legacy_packet("server_to_client")
+    bad = _journal(_ConstrainedPlannerBackend(value), tmp_path, config)
+    with pytest.raises(ValueError, match="HOST_NETWORK_PAYLOAD_FIELD"):
+        _payload(bad, config, contract)
+    assert bad.rows == []
+    backend = _ConstrainedPlannerBackend({
+        "mode": "data", "fields": [{"name": "count", "type": "int"},
+                                   {"name": "status", "type": "string"}]})
+    good = _journal(backend, tmp_path, config)
+    assert "record Payload(int field_count, String field_status)" in _payload(
+        good, config, contract)
+    assert len(good.rows) == 1
+
+
+def test_fixed_planner_transport_preserves_observed_gameplay_feedback(tmp_path):
+    config, contract = _legacy_packet("server_to_client")
+    observation = {"observed": "client did not receive an updated count"}
+    backend = _ConstrainedPlannerBackend({
+        "mode": "data", "fields": [{"name": "count", "type": "int"},
+                                   {"name": "status", "type": "string"}]})
+    journal = _journal(backend, tmp_path, config, observation=observation)
+    _payload(journal, config, contract)
+    messages, _ = backend.calls[0]
+    assert json.loads(messages[-1]["content"])["runtime_gameplay_observation"] == observation
+    assert not hasattr(journal, "generate_text")
+    with pytest.raises(AttributeError, match="CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED"):
+        journal.router.generate_text("coder", (), response_format="text")

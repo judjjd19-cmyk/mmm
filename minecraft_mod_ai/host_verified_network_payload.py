@@ -110,6 +110,16 @@ def _direction(config):
     return result
 
 
+def _checked_field_pairs(fields, codecs):
+    names = set()
+    for field, kind in fields:
+        if (not isinstance(field, str) or not _FIELD_NAME.fullmatch(field)
+                or field in names or not isinstance(kind, str) or kind not in codecs):
+            raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_INVALID: " + repr((field, kind)))
+        names.add(field)
+    return fields
+
+
 def _semantic_fields(router, config, source, codecs):
     """Return ordered (wire name, verified type) pairs, not source code.
 
@@ -155,6 +165,15 @@ def _semantic_fields(router, config, source, codecs):
         # budget instead of multiplying a conservative escaped-string bound
         # by an arbitrary fixed field count. Partial JSON cannot be accepted.
         ceiling = effective_structured_output_token_ceiling(schema)
+        def validate_contract(value):
+            Draft202012Validator(schema).validate(value)
+            if (value["mode"] == "unresolved"
+                    or (value["mode"] == "data" and not value["fields"])
+                    or (value["mode"] == "signal" and value["fields"])):
+                raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_CONTRACT_UNRESOLVED")
+            _checked_field_pairs(
+                [(row["name"], row["type"]) for row in value["fields"]], codecs)
+
         value = generate_fixed_template_value(
             router, "planner", (
                 {"role": "system", "content": (
@@ -177,20 +196,11 @@ def _semantic_fields(router, config, source, codecs):
             ), response_schema=schema, enable_tools=False,
             description="Bind one packet's semantic field contract.",
             output_token_ceiling=ceiling,
+            validate_planner_value=validate_contract,
         )
-        Draft202012Validator(schema).validate(value)
-        if (value["mode"] == "unresolved"
-                or (value["mode"] == "data" and not value["fields"])
-                or (value["mode"] == "signal" and value["fields"])):
-            raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_CONTRACT_UNRESOLVED")
+        validate_contract(value)
         fields = [(row["name"], row["type"]) for row in value["fields"]]
-    names = set()
-    for field, kind in fields:
-        if (not isinstance(field, str) or not _FIELD_NAME.fullmatch(field)
-                or field in names or not isinstance(kind, str) or kind not in codecs):
-            raise ValueError("HOST_NETWORK_PAYLOAD_FIELD_INVALID: " + repr((field, kind)))
-        names.add(field)
-    return fields
+    return _checked_field_pairs(fields, codecs)
 
 
 def verified_network_payload_source(router, spec, contract, symbols, *,
