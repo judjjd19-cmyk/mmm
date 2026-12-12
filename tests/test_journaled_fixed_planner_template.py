@@ -3,7 +3,9 @@
 import pytest
 
 from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
-from minecraft_mod_ai.fixed_template_generation import generate_fixed_template_value
+from minecraft_mod_ai.fixed_template_generation import (
+    generate_fixed_template_value, generate_fixed_planner_value,
+)
 
 SPEC = {"target_path": "src/main/java/example/Feature.java"}
 CONTEXT = {"target": {"loader": "fabric", "minecraft": "26.2"},
@@ -33,8 +35,10 @@ def journal(backend, path):
 
 
 def generate(router, schema=SCHEMA, **kwargs):
+    if kwargs:
+        return generate_fixed_planner_value(router, MESSAGES, response_schema=schema, **kwargs)
     return generate_fixed_template_value(router, "planner", MESSAGES,
-        response_schema=schema, enable_tools=False, **kwargs)
+        response_schema=schema, enable_tools=False)
 
 
 @pytest.mark.parametrize("schema,raw,expected", [

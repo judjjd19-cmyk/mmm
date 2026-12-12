@@ -89,14 +89,14 @@ def test_legacy_semantic_contract_requires_one_closed_field_authoring(monkeypatc
             "implementation_obligations": ["Send a result count and status text."]}
     config["bindings"]["module_config_json"] = json.dumps(data)
     calls = []
-    def author(router, role, messages, *, response_schema, **kwargs):
+    def author(router, messages, *, response_schema, **kwargs):
         calls.append(response_schema)
         from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_array
         assert is_token_budgeted_array(response_schema["properties"]["fields"])
         assert "string" in response_schema["properties"]["fields"]["items"]["properties"]["type"]["enum"]
         return {"mode": "data", "fields": [{"name": "count", "type": "int"},
                                             {"name": "status", "type": "string"}]}
-    monkeypatch.setattr("minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value", author)
+    monkeypatch.setattr("minecraft_mod_ai.fixed_template_generation.generate_fixed_planner_value", author)
     source = host.verified_network_payload_source(None, config, contract, symbols(),
                                                   package="demo", name="Result")
     assert len(calls) == 1

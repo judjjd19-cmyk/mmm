@@ -141,7 +141,7 @@ def _semantic_fields(router, config, source, codecs):
         if (not isinstance(obligations, list) or not obligations
                 or any(not isinstance(x, str) or not x.strip() for x in obligations)):
             raise ValueError("HOST_NETWORK_PAYLOAD_SOURCE_REQUIRED")
-        from .fixed_template_generation import generate_fixed_template_value
+        from .fixed_template_generation import generate_fixed_planner_value
         from .model_output_atomicity_contract import effective_structured_output_token_ceiling
         from .token_budgeted_text import token_budgeted_array
         from jsonschema import Draft202012Validator
@@ -174,8 +174,8 @@ def _semantic_fields(router, config, source, codecs):
             _checked_field_pairs(
                 [(row["name"], row["type"]) for row in value["fields"]], codecs)
 
-        value = generate_fixed_template_value(
-            router, "planner", (
+        value = generate_fixed_planner_value(
+            router, (
                 {"role": "system", "content": (
                     "Bind the data contract of this one already approved packet. "
                     "Return every transmitted field required by its own obligations, "
@@ -193,8 +193,7 @@ def _semantic_fields(router, config, source, codecs):
                     "obligations": obligations,
                     "source": source,
                 }, ensure_ascii=False)},
-            ), response_schema=schema, enable_tools=False,
-            description="Bind one packet's semantic field contract.",
+            ), response_schema=schema,
             output_token_ceiling=ceiling,
             validate_planner_value=validate_contract,
         )
