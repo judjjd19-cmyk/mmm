@@ -47,6 +47,108 @@ def _eligible_remainder(row):
             and row.effects.strip() == row.source_quote.strip())
 
 
+DELEGATED = "delegated_to_canonical_requirement"
+
+
+def _reviewed_scope_anchors(scope):
+    """Use only a prior reviewed canonical requirement ledger, not prose overlap.
+
+    The coverage review precedes behavior authoring, so its unresolved digest
+    may legitimately differ. The reviewed source and requirement identities
+    must still match exactly. This delegates source responsibility, not proof
+    of any implementation or semantic completeness of an individual callback.
+    """
+    from .request_scope_coverage import KEY, _canonical_scope, _receipt
+
+    prompt = scope.get("requested_prompt")
+    if not _canonical_scope(scope, prompt):
+        return False
+    saved = scope.get(KEY)
+    if not isinstance(saved, dict):
+        return False
+    expected = _receipt(scope)
+    return all(saved.get(key) == expected[key] for key in (
+        "schema", "source_sha256", "requirements_sha256", "status"))
+
+
+def _covers_source(prompt, interval, bounds):
+    """Every substantive character needs an anchored owner."""
+    return all(not prompt[i].isalnum() or any(left <= i < right for left, right in bounds)
+               for i in range(*interval))
+
+
+def _exact_requirement_delegation(scope, row, anchor, requirements, grounded, behaviors):
+    """A raw remainder exactly owned by a narrower, independently reviewed feature.
+
+    A broad quote by itself is never sufficient. Both requirements must have
+    real grounded behavior, the narrower owner must have no unresolved rows,
+    and the entire raw interval must be its canonical source anchor. Never
+    erase an independent feature or choose arbitrarily among multiple owners.
+    """
+    if anchor is None or not _reviewed_scope_anchors(scope):
+        return None
+    parent_span = requirements[row.requirement_id]["source_span"]
+    parent_bounds = (parent_span["start"], parent_span["end"])
+    if anchor == parent_bounds or not (parent_bounds[0] <= anchor[0] < anchor[1] <= parent_bounds[1]):
+        return None
+    own = [(item, bounds) for item, bounds in grounded if item.requirement_id == row.requirement_id]
+    if not own or any(_overlaps(anchor, bounds) for _, bounds in own):
+        return None
+    prompt = scope["requested_prompt"]
+    if not _covers_source(prompt, parent_bounds, [anchor, *(bounds for _, bounds in own)]):
+        return None
+    owners = []
+    for rid, requirement in requirements.items():
+        if rid == row.requirement_id:
+            continue
+        span = requirement.get("source_span") or {}
+        if (span.get("start"), span.get("end")) != anchor:
+            continue
+        if any(item.requirement_id == rid and item.source_status != "grounded" for item in behaviors):
+            continue
+        owned = [(item, bounds) for item, bounds in grounded if item.requirement_id == rid]
+        if not owned or not any(item.trigger.strip() or item.event_binding for item, _ in owned):
+            continue
+        if not _covers_source(prompt, anchor, [bounds for _, bounds in owned]):
+            continue
+        owners.append((rid, owned))
+    if len(owners) != 1:
+        return None
+    rid, owned = owners[0]
+    return {
+        "source_behavior": row.to_dict(),
+        "source_start": anchor[0], "source_end": anchor[1],
+        "disposition": DELEGATED,
+        "owner_requirement_id": rid,
+        "owner_behavior_ids": sorted(item.behavior_id for item, _ in owned),
+        "owner_source_start": anchor[0], "owner_source_end": anchor[1],
+        "semantic_status": "reviewed_requirement_ownership_runtime_unverified",
+    }
+
+
+def _restore_delegated_rows(scope, behaviors):
+    """Recheck every delegated envelope on replay against current owners."""
+    from .construction_task import BehaviorRequirement
+
+    rows = list(behaviors)
+    existing = {row.behavior_id: row for row in rows}
+    audit = []
+    for record in scope.get(AUDIT_KEY, ()):
+        if record.get("disposition") != DELEGATED:
+            audit.append(record)
+            continue
+        raw = BehaviorRequirement(**record["source_behavior"])
+        if not _eligible_remainder(raw):
+            raise ValueError("CONSTRUCTION_DELEGATED_SOURCE_INVALID: " + raw.behavior_id)
+        if raw.behavior_id in existing:
+            if existing[raw.behavior_id].to_dict() != raw.to_dict():
+                raise ValueError("CONSTRUCTION_DELEGATED_SOURCE_DRIFT: " + raw.behavior_id)
+        else:
+            rows.append(raw)
+            existing[raw.behavior_id] = raw
+    return rows, audit
+
+
 def reconcile_source_remainders(scope, behaviors, router):
     """Adjudicate only raw residual text using the full grounded owner ledger.
 
@@ -55,8 +157,7 @@ def reconcile_source_remainders(scope, behaviors, router):
     is not a runtime receipt; all real owners still need code and play tests.
     Uncertain or unanchored fragments stay unresolved, never get fake events.
     """
-    if router is None:
-        return tuple(behaviors)
+    behaviors, audit = _restore_delegated_rows(scope, behaviors)
     requirements = {r["requirement_id"]: r for r in scope.get("requirements", ())}
     grounded = []
     for row in behaviors:
@@ -65,7 +166,6 @@ def reconcile_source_remainders(scope, behaviors, router):
         anchor = _anchor(scope, requirements[row.requirement_id], row.source_quote)
         if anchor is not None:
             grounded.append((row, anchor))
-    audit = list(scope.get(AUDIT_KEY, ()))
     result = []
     for row in behaviors:
         # A previously delegated complete envelope is restored before replay
@@ -76,6 +176,18 @@ def reconcile_source_remainders(scope, behaviors, router):
             continue
         parent = requirements[row.requirement_id]
         anchor = _anchor(scope, parent, row.source_quote)
+        delegated = _exact_requirement_delegation(scope, row, anchor, requirements, grounded, behaviors)
+        if delegated is not None:
+            audit.append(delegated)
+            print("CONSTRUCTION_SOURCE_REMAINDER_DELEGATED: " + json.dumps({
+                "behavior_id": row.behavior_id,
+                "owner_requirement_id": delegated["owner_requirement_id"],
+                "owner_behavior_ids": delegated["owner_behavior_ids"],
+            }), flush=True)
+            continue
+        if router is None:
+            result.append(row)
+            continue
         own = [(r, bounds) for r, bounds in grounded
                if r.requirement_id == row.requirement_id]
         # Never waive an entire independently requested feature just because
@@ -145,6 +257,8 @@ def reconcile_source_remainders(scope, behaviors, router):
         }, ensure_ascii=False), flush=True)
     if audit:
         scope[AUDIT_KEY] = audit
+    else:
+        scope.pop(AUDIT_KEY, None)
     return tuple(result)
 
 def needs_source_remainder_recompile(design):

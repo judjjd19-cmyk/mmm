@@ -693,3 +693,92 @@ def test_exact_original_partial_span_is_not_widened_by_worksheet_evidence():
     assert rows[0].source_quote == "Assemble the frame"
     assert rows[1].source_status == "source_preserved_unresolved"
     assert "paint the frame" in rows[1].source_quote
+
+
+def _nested_reviewed_remainder():
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    from minecraft_mod_ai.request_scope_coverage import KEY, _receipt
+
+    source = "Mine ore; refine metal and craft tools."
+    tail = "refine metal and craft tools."
+    scope = _scope(source)
+    scope["requirements"][0]["statement"] = "Mine ore"
+    scope["requirements"].append({
+        "requirement_id": "workshop", "statement": "Refine metal and craft tools",
+        "implementation_role": "gameplay",
+        "source_span": {"text": tail, "start": source.index(tail), "end": len(source)},
+    })
+    rows = [
+        BehaviorRequirement("mine", "req-one", "Mine ore", "Mine ore", "Break ore", "Drop ore"),
+        BehaviorRequirement("raw-tail", "req-one", tail, tail, "", tail,
+                            source_status="source_preserved_unresolved"),
+        BehaviorRequirement("refine", "workshop", "Refine metal", "refine metal", "Use furnace", "Produce metal"),
+        BehaviorRequirement("craft", "workshop", "Craft tools", "and craft tools.", "Craft recipe", "Produce tools"),
+    ]
+    scope[KEY] = _receipt(scope)
+    return scope, rows
+
+
+def test_exact_reviewed_nested_source_delegates_to_full_requirement_not_single_callback():
+    from minecraft_mod_ai.construction_source_remainders import reconcile_source_remainders, DELEGATED
+
+    scope, rows = _nested_reviewed_remainder()
+    result = reconcile_source_remainders(scope, rows, None)
+    assert [row.behavior_id for row in result] == ["mine", "refine", "craft"]
+    record, = scope["behavior_source_remainders"]
+    assert record["disposition"] == DELEGATED
+    assert record["owner_requirement_id"] == "workshop"
+    assert record["owner_behavior_ids"] == ["craft", "refine"]
+    assert record["source_behavior"] == rows[1].to_dict()
+    scope["behavior_requirements"] = [row.to_dict() for row in result]
+    tasks = plan_construction_tasks(scope, (), {}, None)
+    assert len(tasks) == 6
+    assert {task.behavior_id for task in tasks} == {"mine", "refine", "craft"}
+    assert reconcile_source_remainders(scope, result, None) == result
+    assert len(scope["behavior_source_remainders"]) == 1
+
+
+@pytest.mark.parametrize("defect", ["unreviewed", "stale_scope", "partial_quote", "unresolved_owner",
+                                     "whole_parent", "no_parent_behavior", "ambiguous_owner", "no_trigger"])
+def test_nested_delegation_preserves_unproved_source(defect):
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_source_remainders import reconcile_source_remainders
+    from minecraft_mod_ai.request_scope_coverage import KEY, _receipt
+
+    scope, rows = _nested_reviewed_remainder()
+    if defect == "unreviewed":
+        scope.pop(KEY)
+    elif defect == "stale_scope":
+        scope["requirements"][1]["statement"] += " and unlock automation"
+    elif defect == "partial_quote":
+        rows.pop()
+    elif defect == "unresolved_owner":
+        rows[-1] = replace(rows[-1], source_status="source_preserved_unresolved")
+    elif defect == "whole_parent":
+        scope["requirements"][0]["source_span"] = deepcopy(scope["requirements"][1]["source_span"])
+        scope[KEY] = _receipt(scope)
+    elif defect == "no_parent_behavior":
+        rows.pop(0)
+    elif defect == "ambiguous_owner":
+        req = {**deepcopy(scope["requirements"][1]), "requirement_id": "other-workshop"}
+        scope["requirements"].append(req)
+        rows += [replace(r, requirement_id="other-workshop", behavior_id="other-" + r.behavior_id)
+                 for r in rows if r.requirement_id == "workshop"]
+        scope[KEY] = _receipt(scope)
+    elif defect == "no_trigger":
+        rows = [replace(r, trigger="") if r.requirement_id == "workshop" else r for r in rows]
+    result = reconcile_source_remainders(scope, rows, None)
+    assert any(row.behavior_id == "raw-tail" and row.source_status == "source_preserved_unresolved"
+               for row in result)
+    assert "behavior_source_remainders" not in scope
+
+
+def test_delegated_source_is_restored_if_owner_coverage_disappears():
+    from minecraft_mod_ai.construction_source_remainders import reconcile_source_remainders
+
+    scope, rows = _nested_reviewed_remainder()
+    result = reconcile_source_remainders(scope, rows, None)
+    changed = tuple(row for row in result if row.behavior_id != "craft")
+    restored = reconcile_source_remainders(scope, changed, None)
+    assert any(row.to_dict() == rows[1].to_dict() for row in restored)
+    assert "behavior_source_remainders" not in scope
