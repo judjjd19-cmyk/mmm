@@ -44,7 +44,15 @@ def test_actual_clicked_position_and_dimension_are_required():
     assert "hit == null" in expression
     assert _identity(_api(), [(LEVEL, "level")], "block") is None
     assert _identity(_api(), [(HIT, "hit")], "block") is None
-    assert _identity(_api(), inputs + [(POS, "other")], "block") is None
+    # An event exposing both the position and hit result is admissible only
+    # with the actual packed-coordinate equality guard.
+    combined = _identity(_api(), inputs + [(POS, "other")], "block")
+    assert combined is not None
+    assert "other == null" in combined[0]
+    assert "hit == null" in combined[0]
+    assert "hit.getBlockPos() == null" in combined[0]
+    assert "other.asLong() != hit.getBlockPos().asLong()" in combined[0]
+    assert _identity(_api(), inputs + [(POS, "other"), (POS, "extra")], "block") is None
     assert _identity(_api(pack=False), inputs, "block") is None
     direct = _identity(_api(), [(SERVER, "world"), (POS, "pos")], "block")
     assert direct is not None and "pos.asLong()" in direct[0]
