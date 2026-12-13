@@ -616,6 +616,7 @@ def compile_request_feature_jobs(
                 raise ValueError("SOURCE_ACTION_OPEN_PRODUCER_MISSING")
             bindings["source_action_open_bindings_json"] = json.dumps(
                 open_bindings, ensure_ascii=False, sort_keys=True)
+            bindings["source_action_open_package"] = package_name
             for key in ("content_dependency_paths_json", "required_content_source_paths_json"):
                 bindings[key] = json.dumps(list(dict.fromkeys([
                     *json.loads(bindings[key]), open_path])), separators=(",", ":"))

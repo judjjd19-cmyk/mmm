@@ -1552,12 +1552,27 @@ def generate_typed_plan_module(
             raw_plan, package=package_name, mod_id=info.mod_id,
             minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True)
     else:
-        # A retained initializer can still reference the previous owner.
+        # Retire all three owners together. Retained callers must compile
+        # but cannot dispatch any removed action through an obsolete codec.
+        action_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"
         transport_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"
-        if (root / transport_path).exists():
-            _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
-            files[transport_path] = (f"package {package_name};\n// MMM:TYPED_ACTION_TRANSPORT_OWNER\n"
-                                     "public final class AuthoredActionTransport { public static void register() {} }\n")
+        action_client_path = f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"
+        if any((root / path).exists() for path in (action_path, transport_path, action_client_path)):
+            from .typed_action_java import render_action_dispatch_java
+            _assert_host_owned_or_absent(root, action_path, marker="// MMM:TYPED_ACTION_DISPATCH_OWNER")
+            files[action_path] = render_action_dispatch_java(raw_plan, package=package_name)
+            if (root / transport_path).exists():
+                _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
+                files[transport_path] = (f"package {package_name};\n// MMM:TYPED_ACTION_TRANSPORT_OWNER\n"
+                                         "public final class AuthoredActionTransport { public static void register() {} }\n")
+            if (root / action_client_path).exists():
+                _assert_host_owned_or_absent(root, action_client_path, marker="// MMM:TYPED_ACTION_CLIENT_OWNER")
+                files[action_client_path] = (
+                    f"package {package_name};\n// MMM:TYPED_ACTION_CLIENT_OWNER\n"
+                    "public final class AuthoredActionsClient implements net.fabricmc.api.ClientModInitializer {\n"
+                    "    public void onInitializeClient() {}\n"
+                    "    public static void open(String action) {}\n"
+                    "    public static void openMenu() {}\n}\n")
     from .source_action_open_transport import render_action_open_files, retired_action_open_source
     open_files = render_action_open_files(
         raw_plan, config.get("typed_plan_structured_sections", {}),
@@ -1799,6 +1814,8 @@ def generate_typed_plan_module(
             call_line="AuthoredActionTransport.register()", marker="typed-action-packet-transport",
         )
         ensure_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionsClient")
+    else:
+        remove_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionsClient")
     open_client_path = f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionOpenClient.java"
     if open_client_path in files:
         ensure_main_initializer_call(

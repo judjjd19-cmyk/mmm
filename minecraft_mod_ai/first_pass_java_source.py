@@ -2420,7 +2420,8 @@ def compose_first_pass_java(
                 from .source_action_open_transport import render_physical_open_effect
                 opening = render_physical_open_effect(
                     owned_behavior, unit_event, parts["parameters"], callback_api_index,
-                    json.loads(bindings["source_action_open_bindings_json"]), package=package_name)
+                    json.loads(bindings["source_action_open_bindings_json"]),
+                    package=bindings["source_action_open_package"])
                 if opening is not None:
                     from .construction_source_repair import validate_generated_java_source
                     parts["source"] = validate_generated_java_source(
