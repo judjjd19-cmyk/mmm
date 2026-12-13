@@ -1186,6 +1186,8 @@ def compile_authored_design(
         # Worksheet changes can invalidate old aliases. Restore the exact
         # host-reconciled clock identity before behavior state planning.
         plan = bind_clock_owned_state(router, plan, adapter.minecraft_version)
+        from .block_state_identity import restore_block_state_alias_bindings
+        plan = restore_block_state_alias_bindings(plan)
         from .construction_owned_source_remainders import (
             restore_owned_source_remainders, reconcile_owned_source_remainders,
         )
@@ -1233,6 +1235,8 @@ def compile_authored_design(
         with_ui = bind_source_draft_accesses(with_ui, router)
         if with_ui is not plan:
             plan = reconcile_behavior_state(router, with_ui)
+        from .block_state_identity import reconcile_block_state_identity
+        plan = reconcile_block_state_identity(router, plan)
         # Reconciliation changes the canonical ABI after conversational
         # preflight. Validate the new contract immediately, not after UI
         # partition/recipient authoring or feature source construction.
@@ -1283,6 +1287,8 @@ def compile_authored_design(
     _assert_compiled_transfer_source_bindings(plan)
     from .clock_owned_state import validate_clock_state_writers
     validate_clock_state_writers(plan)
+    from .block_state_identity import validate_block_state_identity
+    validate_block_state_identity(plan)
     production_state_section = compile_production_state_section(plan)
     _plan_capability_contracts(plan)
     from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
