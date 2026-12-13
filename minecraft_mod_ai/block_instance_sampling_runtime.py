@@ -8,7 +8,8 @@ from .block_instance_tick_abi import PARAMETERS, PROVENANCE, event_field
 
 
 def requires_runtime_graph(bindings):
-    return any(bindings.get(key) for key in (BINDING, "source_behavior_completion_exports_json",
+    from .native_inventory_plan import BINDING as INVENTORY_BINDING
+    return any(bindings.get(key) for key in (BINDING, INVENTORY_BINDING, "source_behavior_completion_exports_json",
                                              "source_completion_bridge_exports_json"))
 
 

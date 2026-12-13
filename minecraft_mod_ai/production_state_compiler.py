@@ -222,7 +222,10 @@ def compile_production_state_section(plan: AuthoredPlan) -> dict[str, Any]:
         return {}
     from .placed_instance_plan import placed_fields
     fields = placed_fields(plan)
-    return normalize_structured_state_section({**raw_state, **({"placed_instance_fields": fields} if fields else {})})
+    from .native_inventory_plan import inventory_required
+    return normalize_structured_state_section({**raw_state,
+        **({"placed_instance_fields": fields} if fields else {}),
+        **({"native_inventory_transactions": True} if inventory_required(plan) else {})})
 
 
 __all__ = [

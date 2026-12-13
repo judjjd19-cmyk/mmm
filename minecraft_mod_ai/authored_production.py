@@ -1264,6 +1264,8 @@ def compile_authored_design(
         plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
         plan = finalize_source_ui_behavior_scope(plan, package=base.spec.package_name)
+        from .native_inventory_plan import bind_inventory_plan
+        plan = bind_inventory_plan(router, plan, adapter.minecraft_version)
         # The finalized, same-requirement owner is now available. It can
         # account for a shared source envelope without treating its raw
         # text as an extra callback. Never do this before the owner exists.

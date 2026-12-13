@@ -175,6 +175,7 @@ def native_block_candidates(api, inputs, plan):
 
 
 def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
+    inventory = plan.get("inventory")
     if len(names) != len(event["parameters"]) or any(
             not isinstance(n, str) or not _IDENT.fullmatch(n) for n in names):
         raise ValueError("PLACED_STATE_HANDLER_ABI_INVALID")
@@ -188,13 +189,19 @@ def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
              f"if ({WORLD} == null) {unhandled}"]
     if target["guards"]:
         lines.append("if (" + " || ".join(target["guards"]) + ") " + unhandled)
+    inventory_prefix = inventory_suffix = ""
+    if inventory:
+        from .native_inventory_plan import actor_expression
+        actor = actor_expression(api, list(zip(event["parameters"], names, strict=True)))
+        inventory_prefix = state + ".runInventoryCallback(" + actor + ", () -> "
+        inventory_suffix = ")"
     lines.extend([f"final var {POSITION} = {target['coordinate']};",
                   f"final String {IDENTITY} = {WORLD}.{target['dimension']} + \":\" + {POSITION}.asLong();",
                   f"final boolean {APPLIED} = {registry}.runPlacedWorldSnapshot({WORLD}, {POSITION}, {json.dumps(plan['mode'])},",
-                  f"    () -> {state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
+                  f"    () -> {inventory_prefix}{state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
                   f"    java.util.Set.of({fields}), () -> {registry}.placedStateOwner({WORLD}, {POSITION}),",
                   f"    {registry}::snapshotPlacedState, {registry}::commitPlacedState, () -> {{",
-                  body, "}));"])
+                  body, "}))" + inventory_suffix + ";"])
     if after_success:
         lines.append("if (" + APPLIED + ") {\n" + after_success + "\n}")
     if results:
@@ -220,7 +227,7 @@ def operation_body(raw, handler):
             if node.type != "variable_declarator":
                 continue
             name = node.child_by_field_name("name")
-            if name is not None and _text(raw, name) == APPLIED:
+            if name is not None and _text(raw, name) in {APPLIED, "__mmmInventoryApplied"}:
                 matches.append(node.child_by_field_name("value"))
     if not matches:
         return body
@@ -235,6 +242,19 @@ def operation_body(raw, handler):
         call = ports[-1].child_by_field_name("body")
         if call is None or call.type != "method_invocation":
             raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
+    member = call.child_by_field_name("name")
+    if member is not None and _text(raw, member) == "runInventoryCallback":
+        owner = call.child_by_field_name("object")
+        ports = _statements(call.child_by_field_name("arguments"))
+        if (owner is None or not _text(raw, owner).endswith(".AuthoredStateModel")
+                or len(ports) != 2 or ports[-1].type != "lambda_expression"):
+            raise ValueError("NATIVE_INVENTORY_DISPATCH_DRIFT")
+        inner = ports[-1].child_by_field_name("body")
+        if inner is not None and inner.type == "block":
+            return inner
+        if inner is None or inner.type != "method_invocation":
+            raise ValueError("NATIVE_INVENTORY_DISPATCH_DRIFT")
+        call = inner
     owner, name, args = (call.child_by_field_name(k) for k in ("object", "name", "arguments"))
     if (owner is None or name is None or args is None
             or not _text(raw, owner).endswith(".AuthoredStateModel")

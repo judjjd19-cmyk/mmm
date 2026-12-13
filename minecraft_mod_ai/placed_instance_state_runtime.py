@@ -52,13 +52,16 @@ def registry_members(count):
         if (!"create".equals(mode) && oldEntity == null) return false;
         net.minecraft.nbt.CompoundTag saved = oldEntity == null ? null
                 : oldEntity.saveWithFullMetadata(level.registryAccess());
+        java.util.Map<String, String> previousValues = oldEntity == null ? java.util.Map.of()
+                : snapshotPlacedState(oldEntity);
         boolean accepted = false;
         try {
             accepted = operation.getAsBoolean();
             return accepted;
         } finally {
             if (!accepted) {
-                if (level.getBlockState(pos) != before || level.getBlockEntity(pos) != oldEntity) {
+                boolean replaced = level.getBlockState(pos) != before || level.getBlockEntity(pos) != oldEntity;
+                if (replaced) {
                     // Suppress drops and unrelated replacement hooks during
                     // compensation. Existing non-host block entities cannot
                     // enter this reversible backend.
@@ -67,12 +70,16 @@ def registry_members(count):
                             && level.getBlockState(pos) != before)
                         throw new IllegalStateException("PLACED_WORLD_ROLLBACK_FAILED");
                 }
-                if (saved != null) {
+                if (saved != null && replaced) {
                     BlockEntity restored = placedStateOwner(level, pos);
                     if (restored == null) throw new IllegalStateException("PLACED_ENTITY_ROLLBACK_FAILED");
                     restored.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
                         net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), saved));
                     restored.setChanged();
+                } else if (oldEntity != null && !snapshotPlacedState(oldEntity).equals(previousValues)) {
+                    // Do not erase legitimate observation history recorded
+                    // on a false predicate when the physical owner survived.
+                    commitPlacedState(oldEntity, previousValues);
                 }
             }
         }

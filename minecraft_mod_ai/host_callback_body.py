@@ -966,6 +966,9 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     from .runtime_mutation_author import mutation_targets
     runtime_targets = (mutation_targets(frame.get("host_behavior_contract"))
                        if effect_receipt else ())
+    inventory = frame.get("host_inventory_transaction") if effect_receipt else None
+    if inventory:
+        runtime_targets = tuple(t for t in runtime_targets if t != "player.inventory")
     statements = []
     semantic_statements = []
     verified_calls = verified_callback_choices(scoped, frame, predicate=False)
@@ -989,7 +992,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     # of unrelated Java calls. The previous path accepted repeated
     # source.getPlayer().removeAllEffects() as a "gameplay effect" before
     # asking a 9B model to supply a boolean using arbitrary Java source.
-    if effect_receipt and (state_slots or runtime_targets):
+    if effect_receipt and (state_slots or runtime_targets or inventory):
         completed = list(statements)
         if state_slots:
             _complete_required_state_effects(
@@ -998,6 +1001,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                 receipt_name=receipt_name, effect_receipt=True, slots=state_slots,
                 typed_backend=typed_backend,
             )
+        inventory_insert = len(completed)
         if runtime_targets:
             from .runtime_mutation_author import author_runtime_mutation_calls
             author_runtime_mutation_calls(
@@ -1008,6 +1012,16 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                 semantic_statements=semantic_statements,
                 effect_receipt=True, receipt_name=receipt_name, typed_backend=typed_backend,
             )
+        if inventory:
+            from .native_inventory_plan import render_inventory_stages
+            stages = render_inventory_stages(router, scoped, frame=frame, backend=typed_backend,
+                                              data_name=data_name)
+            # Stage before state changes. The actual inventory commit occurs
+            # after all canonical state writes and before native world change.
+            completed[inventory_insert:inventory_insert] = [
+                "if (!(" + inventory["state_owner"] + ".commitInventoryStage())) return false;",
+                receipt_name + " = true;"]
+            completed[1:1] = stages
         completed.append(f"return {receipt_name};")
         source = frame["prefix"] + "\n".join(completed) + frame["suffix"]
         if rejected_compiler_member is not None and _same_compiled_member(

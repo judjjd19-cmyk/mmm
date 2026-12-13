@@ -870,8 +870,12 @@ def compose_first_pass_java(
     placed_plans = (resolve_placed_receipts(bindings, behaviors,
         materialized_timer_owners(construction_context or {}), state_access_contracts or ())
         if bindings.get(PLACED_BINDING) else {})
-    if placed_plans.keys() - bound_events.keys():
-        raise ValueError("PLACED_STATE_CALLBACK_SOURCE_REQUIRED")
+    from .native_inventory_plan import resolve_inventory_bindings
+    inventory_plans = resolve_inventory_bindings(bindings, behaviors, state_access_contracts or ())
+    for bid in placed_plans.keys() & inventory_plans.keys():
+        placed_plans[bid]["inventory"] = inventory_plans[bid]
+    if (placed_plans.keys() | inventory_plans.keys()) - bound_events.keys():
+        raise ValueError("HOST_TRANSACTION_CALLBACK_SOURCE_REQUIRED")
     runtime_producer_preflight = None
     if source_work_graph is not None and not direct_feature:
         # The selected occurrence ABI and verified state-access owner are
@@ -2049,10 +2053,12 @@ def compose_first_pass_java(
             day_behavior = next((row for row in behaviors
                                  if row["behavior_id"] == host_unit["host_handler_behavior"]), None)
             placed = placed_plans.get(host_unit["host_handler_behavior"])
+            inventory = inventory_plans.get(host_unit["host_handler_behavior"])
+            transactional = placed or inventory
             if day_behavior is not None and daily_mode(day_behavior, unit_event) is not None:
                 setup = render_daily_guard(day_behavior, unit_event, inputs)
-            day_setup = setup if placed else ""
-            if placed:
+            day_setup = setup if transactional else ""
+            if transactional:
                 setup = ""
                 real_results = results
                 results = {"unhandled": "false", "handled": "true"}
@@ -2105,14 +2111,14 @@ def compose_first_pass_java(
                 statement = render_sampled_dispatch(transition, history, inputs=inputs,
                     condition=condition, effect=effect, arguments=arguments,
                     tick=bound_cycle_time_by_behavior.get(host_unit["host_handler_behavior"]),
-                    after_success="return true;" if placed else after_success)
-                if placed:
+                    after_success="return true;" if transactional else after_success)
+                if transactional:
                     # These host-owned sampled dispatchers use only void
                     # early returns. Adapt them to the transaction receipt.
                     statement = statement.replace("return;", "return false;") + "\nreturn false;"
             else:
                 statement = render_callback_dispatch(
-                    condition, effect, arguments, results, after_success="" if placed else after_success,
+                    condition, effect, arguments, results, after_success="" if transactional else after_success,
                     effect_call=effect_call,
                 )
             if placed:
@@ -2124,6 +2130,15 @@ def compose_first_pass_java(
                 else:
                     placed_api = state_identity_api
                 statement = wrap_dispatch(placed, unit_event, placed_api,
+                    [p["name"] for p in parts["parameters"]], setup + statement,
+                    real_results, after_success=after_success)
+                setup = day_setup
+            elif inventory:
+                from .native_inventory_plan import wrap_inventory_dispatch
+                from .construction_file_api_evidence import FileAPIEvidence
+                inventory_api = FileAPIEvidence(symbol_index, target_path=spec["target_path"],
+                                                 owner=package_name + "." + class_name)
+                statement = wrap_inventory_dispatch(inventory, unit_event, inventory_api,
                     [p["name"] for p in parts["parameters"]], setup + statement,
                     real_results, after_success=after_success)
                 setup = day_setup
@@ -2182,6 +2197,8 @@ def compose_first_pass_java(
             frame["host_behavior_contract"] = owned_behavior
             if owned_behavior_id in placed_plans:
                 frame["host_placed_instance"] = placed_plans[owned_behavior_id]
+            if owned_behavior_id in inventory_plans:
+                frame["host_inventory_transaction"] = inventory_plans[owned_behavior_id]
             if selected_host_unit.get("host_effect_behavior"):
                 collector = (construction_context or {}).get("runtime_mutation_receipts")
                 if collector is not None:
