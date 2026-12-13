@@ -47,13 +47,18 @@ def _slot_selection(scope, bid, operations):
     return None
 
 
-def _receipt(row, operations, slot_selection=None, delivery=None):
+def _receipt(row, operations, slot_selection=None, delivery=None, conversion=None):
     if delivery is not None and (delivery not in DELIVERIES or "grant_inventory" not in operations):
         raise ValueError("NATIVE_INVENTORY_DELIVERY_CONTRACT_INVALID")
+    if conversion is not None and (operations != ["consume_inventory", "grant_inventory"]
+            or not slot_selection or slot_selection["parameter_index"] != conversion["slot_parameter"]
+            or slot_selection["input_name"] != conversion["slot_field"]):
+        raise ValueError("NATIVE_CONVERSION_PORT_CONTRACT_INVALID")
     return {"source_sha256": _digest(_source(row)), "requirement_id": row["requirement_id"],
             "operations": operations,
             **({"slot_selection": slot_selection} if slot_selection else {}),
-            **({"delivery": delivery} if delivery is not None else {})}
+            **({"delivery": delivery} if delivery is not None else {}),
+            **({"conversion": conversion} if conversion is not None else {})}
 
 
 def _grant_method(plan):
@@ -67,29 +72,52 @@ def _validate_ops(ops):
         raise ValueError("NATIVE_INVENTORY_OPERATION_CONTRACT_INVALID")
 
 
-def checked_inventory_plan(plan):
+def _conversion_ports(plan):
+    from .conversion_action_view import conversion_action_views, conversion_port_receipt
+    views = conversion_action_views(getattr(plan, "typed_plan_ir", {}),
+        plan.structured_sections, getattr(plan, "content_design", {}), plan.request_scope)
+    return {view["behavior_id"]: conversion_port_receipt(action, view)
+            for action, view in views.items()}
+
+
+def checked_inventory_plan(plan, *, rebind=False):
     saved = getattr(plan, "request_scope", {}).get(KEY, {})
     if not isinstance(saved, dict):
         raise ValueError("NATIVE_INVENTORY_PLAN_INVALID")
     if not saved:
         return {}
     candidates = _candidates(plan)
-    if set(saved) - candidates.keys():
+    if set(saved) - candidates.keys() and not rebind:
         raise ValueError("NATIVE_INVENTORY_BEHAVIOR_DRIFT")
+    ports = _conversion_ports(plan)
+    accepted = {}
     for bid, entry in saved.items():
         _validate_ops(entry["operations"])
+        if bid not in candidates:
+            continue
+        conversion = entry.get("conversion")
+        current = ports.get(bid)
+        if (conversion is not None and conversion != current) or (
+                not rebind and current is not None and conversion != current):
+            if rebind:
+                continue
+            raise ValueError("NATIVE_CONVERSION_PORT_SOURCE_DRIFT")
         if entry != _receipt(candidates[bid], entry["operations"],
                              _slot_selection(plan.request_scope, bid, entry["operations"]),
-                             entry.get("delivery")):
+                             entry.get("delivery"), conversion):
+            if rebind:
+                continue
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
-    return saved
+        accepted[bid] = entry
+    return accepted
 
 
 def bind_inventory_plan(router, plan, version):
     if router is None or not version.startswith("26."):
         return plan
-    old = checked_inventory_plan(plan)
+    old = checked_inventory_plan(plan, rebind=True)
     candidates = _candidates(plan)
+    ports = _conversion_ports(plan)
     if not candidates:
         return plan
     from .autonomous_native_partition import break_owner
@@ -101,6 +129,28 @@ def bind_inventory_plan(router, plan, version):
             # A completed native removal cannot be undone by refusing an
             # output because the receiver's inventory is full.
             result[bid] = _receipt(row, ["grant_inventory"], delivery="overflow_drop")
+            continue
+        if bid in ports:
+            # A source-owned directed conversion already owns both ports.
+            # Only the independently specified delivery policy is semantic.
+            conversion = ports[bid]
+            operations = ["consume_inventory", "grant_inventory"]
+            previous = old.get(bid, {})
+            delivery = previous.get("delivery")
+            if delivery is None:
+                schema = {"type": "object", "properties": {
+                    "delivery": {"type": "string", "enum": list(DELIVERIES)}},
+                    "required": ["delivery"], "additionalProperties": False}
+                answer = router.generate_structured_data("planner", [
+                    {"role": "system", "content": (
+                        "Select the approved output capacity policy only. Choose overflow_drop "
+                        "if the original effect permits excess items to be dropped, otherwise inventory_only.")},
+                    {"role": "user", "content": json.dumps({"behavior": row}, ensure_ascii=False)}],
+                    data_name="bind_native_output_delivery_" + bid, parameters=schema)
+                Draft202012Validator(schema).validate(answer)
+                delivery = answer["delivery"]
+            result[bid] = _receipt(row, operations, _slot_selection(plan.request_scope, bid, operations),
+                                   delivery, conversion)
             continue
         if bid in old:
             previous = old[bid]
@@ -145,8 +195,8 @@ def bind_inventory_plan(router, plan, version):
         Draft202012Validator(schema).validate(response)
         ops = selected_members(OPERATIONS, response["operations"])
         result[bid] = _receipt(row, ops, _slot_selection(plan.request_scope, bid, ops),
-                               answer["delivery"] if "grant_inventory" in ops else None)
-    if result == old:
+                               response["delivery"] if "grant_inventory" in ops else None)
+    if result == plan.request_scope.get(KEY, {}):
         return plan
     return replace(plan, request_scope={**deepcopy(plan.request_scope), KEY: result})
 
@@ -174,13 +224,22 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     for bid, receipt in data.items():
         _validate_ops(receipt["operations"])
         row = rows.get(bid)
-        if row is None or receipt != _receipt(row, receipt["operations"], receipt.get("slot_selection"), receipt.get("delivery")) or not receipt["operations"]:
+        if row is None or receipt != _receipt(row, receipt["operations"], receipt.get("slot_selection"),
+                receipt.get("delivery"), receipt.get("conversion")) or not receipt["operations"]:
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
         if receipt.get("slot_selection"):
             plans = json.loads(bindings.get("source_ui_behavior_plan_json") or "{}")
             expected = _slot_selection({"source_ui_behavior_plan": plans}, bid, receipt["operations"])
             if receipt["slot_selection"] != expected:
                 raise ValueError("NATIVE_INVENTORY_SELECTION_SOURCE_DRIFT")
+        if receipt.get("conversion"):
+            from .conversion_action_view import conversion_port_receipt
+            conversion = receipt["conversion"]
+            view = json.loads(bindings.get("source_conversion_action_views_json") or "{}").get(
+                conversion["action_id"])
+            if (not view or view["behavior_id"] != bid
+                    or conversion_port_receipt(conversion["action_id"], view) != conversion):
+                raise ValueError("NATIVE_CONVERSION_RUNTIME_PORT_DRIFT")
         # No arbitrary native effect may share the reversible inventory
         # backend. Dedicated reversible participants are required first.
         # Native inventory aliases are the same platform-owned collection,
@@ -206,13 +265,39 @@ def actor_expression(api, inputs):
     return f"({name} == null ? null : {name}.{getter[0]}())"
 
 
+def conversion_inventory_stages(plan, parameters, runtime_inputs):
+    conversion = plan["conversion"]
+    key_index, slot_index = conversion["key_parameter"], conversion["slot_parameter"]
+    if (not 0 < key_index < len(parameters) or not 0 < slot_index < len(parameters)
+            or key_index == slot_index
+            or parameters[0][0] != "net.minecraft.commands.CommandSourceStack"
+            or any(parameters[i][0] != "java.lang.String" for i in (key_index, slot_index))):
+        raise ValueError("NATIVE_CONVERSION_CALLBACK_ABI_DRIFT")
+    tables = [r["name"] for r in runtime_inputs if r.get("observation") == conversion["source_name"]
+              and r.get("type") == "java.util.Map"]
+    if len(tables) != 1 or ("java.util.Map", tables[0]) not in parameters:
+        raise ValueError("NATIVE_CONVERSION_SOURCE_TABLE_PORT_REQUIRED")
+    owner = plan["state_owner"]
+    package = owner.rsplit(".", 1)[0]
+    action, key, slots, table = json.dumps(conversion["action_id"]), parameters[key_index][1], parameters[slot_index][1], tables[0]
+    source = parameters[0][1]
+    inputs = package + ".AuthoredActionTransport.conversionInputs(" + ", ".join(
+        (action, source, key, slots, table)) + ")"
+    output = package + ".AuthoredActionTransport.conversionOutput(" + ", ".join((action, key, table)) + ")"
+    return ["if (!(" + owner + ".stageSelectedInventoryConsume(" + inputs + ", "
+            + package + ".AuthoredActions.selectionSlots(" + slots + ")))) return false;",
+            "if (!(" + owner + "." + _grant_method(plan) + "(" + output + "))) return false;"]
+
+
 def render_inventory_stages(router, scoped, *, frame, backend, data_name):
-    if backend is None:
-        raise ValueError("NATIVE_INVENTORY_TYPED_VALUES_REQUIRED")
     plan = frame["host_inventory_transaction"]
     owner = plan["state_owner"]
     from .host_verified_callback_ops import _callback_parameters
     parameters = _callback_parameters(frame)
+    if plan.get("conversion"):
+        return conversion_inventory_stages(plan, parameters, frame.get("host_runtime_value_inputs", ()))
+    if backend is None:
+        raise ValueError("NATIVE_INVENTORY_TYPED_VALUES_REQUIRED")
     result = []
     for op in plan["operations"]:
         if op == "consume_held":

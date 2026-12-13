@@ -35,7 +35,9 @@ def conversion_action_views(typed_plan, sections, design, scope):
         if action is None or not isinstance(event, Mapping) or event.get("action_id") != aid:
             continue
         behavior = behaviors.get(receipt["behavior_id"])
-        if behavior is None or "resolved" not in receipt:
+        if (behavior is None or "resolved" not in receipt
+                or not set(behavior.get("runtime_state_writes", ())) &
+                    {"player.inventory", "player_inventory"}):
             continue
         # Only the complete, unambiguous row-key + native slot ABI. Other
         # action input shapes need their own real projection, not guessing.
@@ -47,14 +49,14 @@ def conversion_action_views(typed_plan, sections, design, scope):
         if len(keys) != 1 or len(slots) != 1:
             continue
         candidates = [
-            (ref, record) for ref, record in records.items()
+            (ref, record, name) for ref, record in records.items()
             if record.get("source_requirement_id") == behavior["requirement_id"]
-            and any(direct_record_view(name, record, ref) is not None
-                    for name in behavior.get("runtime_state_reads", ()))
+            for name in dict.fromkeys(behavior.get("runtime_state_reads", ()))
+            if direct_record_view(name, record, ref) is not None
         ]
         if len(candidates) != 1:
             continue
-        ref, record = candidates[0]
+        ref, record, source_name = candidates[0]
         table = conversion_table_from_record(record)
         key, slot = keys[0], slots[0]
         if (not table or any(len(row_id) > key["max_length"] or
@@ -62,12 +64,26 @@ def conversion_action_views(typed_plan, sections, design, scope):
                              (key["choices"] and row_id not in key["choices"])
                              for row_id in table)):
             continue
+        event_inputs = event.get("inputs", ())
+        if list(event_inputs) != list(inputs):
+            continue
         result[aid] = {"behavior_id": behavior["behavior_id"],
                        "requirement_id": behavior["requirement_id"],
-                       "record_ref": ref, "key_field": key["name"],
+                       "record_ref": ref, "source_name": source_name,
+                       "key_field": key["name"],
                        "slot_field": slot["name"], "slot_limit": slot["max_length"],
+                       "key_parameter": list(inputs).index(key) + 1,
+                       "slot_parameter": list(inputs).index(slot) + 1,
                        "rows": deepcopy(table)}
     return result
+
+
+def conversion_port_receipt(action, view):
+    """The source data and callback ports are host identities, not model output."""
+    from .runtime_conversion_authority import digest
+    return {"action_id": action, **{key: view[key] for key in (
+        "record_ref", "source_name", "key_parameter", "slot_parameter",
+        "key_field", "slot_field")}, "rows_sha256": digest(view["rows"])}
 
 
 def preview_registration(event, behavior_id, condition, compiled, produced):
@@ -235,6 +251,48 @@ def render_view_members(views, *, mod_id, physical_actions=()):
             else remaining.put(item, quantity - 1);
         }
         return remaining.isEmpty();
+    }
+
+    // The concrete transfer uses the same row as the preview and the live
+    // callback's exact materialized source value. The model cannot select
+    // another ingredient/output, change quantities, or recreate components.
+    private static Candidate exactConversion(String action, String key, java.util.Map<?,?> data) {
+        Table owner = table(action);
+        if (owner == null || data == null) return null;
+        for (Candidate row : owner.rows()) {
+            if (!row.id().equals(key)) continue;
+            if (!(data.get(key) instanceof java.util.Map<?,?> actual)
+                    || !row.ingredients().equals(actual.get("ingredients"))
+                    || !row.result().equals(actual.get("result"))) return null;
+            return row;
+        }
+        return null;
+    }
+
+    public static java.util.List<net.minecraft.world.item.ItemStack> conversionInputs(
+            String action, CommandSourceStack source, String key, String selected,
+            java.util.Map<?,?> data) {
+        Table owner = table(action);
+        Candidate row = exactConversion(action, key, data);
+        if (row == null || source == null || selected == null
+                || !authorizedInputs(action, source, java.util.Map.of(
+                    owner.keyField(), key, owner.slotField(), selected))) return java.util.List.of();
+        var inv = source.getPlayer().getInventory();
+        var result = new java.util.ArrayList<net.minecraft.world.item.ItemStack>();
+        for (int slot : AuthoredActions.selectionSlots(selected))
+            result.add(inv.getItem(slot).copyWithCount(1));
+        return java.util.List.copyOf(result);
+    }
+
+    public static java.util.List<net.minecraft.world.item.ItemStack> conversionOutput(
+            String action, String key, java.util.Map<?,?> data) {
+        Candidate row = exactConversion(action, key, data);
+        if (row == null) return java.util.List.of();
+        var id = Identifier.parse(row.result());
+        var registry = net.minecraft.core.registries.BuiltInRegistries.ITEM;
+        if (!registry.containsKey(id)) return java.util.List.of();
+        var stack = new net.minecraft.world.item.ItemStack(registry.getValue(id), 1);
+        return stack.isEmpty() ? java.util.List.of() : java.util.List.of(stack);
     }
 
     private static View readView(Query query, net.minecraft.server.level.ServerPlayer player) {
