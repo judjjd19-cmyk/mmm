@@ -193,7 +193,7 @@ def author_runtime_mutation_calls(
 
         # A physical transition cannot be implemented by a different
         # setter, a copied state value, or a different callback participant.
-        choices = placed_native if name == "block.state" and frame.get("host_placed_instance", {}).get("mode") in {"create", "remove"} else available
+        choices = placed_native if name == "block.state" and frame.get("host_placed_instance", {}).get("mode") in {"create", "remove", "after_remove"} else available
         ordered = sorted(choices.items(), key=relevance)
         options = {}
 

@@ -21,7 +21,7 @@ from .source_behavior_presentation import presentation_behavior_ids
 
 KEY = "placed_instance_state_contracts"
 BINDING = KEY + "_json"
-MODES = ("update", "create", "remove")
+MODES = ("update", "create", "remove", "after_remove")
 POSITIONS = ("callback_block", "above_callback_block", "hit_face_adjacent")
 
 
@@ -124,8 +124,11 @@ def _eligible(row, group, plan):
     if bid in presentation_behavior_ids(plan.request_scope) or row.get("source_site_ref"):
         return ()
     # Physical action vs arbitrary GUI/command is a semantic source property.
+    from .autonomous_native_partition import break_owner
+    if break_owner(plan.request_scope, bid) is not None:
+        return ("after_remove",)
     if occurrence_family(row) in {"block_use", "block_attack", "block_break"}:
-        return MODES
+        return ("update", "create", "remove")
     return ()
 
 
@@ -148,6 +151,9 @@ def _validate_decision(row, group, decision, plan):
 
 def _choose(router, plan, group, row):
     modes = _eligible(row, group, plan)
+    if modes == ("after_remove",):
+        return {"mode": "after_remove", "position": "callback_block",
+                "reads": sorted(set(group["fields"]) - set(row.get("state_reads", ())))}
     if row["behavior_id"] in group["sampled"]:
         # The selected physical owner is already fixed. Complete the
         # read ABI before the callback body is authored: growth/processing
@@ -254,6 +260,12 @@ def _validate_receipts(plan):
             if decision["mode"] in {"create", "remove"} and "block.state" not in row.get("runtime_state_writes", ()):
                 raise ValueError("PLACED_STATE_NATIVE_TRANSITION_REQUIRED")
             decisions[row["behavior_id"]] = decision
+        if any(item["mode"] == "after_remove" and "block.state" in
+               next(r for r in rows if r["behavior_id"] == bid).get("runtime_state_writes", ())
+               for bid, item in decisions.items()):
+            creates = [item["position"] for item in decisions.values() if item["mode"] == "create"]
+            if not creates or set(creates) != {"above_callback_block"}:
+                raise ValueError("PLACED_STATE_SUBSTRATE_INVERSE_UNAVAILABLE")
         if receipt != _receipt(group, rows, decisions):
             raise ValueError("PLACED_STATE_CONTRACT_EVIDENCE_DRIFT")
     return saved
@@ -301,7 +313,10 @@ def placed_fields(plan):
 
 def feature_placed_bindings(plan, requirements):
     receipts = _validate_receipts(plan)
+    rows = {row["behavior_id"]: row for row in plan.request_scope.get("behavior_requirements", ())}
     return {bid: {"requirement_id": rid, "blocks": receipt["blocks"],
-                  "fields": receipt["fields"], **item}
+                  "fields": receipt["fields"], **item,
+                  **({"restore_substrate": "block.state" in rows[bid].get("runtime_state_writes", ())}
+                     if item["mode"] == "after_remove" else {})}
             for rid, receipt in receipts.items() if rid in requirements
             for bid, item in receipt["behaviors"].items() if item["mode"] != "outside"}

@@ -85,6 +85,33 @@ def registry_members(count):
         }
     }
 
+    // Native AFTER callbacks carry a detached owner. Minecraft already
+    // removed the block. Only the explicitly bound substrate is reversible.
+    public static boolean runRemovedInstance(net.minecraft.server.level.ServerLevel level,
+            BlockPos pos, BlockState oldState, BlockEntity oldEntity,
+            boolean restoreSubstrate, java.util.function.BooleanSupplier operation) {
+        if (level == null || pos == null || oldState == null
+                || !(oldEntity instanceof GeneratedBlockEntity instance)
+                || !pos.equals(instance.getBlockPos()) || level.getBlockEntity(pos) == oldEntity)
+            return false;
+        Block actual = oldState.getBlock();
+        if (""" + guard + """) return false;
+        BlockPos substrate = pos.below();
+        BlockState previous = restoreSubstrate ? level.getBlockState(substrate) : null;
+        if (restoreSubstrate && level.getBlockEntity(substrate) != null) return false;
+        boolean accepted = false;
+        try {
+            accepted = operation.getAsBoolean();
+            return accepted;
+        } finally {
+            if (!accepted && restoreSubstrate && level.getBlockState(substrate) != previous) {
+                if (!level.setBlock(substrate, previous, Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS)
+                        && level.getBlockState(substrate) != previous)
+                    throw new IllegalStateException("PLACED_SUBSTRATE_ROLLBACK_FAILED");
+            }
+        }
+    }
+
     public static BlockState requirePlacedBlockState(BlockState state) {
         if (state == null) throw new IllegalArgumentException("Missing placed block state");
         Block actual = state.getBlock();
@@ -167,7 +194,7 @@ public static synchronized <T> boolean runPlacedState(
 ) {
     if (identity == null || identity.isBlank() || fields == null || fields.isEmpty()
             || !$mmmPlacedFields.containsAll(fields)
-            || !java.util.Set.of("create", "update", "remove").contains(mode)
+            || !java.util.Set.of("create", "update", "remove", "after_remove").contains(mode)
             || $mmmPlacedActive.get() != null
             || Boolean.TRUE.equals($mmmInsideTransaction.get())) {
         throw new IllegalStateException("PLACED_STATE_TRANSACTION_INVALID");
@@ -219,6 +246,7 @@ public static synchronized <T> boolean runPlacedState(
             case "create" -> after != null && after != before;
             case "update" -> after == before;
             case "remove" -> after == null;
+            case "after_remove" -> after == before;
             default -> false;
         };
         if (!physical) {
@@ -228,7 +256,7 @@ public static synchronized <T> boolean runPlacedState(
                 throw new IllegalStateException("PLACED_STATE_PHYSICAL_TRANSITION_DRIFT");
             return false;
         }
-        if ("remove".equals(mode)) {
+        if ("remove".equals(mode) || "after_remove".equals(mode)) {
             committed = true;
             return true;
         }

@@ -39,7 +39,8 @@ def _prepare_native_repair(api, task, frame, predicate):
             api, task, frame)
         frame["host_runtime_mutation_receipts"] = receipts
         placed = frame.get("host_placed_instance")
-        if placed is not None and placed["mode"] in {"create", "remove"}:
+        if placed is not None and (placed["mode"] in {"create", "remove"}
+                                   or (placed["mode"] == "after_remove" and placed.get("restore_substrate"))):
             from .host_verified_callback_ops import _callback_parameters
             from .placed_instance_dispatch import native_block_candidates
             runtime_names = {r["name"] for r in frame.get("host_runtime_value_inputs", ())}

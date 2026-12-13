@@ -462,7 +462,12 @@ def validate_block_state_identity(plan):
         # dependency edges; all original effects, triggers and writes remain.
         for row in expected:
             actual = rows.get(row["behavior_id"])
-            if actual is None or any(actual.get(k) != row.get(k) for k in
+            # An exact source partition preserves the original semantic
+            # envelope in its own validated receipt while moving later
+            # physical effects to an independent callback.
+            projected = scope.get("autonomous_native_partitions", {}).get(row["behavior_id"])
+            semantic = projected["original_behavior"] if projected else actual
+            if actual is None or semantic is None or any(semantic.get(k) != row.get(k) for k in
                                      ("requirement_id", "intent", "trigger", "effects", "source_quote")):
                 raise ValueError("BLOCK_STATE_IDENTITY_CONSUMER_DRIFT: " + row["behavior_id"])
             if any(not set(row.get(field, ())) <= set(actual.get(field, ())) for field in _FIELDS):

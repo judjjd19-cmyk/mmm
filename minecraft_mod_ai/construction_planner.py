@@ -230,7 +230,8 @@ def bind_worksheet_occurrence_contracts(plan):
                     "behavior_source_reauthoring", "behavior_execution_owners",
                     "block_instance_sampling", "placed_instance_state_contracts",
                     "native_inventory_transaction_contracts",
-                    "clock_behavior_delegations", "cross_scope_dataflow_decisions",
+                    "clock_behavior_delegations", "autonomous_native_partitions",
+                    "cross_scope_dataflow_decisions",
                     "cross_scope_dataflow_owners", "callback_state_owner_rebindings"):
             updated.pop(key, None)
         updated[WORKSHEET_OCCURRENCES] = contracts

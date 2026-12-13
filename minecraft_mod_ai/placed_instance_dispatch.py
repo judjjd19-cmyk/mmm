@@ -57,6 +57,9 @@ def resolve_placed_receipts(bindings, behaviors, owners, state_contracts=()):
             raise ValueError("PLACED_STATE_MATERIALIZED_CONTRACT_DRIFT: " + bid)
         if item["mode"] in {"create", "remove"} and "block.state" not in row.get("runtime_state_writes", ()):
             raise ValueError("PLACED_STATE_NATIVE_TRANSITION_REQUIRED: " + bid)
+        if item["mode"] == "after_remove" and item.get("restore_substrate") != (
+                "block.state" in row.get("runtime_state_writes", ())):
+            raise ValueError("PLACED_STATE_SUBSTRATE_CONTRACT_DRIFT")
         registry = matches[0]["owner"]
         if not _FQCN.fullmatch(registry):
             raise ValueError("PLACED_STATE_REGISTRY_IDENTITY_INVALID")
@@ -145,6 +148,11 @@ def native_block_candidates(api, inputs, plan):
         allowed = {("setBlockAndUpdate", (kind, state)),
                    ("setBlock", (kind, state, "int")),
                    ("setBlock", (kind, state, "int", "int"))}
+    elif plan["mode"] == "after_remove" and plan.get("restore_substrate"):
+        if not _method(api, kind, "below", (), kind):
+            raise ValueError("PLACED_STATE_SUBSTRATE_ABI_REQUIRED")
+        target["coordinate"] += ".below()"
+        allowed = {("setBlockAndUpdate", (kind, state))}
     elif plan["mode"] == "remove":
         # destroyBlock can spawn drops that no inventory compensation can
         # undo. The admitted transition removes a host-owned instance only.
@@ -164,7 +172,7 @@ def native_block_candidates(api, inputs, plan):
         for java_type in params[1:]:
             arg = {"type": java_type, "expression": (
                 "false" if plan["mode"] == "remove" and java_type == "boolean" else None)}
-            if java_type == state:
+            if java_type == state and plan["mode"] == "create":
                 arg["placed_state_validator"] = plan["registry"] + ".requirePlacedBlockState"
             arguments.append(arg)
         result.append({"id": "placed" + str(len(result)), "kind": "typed",
@@ -198,10 +206,25 @@ def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
         inventory_prefix = state + ".runInventoryCallback(" + actor + ", () -> "
         inventory_suffix = ")"
     lines.extend([f"final var {POSITION} = {target['coordinate']};",
-                  f"final String {IDENTITY} = {WORLD}.{target['dimension']} + \":\" + {POSITION}.asLong();",
-                  f"final boolean {APPLIED} = {registry}.runPlacedWorldSnapshot({WORLD}, {POSITION}, {json.dumps(plan['mode'])},",
+                  f"final String {IDENTITY} = {WORLD}.{target['dimension']} + \":\" + {POSITION}.asLong();"])
+    if plan["mode"] == "after_remove":
+        if event.get("event_id") != "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents#AFTER":
+            raise ValueError("PLACED_STATE_REMOVED_EVENT_ABI_REQUIRED")
+        old_states = [name for kind, name in zip(event["parameters"], names, strict=True)
+                      if kind == "net.minecraft.world.level.block.state.BlockState"]
+        old_owners = [name for kind, name in zip(event["parameters"], names, strict=True)
+                      if kind == "net.minecraft.world.level.block.entity.BlockEntity"]
+        if len(old_states) != 1 or len(old_owners) != 1:
+            raise ValueError("PLACED_STATE_REMOVED_OWNER_ABI_REQUIRED")
+        wrapper = (f"{registry}.runRemovedInstance({WORLD}, {POSITION}, "
+                   f"{old_states[0]}, {old_owners[0]}, {str(bool(plan.get('restore_substrate'))).lower()},")
+        locate = old_owners[0]
+    else:
+        wrapper = f"{registry}.runPlacedWorldSnapshot({WORLD}, {POSITION}, {json.dumps(plan['mode'])},"
+        locate = f"{registry}.placedStateOwner({WORLD}, {POSITION})"
+    lines.extend([f"final boolean {APPLIED} = {wrapper}",
                   f"    () -> {inventory_prefix}{state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
-                  f"    java.util.Set.of({fields}), () -> {registry}.placedStateOwner({WORLD}, {POSITION}),",
+                  f"    java.util.Set.of({fields}), () -> {locate},",
                   f"    {registry}::snapshotPlacedState, {registry}::commitPlacedState, () -> {{",
                   body, "}))" + inventory_suffix + ";"])
     if after_success:
@@ -237,9 +260,10 @@ def operation_body(raw, handler):
         raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
     call = matches[0]
     member = call.child_by_field_name("name")
-    if member is not None and _text(raw, member) == "runPlacedWorldSnapshot":
+    if member is not None and _text(raw, member) in {"runPlacedWorldSnapshot", "runRemovedInstance"}:
         ports = _statements(call.child_by_field_name("arguments"))
-        if len(ports) != 4 or ports[-1].type != "lambda_expression":
+        expected = 4 if _text(raw, member) == "runPlacedWorldSnapshot" else 6
+        if len(ports) != expected or ports[-1].type != "lambda_expression":
             raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
         call = ports[-1].child_by_field_name("body")
         if call is None or call.type != "method_invocation":
@@ -280,7 +304,7 @@ def verify_native_transition(raw, effect, plan, event, api):
     is not a native transition receipt.
     """
     from .java_region_parser import _parse, _text
-    if plan["mode"] == "update":
+    if plan["mode"] == "update" or (plan["mode"] == "after_remove" and not plan.get("restore_substrate")):
         return
     names = [_text(raw, p.child_by_field_name("name"))
              for p in _statements(effect.child_by_field_name("parameters"))]

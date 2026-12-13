@@ -1265,6 +1265,8 @@ def compile_authored_design(
             plan = reconcile_behavior_state(router, with_ui)
         from .block_state_identity import reconcile_block_state_identity
         plan = reconcile_block_state_identity(router, plan)
+        from .autonomous_native_partition import partition_autonomous_breaks
+        plan = partition_autonomous_breaks(plan)
         # Reconciliation changes the canonical ABI after conversational
         # preflight. Validate the new contract immediately, not after UI
         # partition/recipient authoring or feature source construction.
@@ -1329,6 +1331,8 @@ def compile_authored_design(
     _assert_compiled_transfer_source_bindings(plan)
     from .clock_owned_state import validate_clock_state_writers
     validate_clock_state_writers(plan)
+    from .autonomous_native_partition import validate_partitions
+    validate_partitions(plan)
     from .block_state_identity import validate_block_state_identity
     validate_block_state_identity(plan)
     production_state_section = compile_production_state_section(plan)
