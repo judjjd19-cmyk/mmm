@@ -24,7 +24,10 @@ class Choose:
         assert_atomic_model_schema(parameters, surface=data_name)
         self.calls += 1
         ports = parameters["properties"]["blocks"]["properties"]
-        return {"blocks": {key: key in self.blocks for key in ports}}
+        # Preserve intentionally invalid selections so the real schema
+        # rejects unknown block identities instead of the test double hiding them.
+        return {"blocks": {**{key: False for key in ports},
+                           **{key: True for key in self.blocks}}}
 
 
 def fixture():
