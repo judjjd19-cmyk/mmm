@@ -171,8 +171,8 @@ public final class AuthoredActions {{
             if (!token.matches("0|[1-9][0-9]{{0,9}}"))
                 throw new IllegalArgumentException("invalid inventory slot");
             int slot = Integer.parseInt(token);
-            if (slot >= net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE)
-                throw new IllegalArgumentException("inventory slot out of bounds");
+            // The actual inventory owner checks its native main-slot range.
+            // Keep this wire codec independent of the Minecraft classpath.
             result.add(slot);
         }}
         return java.util.List.copyOf(result);

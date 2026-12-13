@@ -153,11 +153,18 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
 
 
 def actor_expression(api, inputs):
-    from .host_callback_state_context import _receivers, _PLAYERS
+    from .host_callback_state_context import _receivers, _getter, _PLAYERS, _SOURCES
     players = _receivers(api, inputs, _PLAYERS[:1])
-    if len(players) != 1:
+    sources = [(kind, name) for kind, name in inputs if kind == _SOURCES[0]]
+    if len(players) + len(sources) != 1:
         raise ValueError("NATIVE_INVENTORY_ACTOR_ABI_REQUIRED")
-    return players[0][1]
+    if players:
+        return players[0][1]
+    kind, name = sources[0]
+    getter = _getter(api, kind, ("getPlayer",), _PLAYERS[:1])
+    if getter is None:
+        raise ValueError("NATIVE_INVENTORY_COMMAND_ACTOR_ABI_REQUIRED")
+    return f"({name} == null ? null : {name}.{getter[0]}())"
 
 
 def render_inventory_stages(router, scoped, *, frame, backend, data_name):

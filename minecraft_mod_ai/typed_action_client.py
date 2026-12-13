@@ -35,7 +35,7 @@ def render_action_client_java(plan, *, package, mod_id, minecraft_version):
             encoded_choices = ", ".join(_lit(c) for c in choices)
             inputs.append(
                 f"new Input({_lit(row['name'])}, {_lit(label)}, {_lit(initial)}, "
-                f"{row.get('max_length', 64)}, new String[]{{{encoded_choices}}})"
+                f"{row.get('max_length', 64)}, new String[]{{{encoded_choices}}}, {_lit(row.get('encoding', ''))})"
             )
         definitions.append(
             f"            case {_lit(action['id'])} -> new Input[]{{{', '.join(inputs)}}};"
@@ -56,7 +56,7 @@ import net.minecraft.network.chat.Component;
 public final class AuthoredActionsClient implements ClientModInitializer {{
     private static final String[] ACTIONS = {{{", ".join(names)}}};
     private static final String[] LABELS = {{{", ".join(labels)}}};
-    private record Input(String name, String label, String initial, int limit, String[] choices) {{}}
+    private record Input(String name, String label, String initial, int limit, String[] choices, String encoding) {{}}
 
     @Override
     public void onInitializeClient() {{
@@ -114,6 +114,79 @@ public final class AuthoredActionsClient implements ClientModInitializer {{
         @Override public boolean isPauseScreen() {{ return false; }}
     }}
 
+    private static final class SlotPicker extends Screen {{
+        private final Form parent;
+        private final Input field;
+        private final java.util.Map<Integer, Integer> selected = new java.util.LinkedHashMap<>();
+        private int page;
+        private SlotPicker(Form parent, Input field) {{
+            super(Component.literal(field.label()));
+            this.parent = parent; this.field = field;
+            String old = parent.raw.get(field.name());
+            if (!old.isEmpty()) {{
+                try {{
+                    for (int slot : AuthoredActions.selectionSlots(old)) selected.merge(slot, 1, Integer::sum);
+                }} catch (IllegalArgumentException invalid) {{ selected.clear(); }}
+            }}
+        }}
+        private int pageSize() {{ return Math.max(1, (height - 100) / 24); }}
+        private int total() {{ return selected.values().stream().mapToInt(Integer::intValue).sum(); }}
+        @Override protected void init() {{
+            if (minecraft.player == null) {{ onClose(); return; }}
+            var inv = minecraft.player.getInventory();
+            int count = net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE;
+            int start = page * pageSize();
+            for (int slot = start; slot < Math.min(count, start + pageSize()); slot++) {{
+                final int address = slot;
+                var stack = inv.getItem(slot);
+                int chosen = selected.getOrDefault(slot, 0);
+                int y = 32 + (slot - start) * 24;
+                String label = slot + ": " + (stack.isEmpty() ? "Empty" : stack.getHoverName().getString()
+                        + " x" + stack.getCount()) + " [" + chosen + "]";
+                addRenderableWidget(Button.builder(Component.literal(label), b -> {{
+                    var now = minecraft.player.getInventory().getItem(address);
+                    int used = selected.getOrDefault(address, 0);
+                    if (!now.isEmpty() && used < now.getCount() && total() < 256) {{
+                        selected.put(address, used + 1); rebuildWidgets();
+                    }}
+                }}).bounds(width / 2 - 145, y, 250, 20).build());
+                addRenderableWidget(Button.builder(Component.literal("-"), b -> {{
+                    int used = selected.getOrDefault(address, 0);
+                    if (used > 1) selected.put(address, used - 1);
+                    else selected.remove(address);
+                    rebuildWidgets();
+                }}).bounds(width / 2 + 110, y, 35, 20).build());
+            }}
+            if (page > 0) addRenderableWidget(Button.builder(Component.literal("Previous"), b -> {{ page--; rebuildWidgets(); }})
+                .bounds(width / 2 - 145, height - 62, 90, 20).build());
+            if (start + pageSize() < count) addRenderableWidget(Button.builder(Component.literal("Next"), b -> {{ page++; rebuildWidgets(); }})
+                .bounds(width / 2 + 55, height - 62, 90, 20).build());
+            addRenderableWidget(Button.builder(Component.literal("Use selections"), b -> {{
+                // Re-read current slots. The server independently validates
+                // the selected addresses, item identity and quantities.
+                var values = new java.util.ArrayList<String>();
+                for (var entry : selected.entrySet()) {{
+                    if (entry.getKey() < 0 || entry.getKey() >= count) return;
+                    var stack = inv.getItem(entry.getKey());
+                    if (stack.isEmpty() || stack.getCount() < entry.getValue()) return;
+                    for (int i = 0; i < entry.getValue(); i++) values.add(entry.getKey().toString());
+                }}
+                String value = String.join(",", values);
+                if (value.length() > field.limit()) return;
+                parent.raw.put(field.name(), value); onClose();
+            }}).bounds(width / 2 - 145, height - 36, 145, 20).build());
+            addRenderableWidget(Button.builder(Component.literal("Cancel"), b -> onClose())
+                .bounds(width / 2 + 5, height - 36, 140, 20).build());
+        }}
+        @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {{
+            super.extractRenderState(graphics, mouseX, mouseY, delta);
+            graphics.text(font, Component.literal("Select actual inventory slots (" + total() + ")"),
+                width / 2 - 145, 10, 0xFFFFFFFF, true);
+        }}
+        @Override public void onClose() {{ minecraft.gui.setScreen(parent); }}
+        @Override public boolean isPauseScreen() {{ return false; }}
+    }}
+
     private static final class Form extends Screen {{
         private final String action;
         private final Screen parent;
@@ -134,7 +207,12 @@ public final class AuthoredActionsClient implements ClientModInitializer {{
             for (int i = start; i < Math.min(fields.length, start + count); i++) {{
                 Input field = fields[i];
                 int y = 46 + (i - start) * 40;
-                if (field.choices().length > 0) {{
+                if ("inventory_slots".equals(field.encoding())) {{
+                    addRenderableWidget(Button.builder(Component.literal(
+                            raw.get(field.name()).isEmpty() ? "Select inventory slots" : "Selected: " + raw.get(field.name())),
+                        button -> {{ save(); minecraft.gui.setScreen(new SlotPicker(this, field)); }})
+                        .bounds(width / 2 - 120, y, 240, 20).build());
+                }} else if (field.choices().length > 0) {{
                     addRenderableWidget(Button.builder(Component.literal(raw.get(field.name())), button -> {{
                         int selected = java.util.Arrays.asList(field.choices()).indexOf(raw.get(field.name()));
                         String next = field.choices()[(selected + 1) % field.choices().length];

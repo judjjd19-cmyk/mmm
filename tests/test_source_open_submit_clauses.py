@@ -122,3 +122,21 @@ def test_server_receive_boundary_preserves_every_client_operand():
     broken = deepcopy(row)
     broken["server_action"]["intent"] = "The server consumes input. " + row["server_action"]["intent"]
     assert effect_partition(broken, occurrence_family) is None
+
+
+def test_inventory_submission_is_not_an_arbitrary_text_collection():
+    from minecraft_mod_ai.typed_action_authoring import _received_selection_fields
+    row = {
+        "source_requirement_id": "feature",
+        "trigger": "Player right-clicks a device block, opening the ControlScreen.",
+        "server_action": {"intent": ("On receiving the selected output_id and inventory slot array from the client, "
+                       "the server consumes the selected items from inventory and gives the output."),
+                          "inputs": []},
+        "client_feedback": "Show the result.",
+    }
+    parts = apply_partition(row, {"decision": "partition", "native": "0",
+                                  "opening": "1", "submission": "2", "input": ""})
+    fields = _received_selection_fields(parts[1])
+    assert fields[1]["encoding"] == "inventory_slots"
+    assert fields[0]["name"] == "output_id"
+    validate_partition_rows(parts)
