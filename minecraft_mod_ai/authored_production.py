@@ -1140,6 +1140,28 @@ def compile_authored_design(
     design = {**design, **target}
     from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
 
+    # Saved typed plans skip CompleteGameDesignPlanner._author_for_production.
+    # Compile exact source partitions here as well, before trusting their
+    # row indices, action IDs, behavior owners or artifact specifications.
+    # Rebuild only the runtime projection; the existing content catalogue
+    # and its accepted material/registry identities remain intact.
+    if adapter.minecraft_version == "26.2" and plan.request_scope.get("requirements"):
+        from dataclasses import replace
+        from .source_interaction_partition import partition_interactions
+        from .typed_action_authoring import promote_action_sections
+        identifiers = {r["requirement_id"] for r in plan.request_scope["requirements"]}
+        partitioned = partition_interactions(router, plan.structured_sections,
+                                             identifiers, exact_only=True)
+        if partitioned != plan.structured_sections:
+            partitioned = promote_action_sections(
+                router, partitioned, minecraft_version=adapter.minecraft_version,
+                requested_prompt=plan.requested_prompt)
+            content_design = deepcopy(dict(plan.content_design))
+            # Interaction row indexes and source-owned action IDs have
+            # changed. The existing owner compiler must bind the new rows.
+            content_design.pop("_request_runtime_owners", None)
+            plan = replace(plan, structured_sections=partitioned,
+                           content_design=content_design)
     # Older ledger-bearing checkpoints predate explicit runtime ownership.
     # Re-author their Typed projection before producing feature callbacks so
     # a saved command/join dispatcher cannot execute the same effects twice.

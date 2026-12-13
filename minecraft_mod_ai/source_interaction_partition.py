@@ -159,8 +159,10 @@ def validate_partition_rows(rows, *, require_pair=True):
         raise ValueError("INTERACTION_PARTITION_INCOMPLETE")
 
 
-def partition_interactions(router, sections, identifiers, *, budget=None):
-    if not callable(getattr(router, "generate_text", None)):
+def partition_interactions(router, sections, identifiers, *, budget=None, exact_only=False):
+    # Exact receive/effect boundaries are source-derived compiler work. They
+    # do not depend on a model transport, and can migrate a saved plan.
+    if not exact_only and not callable(getattr(router, "generate_text", None)):
         return sections
     spec = sections.get("resources_and_ui", {}).get("specification", {})
     rows = spec.get("interactions", ())
@@ -189,6 +191,11 @@ def partition_interactions(router, sections, identifiers, *, budget=None):
                 raise ValueError("INTERACTION_PARTITION_SELECTION_INPUT_AMBIGUOUS")
             choice = {"decision": "partition", "native": "0", "opening": "1",
                       "submission": "2", "input": names[0] if names else ""}
+        elif exact_only:
+            # A recovery of an already approved plan must not reopen an
+            # ambiguous semantic decision. Only exact source slices migrate.
+            output.append(deepcopy(row))
+            continue
         else:
             fields = {
                 "decision": {"type": "string", "enum": ["keep", "partition"]},

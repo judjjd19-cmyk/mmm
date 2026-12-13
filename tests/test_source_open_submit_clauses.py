@@ -140,3 +140,23 @@ def test_inventory_submission_is_not_an_arbitrary_text_collection():
     assert fields[1]["encoding"] == "inventory_slots"
     assert fields[0]["name"] == "output_id"
     validate_partition_rows(parts)
+
+
+def test_exact_partition_migrates_saved_plan_without_model_transport():
+    from minecraft_mod_ai.source_interaction_partition import partition_interactions
+    row = {
+        "source_requirement_id": "feature",
+        "trigger": "Player right-clicks a device block, opening the ControlScreen.",
+        "server_action": {"intent": (
+            "On receiving the selected output_id and inventory slot array from the client, "
+            "the server consumes selected items from inventory and gives the output."),
+            "inputs": []},
+        "client_feedback": "Show the result.",
+    }
+    sections = {"resources_and_ui": {"specification": {"interactions": [row]}}}
+    migrated = partition_interactions(None, sections, {"feature"}, exact_only=True)
+    parts = migrated["resources_and_ui"]["specification"]["interactions"]
+    assert len(parts) == 2
+    assert len(sections["resources_and_ui"]["specification"]["interactions"]) == 1
+    validate_partition_rows(parts)
+    assert partition_interactions(None, migrated, {"feature"}, exact_only=True) is migrated

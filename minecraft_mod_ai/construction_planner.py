@@ -219,10 +219,19 @@ def bind_worksheet_occurrence_contracts(plan):
     # changes; reconciliation can rebind exact stored identifiers without
     # destroying unrelated behavior work.
     if occurrence_changed:
+        # Every receipt below names a behavior, its activation or its
+        # resolved accesses. Retaining one after retiring the behavior
+        # graph can feed a new callback an old owner or physical block set.
+        # They are rebuilt by the existing source/instance/transaction
+        # binders in authored_production, not accepted by loosening hashes.
         for key in ("behavior_requirements", "behavior_state_bindings",
                     "source_ui_behavior_plan", "behavior_source_remainders",
                     "behavior_owned_source_remainders", "behavior_state_scope_joins",
-                    "behavior_source_reauthoring"):
+                    "behavior_source_reauthoring", "behavior_execution_owners",
+                    "block_instance_sampling", "placed_instance_state_contracts",
+                    "native_inventory_transaction_contracts",
+                    "clock_behavior_delegations", "cross_scope_dataflow_decisions",
+                    "cross_scope_dataflow_owners", "callback_state_owner_rebindings"):
             updated.pop(key, None)
         updated[WORKSHEET_OCCURRENCES] = contracts
     updated[WORKSHEET_STATE_AUTHORITY] = authority
