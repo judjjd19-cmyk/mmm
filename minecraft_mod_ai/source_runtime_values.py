@@ -1334,7 +1334,8 @@ def _verify_nullable_source_guard(raw, handler, local_name):
     """A nullable producer must be rejected before any consumer is called."""
     from .java_region_parser import _text
 
-    body = handler.child_by_field_name("body")
+    from .placed_instance_dispatch import operation_body
+    body = operation_body(raw, handler)
     if body is None:
         raise ValueError("SOURCE_RUNTIME_VALUE_NULL_GUARD_MISSING: " + local_name)
     statements = [node for node in body.named_children
@@ -1500,7 +1501,8 @@ def verify_materialized_runtime_values(
         local = runtime_value_local(owner, name)
         if handler is None or predicate is None:
             raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_MISSING")
-        handler_body = handler.child_by_field_name("body")
+        from .placed_instance_dispatch import operation_body
+        handler_body = operation_body(raw, handler)
         pred_body = predicate.child_by_field_name("body")
         if handler_body is None or pred_body is None:
             raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_DISCONNECTED")
@@ -1607,8 +1609,8 @@ def verify_materialized_runtime_values(
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
                               "applyBehavior" + suffix: False}
-            for node in _reachable_handler_nodes(
-                    raw, handler.child_by_field_name("body")):
+            from .placed_instance_dispatch import operation_body
+            for node in _reachable_handler_nodes(raw, operation_body(raw, handler)):
                 if node.type == "variable_declarator":
                     name_node = node.child_by_field_name("name")
                     value = node.child_by_field_name("value")

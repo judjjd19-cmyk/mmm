@@ -864,6 +864,14 @@ def compose_first_pass_java(
                 require_callback_state_write_accessors(
                     chosen, behavior, canonical_state_owners,
                     state_identity_api, state_access_contracts)
+    from .placed_instance_dispatch import resolve_placed_receipts
+    from .host_timed_block_operation import materialized_timer_owners
+    from .placed_instance_plan import BINDING as PLACED_BINDING
+    placed_plans = (resolve_placed_receipts(bindings, behaviors,
+        materialized_timer_owners(construction_context or {}), state_access_contracts or ())
+        if bindings.get(PLACED_BINDING) else {})
+    if placed_plans.keys() - bound_events.keys():
+        raise ValueError("PLACED_STATE_CALLBACK_SOURCE_REQUIRED")
     runtime_producer_preflight = None
     if source_work_graph is not None and not direct_feature:
         # The selected occurrence ABI and verified state-access owner are
@@ -2040,8 +2048,14 @@ def compose_first_pass_java(
             from .block_instance_day_cadence import daily_mode, render_daily_guard
             day_behavior = next((row for row in behaviors
                                  if row["behavior_id"] == host_unit["host_handler_behavior"]), None)
+            placed = placed_plans.get(host_unit["host_handler_behavior"])
             if day_behavior is not None and daily_mode(day_behavior, unit_event) is not None:
                 setup = render_daily_guard(day_behavior, unit_event, inputs)
+            day_setup = setup if placed else ""
+            if placed:
+                setup = ""
+                real_results = results
+                results = {"unhandled": "false", "handled": "true"}
             if unit_event.get("provenance") == "host_timed_block_operation":
                 operation = json.dumps(unit_event["operation"])
                 setup = f"if (!{operation}.equals({inputs[4]})) return false;\n"
@@ -2091,12 +2105,28 @@ def compose_first_pass_java(
                 statement = render_sampled_dispatch(transition, history, inputs=inputs,
                     condition=condition, effect=effect, arguments=arguments,
                     tick=bound_cycle_time_by_behavior.get(host_unit["host_handler_behavior"]),
-                    after_success=after_success)
+                    after_success="return true;" if placed else after_success)
+                if placed:
+                    # These host-owned sampled dispatchers use only void
+                    # early returns. Adapt them to the transaction receipt.
+                    statement = statement.replace("return;", "return false;") + "\nreturn false;"
             else:
                 statement = render_callback_dispatch(
-                    condition, effect, arguments, results, after_success=after_success,
+                    condition, effect, arguments, results, after_success="" if placed else after_success,
                     effect_call=effect_call,
                 )
+            if placed:
+                from .placed_instance_dispatch import wrap_dispatch
+                if state_identity_api is None:
+                    from .construction_file_api_evidence import FileAPIEvidence
+                    placed_api = FileAPIEvidence(symbol_index, target_path=spec["target_path"],
+                                                  owner=package_name + "." + class_name)
+                else:
+                    placed_api = state_identity_api
+                statement = wrap_dispatch(placed, unit_event, placed_api,
+                    [p["name"] for p in parts["parameters"]], setup + statement,
+                    real_results, after_success=after_success)
+                setup = day_setup
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
             return
         if (host_mode and host_unit.get("host_value_transition")
@@ -2150,6 +2180,8 @@ def compose_first_pass_java(
             # admission gate. Compiler-valid writes to another behavior's
             # storage are never an acceptable syntax "repair".
             frame["host_behavior_contract"] = owned_behavior
+            if owned_behavior_id in placed_plans:
+                frame["host_placed_instance"] = placed_plans[owned_behavior_id]
             if selected_host_unit.get("host_effect_behavior"):
                 collector = (construction_context or {}).get("runtime_mutation_receipts")
                 if collector is not None:

@@ -204,6 +204,8 @@ def _validate_receipts(plan):
             _validate_decision(row, group, decision, plan)
             if not set(decision["reads"]) <= set(row.get("state_reads", ())):
                 raise ValueError("PLACED_STATE_READ_EDGE_LOST")
+            if decision["mode"] in {"create", "remove"} and "block.state" not in row.get("runtime_state_writes", ()):
+                raise ValueError("PLACED_STATE_NATIVE_TRANSITION_REQUIRED")
             decisions[row["behavior_id"]] = decision
         if receipt != _receipt(group, rows, decisions):
             raise ValueError("PLACED_STATE_CONTRACT_EVIDENCE_DRIFT")
@@ -228,6 +230,9 @@ def bind_placed_instance_state(router, plan):
             target = rows[row["behavior_id"]]
             if decision["reads"]:
                 target["state_reads"] = list(dict.fromkeys([*target.get("state_reads", ()), *decision["reads"]]))
+            if decision["mode"] in {"create", "remove"}:
+                target["runtime_state_writes"] = list(dict.fromkeys([
+                    *target.get("runtime_state_writes", ()), "block.state"]))
             decisions[row["behavior_id"]] = decision
         receipts[group["requirement_id"]] = _receipt(
             group, [rows[r["behavior_id"]] for r in group["rows"]], decisions)

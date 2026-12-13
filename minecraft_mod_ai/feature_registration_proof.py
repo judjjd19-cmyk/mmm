@@ -143,6 +143,7 @@ def validate_registered_event_sources(
     masked = _lexical_code(source)
     compact = re.sub(r"\s+", "", masked)
     available, sampled = _registered_event_catalog(inspected_events, materialized_events)
+    bound = {}
     for behavior in behaviors:
         identity = str(behavior.get("behavior_id") or "")
         if not identity:
@@ -185,7 +186,9 @@ def validate_registered_event_sources(
             ):
                 from .block_instance_day_cadence import verify_daily_guard
                 verify_daily_guard(source, behavior, event, handler)
+                bound[identity] = event
                 found = True
                 break
         if not found:
             raise ValueError("FEATURE_PROOF_INSPECTED_HOOK_NOT_REGISTERED: " + identity)
+    return bound

@@ -79,6 +79,11 @@ private static final java.util.Set<String> $mmmPlacedFields = java.util.Set.of(@
 private record $mmmPlacedBinding(String identity, java.util.Set<String> fields) {}
 private static final ThreadLocal<$mmmPlacedBinding> $mmmPlacedActive = new ThreadLocal<>();
 
+public static String activePlacedStateIdentity() {
+    var binding = $mmmPlacedActive.get();
+    return binding == null ? null : binding.identity();
+}
+
 private static void $mmmRequirePlacedBinding(String name, String identity) {
     if (!$mmmPlacedFields.contains(name)) return;
     var binding = $mmmPlacedActive.get();

@@ -1,0 +1,267 @@
+"""Compile the host-owned synchronous placed-state boundary.
+
+Physical positions are derived exclusively from an inspected callback ABI.
+The host calls the actual registry owner and canonical state transaction.
+The model cannot choose a different storage key or bypass the native result.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+from .placed_instance_plan import BINDING, MODES, POSITIONS, _source, _digest
+from .placed_instance_state_runtime import validate_fields
+from .host_callback_state_context import (
+    _receivers, _LEVELS, _world_dimension, _getter, _BLOCK_POSITIONS, _BLOCK_HITS,
+)
+from .java_operation_ir import parameter_types
+
+POSITION = "__mmmPlacedPos"
+WORLD = "__mmmPlacedLevel"
+APPLIED = "__mmmPlacedApplied"
+IDENTITY = "__mmmPlacedIdentity"
+OWNER = "placed_state_model_owner"
+_FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
+_IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+
+
+def resolve_placed_receipts(bindings, behaviors, owners, state_contracts=()):
+    receipts = json.loads(bindings.get(BINDING) or "{}")
+    if not receipts:
+        return {}
+    model = bindings.get(OWNER, "")
+    if not _FQCN.fullmatch(model) or not model.endswith(".AuthoredStateModel"):
+        raise ValueError("PLACED_STATE_MODEL_OWNER_REQUIRED")
+    if state_contracts and not any(c.get("owner") == model and c.get("placed_transaction")
+                                   for c in state_contracts):
+        raise ValueError("PLACED_STATE_MODEL_TRANSACTION_NOT_MATERIALIZED")
+    rows = {r["behavior_id"]: r for r in behaviors}
+    variables = json.loads(bindings.get("shared_state_contract_json") or "{}").get(
+        "specification", {}).get("variables", ())
+    result = {}
+    for bid, item in receipts.items():
+        row = rows.get(bid)
+        fields = list(validate_fields(item["fields"], variables))
+        blocks = [bindings["mod_id"] + ":" + b for b in item["blocks"]]
+        matches = [o for o in owners.values()
+                   if sorted(o.get("block_ids") or [o.get("block_id")]) == sorted(blocks)]
+        if (row is None or item["source_sha256"] != _digest(_source(row))
+                or row["requirement_id"] != item["requirement_id"]
+                or item["mode"] not in MODES or item["position"] not in POSITIONS
+                or (item["mode"] != "create" and item["position"] != "callback_block")
+                or item["fields"] != fields or len(matches) != 1
+                or item["accesses"] != sorted(set(fields).intersection(
+                    (*row.get("state_reads", ()), *row.get("state_writes", ()))))
+                or not set(item["reads"]) <= set(row.get("state_reads", ()))):
+            raise ValueError("PLACED_STATE_MATERIALIZED_CONTRACT_DRIFT: " + bid)
+        if item["mode"] in {"create", "remove"} and "block.state" not in row.get("runtime_state_writes", ()):
+            raise ValueError("PLACED_STATE_NATIVE_TRANSITION_REQUIRED: " + bid)
+        registry = matches[0]["owner"]
+        if not _FQCN.fullmatch(registry):
+            raise ValueError("PLACED_STATE_REGISTRY_IDENTITY_INVALID")
+        result[bid] = {**item, "registry": registry, "state_owner": model}
+    return result
+
+
+def _method(api, owner, name, params, returns):
+    return any(member.get("kind") == "METHOD" and member.get("name") == name
+               and not member.get("static") and not member.get("throws")
+               and parameter_types(member) == list(params)
+               and member.get("return_type") == returns
+               for _, member in api._member_options(owner))
+
+
+def resolve_target(api, inputs, position):
+    if position not in POSITIONS:
+        raise ValueError("PLACED_STATE_POSITION_MODE_INVALID")
+    if len(set(name for _, name in inputs)) != len(inputs):
+        raise ValueError("PLACED_STATE_INPUT_AMBIGUITY")
+    worlds = _receivers(api, inputs, _LEVELS)
+    direct = [(kind, name) for kind, name in inputs if kind in _BLOCK_POSITIONS]
+    hits = [(kind, name) for kind, name in inputs if kind in _BLOCK_HITS]
+    if len(worlds) != 1 or len(direct) > 1 or len(hits) > 1 or not (direct or hits):
+        raise ValueError("PLACED_STATE_TARGET_PORT_REQUIRED")
+    world_kind, receiver = worlds[0]
+    dimension = _world_dimension(api, world_kind, receiver)
+    if dimension is None:
+        raise ValueError("PLACED_STATE_DIMENSION_ABI_REQUIRED")
+    guards = []
+    hit_position = None
+    if hits:
+        hit_kind, hit = hits[0]
+        getter = _getter(api, hit_kind, ("getBlockPos",), _BLOCK_POSITIONS)
+        if getter is None:
+            raise ValueError("PLACED_STATE_HIT_POSITION_ABI_REQUIRED")
+        hit_position = f"{hit}.{getter[0]}()"
+        guards.extend([hit + " == null", hit_position + " == null"])
+    if direct:
+        kind, coordinate = direct[0]
+        guards.append(coordinate + " == null")
+        if hits:
+            if getter[1] != kind:
+                raise ValueError("PLACED_STATE_TARGET_TYPE_DRIFT")
+            guards.append("!" + coordinate + ".equals(" + hit_position + ")")
+    else:
+        kind, coordinate = getter[1], hit_position
+    if _getter(api, kind, ("asLong",), ("long",)) is None:
+        raise ValueError("PLACED_STATE_PACKED_POSITION_ABI_REQUIRED")
+    if position == "above_callback_block":
+        if not _method(api, kind, "above", (), kind):
+            raise ValueError("PLACED_STATE_ABOVE_POSITION_ABI_REQUIRED")
+        coordinate += ".above()"
+    elif position == "hit_face_adjacent":
+        if not hits:
+            raise ValueError("PLACED_STATE_HIT_DIRECTION_REQUIRED")
+        direction = _getter(api, hit_kind, ("getDirection",), ("net.minecraft.core.Direction",))
+        if direction is None or not _method(api, kind, "relative", (direction[1],), kind):
+            raise ValueError("PLACED_STATE_ADJACENT_POSITION_ABI_REQUIRED")
+        face = f"{hit}.{direction[0]}()"
+        guards.append(face + " == null")
+        coordinate += ".relative(" + face + ")"
+    return {"world": receiver, "coordinate": coordinate, "dimension": dimension[1],
+            "guards": guards, "position_type": kind}
+
+
+def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
+    if len(names) != len(event["parameters"]) or any(
+            not isinstance(n, str) or not _IDENT.fullmatch(n) for n in names):
+        raise ValueError("PLACED_STATE_HANDLER_ABI_INVALID")
+    if {POSITION, WORLD, APPLIED, IDENTITY}.intersection(names):
+        raise ValueError("PLACED_STATE_RESERVED_INPUT")
+    target = resolve_target(api, list(zip(event["parameters"], names, strict=True)), plan["position"])
+    registry, state = plan["registry"], plan["state_owner"]
+    fields = ", ".join(json.dumps(n) for n in plan["fields"])
+    unhandled = ("return " + results["unhandled"] + ";") if results else "return;"
+    lines = [f"final var {WORLD} = {target['world']};",
+             f"if ({WORLD} == null) {unhandled}"]
+    if target["guards"]:
+        lines.append("if (" + " || ".join(target["guards"]) + ") " + unhandled)
+    lines.extend([f"final var {POSITION} = {target['coordinate']};",
+                  f"final String {IDENTITY} = {WORLD}.{target['dimension']} + \":\" + {POSITION}.asLong();",
+                  f"final boolean {APPLIED} = {state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
+                  f"    java.util.Set.of({fields}), () -> {registry}.placedStateOwner({WORLD}, {POSITION}),",
+                  f"    {registry}::snapshotPlacedState, {registry}::commitPlacedState, () -> {{",
+                  body, "});"])
+    if after_success:
+        lines.append("if (" + APPLIED + ") {\n" + after_success + "\n}")
+    if results:
+        lines.append(f"return {APPLIED} ? {results['handled']} : {results['unhandled']};")
+    return "\n".join(lines)
+
+
+def _statements(node):
+    return [n for n in node.named_children if n.type not in {"line_comment", "block_comment"}]
+
+
+def operation_body(raw, handler):
+    """Unwrap ONLY the fixed synchronous host transaction, never arbitrary lambdas."""
+    from .java_region_parser import _text
+    body = handler.child_by_field_name("body")
+    if body is None:
+        return body
+    matches = []
+    for statement in _statements(body):
+        if statement.type != "local_variable_declaration":
+            continue
+        for node in statement.named_children:
+            if node.type != "variable_declarator":
+                continue
+            name = node.child_by_field_name("name")
+            if name is not None and _text(raw, name) == APPLIED:
+                matches.append(node.child_by_field_name("value"))
+    if not matches:
+        return body
+    if len(matches) != 1 or matches[0] is None or matches[0].type != "method_invocation":
+        raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
+    call = matches[0]
+    owner, name, args = (call.child_by_field_name(k) for k in ("object", "name", "arguments"))
+    if (owner is None or name is None or args is None
+            or not _text(raw, owner).endswith(".AuthoredStateModel")
+            or _text(raw, name) != "runPlacedState"):
+        raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
+    ports = _statements(args)
+    if len(ports) != 7 or ports[-1].type != "lambda_expression":
+        raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
+    operation = ports[-1].child_by_field_name("body")
+    if operation is None or operation.type != "block":
+        raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
+    return operation
+
+
+def verify_placed_handlers(source, plans, events, behaviors, api):
+    """Reconstruct the immutable wrapper from the actual registered event."""
+    if not plans:
+        return
+    from .java_region_parser import _parse, _text, _walk_named
+    from .block_instance_day_cadence import daily_mode, render_daily_guard
+    raw, tree = _parse(source)
+    methods = {}
+    for n in _walk_named(tree):
+        if n.type == "method_declaration" and n.child_by_field_name("name") is not None:
+            methods.setdefault(_text(raw, n.child_by_field_name("name")), []).append(n)
+    rows = {r["behavior_id"]: r for r in behaviors}
+    def identity(data, node, skip=None):
+        if node == skip:
+            return ("host_operation",)
+        if node.type in {"line_comment", "block_comment"}:
+            return ()
+        if not node.child_count:
+            return (node.type, _text(data, node))
+        return (node.type, tuple(x for c in node.children if (x := identity(data, c, skip))))
+    for bid, plan in plans.items():
+        event = events[bid]
+        suffix = hashlib.sha256(bid.encode()).hexdigest()[:20]
+        handler = methods.get("handleBehavior" + suffix, ())
+        if len(handler) != 1:
+            raise ValueError("PLACED_STATE_HANDLER_MISSING: " + bid)
+        handler = handler[0]
+        ports = _statements(handler.child_by_field_name("parameters"))
+        names = [_text(raw, p.child_by_field_name("name")) for p in ports]
+        actual = handler.child_by_field_name("body")
+        op = operation_body(raw, handler)
+        if op == actual:
+            raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_MISSING: " + bid)
+        # Results are chosen separately from inspected callback result fields.
+        # Read them from the actual terminal ternary; no effect is allowed
+        # to occur there. Existing callback result admission checks the type.
+        results = {}
+        statements = _statements(actual)
+        if event["return_type"] != "void":
+            ret = statements[-1]
+            expression = next(iter(ret.named_children), None)
+            if ret.type != "return_statement" or expression is None or expression.type != "ternary_expression":
+                raise ValueError("PLACED_STATE_RESULT_DRIFT: " + bid)
+            if _text(raw, expression.child_by_field_name("condition")) != APPLIED:
+                raise ValueError("PLACED_STATE_RESULT_DRIFT: " + bid)
+            results = {"handled": _text(raw, expression.child_by_field_name("consequence")),
+                       "unhandled": _text(raw, expression.child_by_field_name("alternative"))}
+            if any(not re.fullmatch(r"(?:[A-Za-z_$][A-Za-z0-9_$.]*|true|false|0|1)", v)
+                   for v in results.values()):
+                raise ValueError("PLACED_STATE_RESULT_NOT_VALUE")
+        prefix = render_daily_guard(rows[bid], event, names) if daily_mode(rows[bid], event) else ""
+        # Completion/bridge notifications are generated after commit by the
+        # host. Permit only their exact success guard here; all source
+        # producer and effect coverage remains separately checked.
+        tail = ""
+        index = -2 if results else -1
+        if statements[index].type == "if_statement":
+            candidate = statements[index]
+            condition = candidate.child_by_field_name("condition")
+            if re.sub(r"\s+", "", _text(raw, condition)) == "(" + APPLIED + ")":
+                consequence = candidate.child_by_field_name("consequence")
+                if consequence.type != "block" or candidate.child_by_field_name("alternative") is not None:
+                    raise ValueError("PLACED_STATE_COMPLETION_DRIFT")
+                tail = _text(raw, consequence)[1:-1]
+        expected = prefix + wrap_dispatch(plan, event, api, names, "return true;", results, after_success=tail)
+        probe_raw, probe_tree = _parse("class Probe { void p() {" + expected + "} }")
+        probe = next(n for n in _walk_named(probe_tree) if n.type == "method_declaration")
+        if identity(raw, actual, op) != identity(probe_raw, probe.child_by_field_name("body"),
+                                                operation_body(probe_raw, probe)):
+            raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT: " + bid)
+        # The operation must call both original methods in a reachable path.
+        from .source_runtime_values import _reachable_handler_nodes
+        calls = {_text(raw, n.child_by_field_name("name")) for n in _reachable_handler_nodes(raw, op)
+                 if n.type == "method_invocation" and n.child_by_field_name("name") is not None}
+        if not {"matchesBehavior" + suffix, "applyBehavior" + suffix} <= calls:
+            raise ValueError("PLACED_STATE_EFFECT_DISCONNECTED: " + bid)

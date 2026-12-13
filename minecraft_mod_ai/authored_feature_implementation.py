@@ -77,6 +77,8 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_
     placed = feature_placed_bindings(plan, requirement_ids)
     if placed:
         bindings[PLACED_BINDING] = json.dumps(placed, sort_keys=True, separators=(",", ":"))
+        from .placed_instance_dispatch import OWNER
+        bindings[OWNER] = package_name + ".AuthoredStateModel"
     callbacks = [{**source_ui_callback(row, package=package_name), "source_ui_record": deepcopy(row)}
                  for requirement_id in requirement_ids
                  for row in _source_ui_records(plan, requirement_id)]

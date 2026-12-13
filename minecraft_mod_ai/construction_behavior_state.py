@@ -823,6 +823,16 @@ def bind_inspected_behavior_occurrences(router, plan):
     instance_owned = set(checked_sampling_plan(plan))
     changed = False
     for behavior in behaviors:
+        if isinstance(behavior, dict) and behavior.get("event_binding") == "net.fabricmc.fabric.api.event.player.UseBlockCallback#EVENT":
+            from .source_occurrence_integrity import inspected_event_matches_original
+            events = inventory["events"]
+            if (not any(e["event_id"] == behavior["event_binding"] for e in events)
+                    and any(inspected_event_matches_original(behavior, e) for e in events
+                            if e["event_id"].startswith("net.fabricmc.fabric.api.event.player.BlockEvents#"))):
+                # The old inspected callback no longer exists on this target.
+                # Preserve the source operation; reselect only a verified split ABI.
+                behavior.pop("event_binding")
+                changed = True
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
                 or behavior.get("behavior_id") in client_owned
                 or behavior.get("behavior_id") in instance_owned

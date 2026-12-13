@@ -306,7 +306,11 @@ def bind_callback_state_context(frame, api, *, owners=None):
     contexts = {}
     for scope in sorted({owners[name] for name in relevant if name in owners}):
         if scope in {"world", "dimension", "player", "team", "custom_team", "block"}:
-            identity = _identity(api, inputs, scope)
+            placed = frame.get("host_placed_instance")
+            if scope == "block" and placed is not None:
+                identity = (placed["state_owner"] + ".activePlacedStateIdentity()", "toString()")
+            else:
+                identity = _identity(api, inputs, scope)
             if identity is not None:
                 contexts[scope] = identity
     frame["host_callback_state_owners"] = owners
