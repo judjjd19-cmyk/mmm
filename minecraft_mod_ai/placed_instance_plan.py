@@ -51,6 +51,19 @@ def _mentions(value, names):
     return isinstance(value, str) and value in names
 
 
+def _typed_worksheet_mentions(value, names):
+    """A transition's symbolic from/to label is not a state storage reference."""
+    if isinstance(value, Mapping):
+        if value.get("kind") == "state_ref" and value.get("name") in names:
+            return True
+        if "operator" in value and value.get("target") in names:
+            return True
+        return any(_typed_worksheet_mentions(v, names) for v in value.values())
+    if isinstance(value, (tuple, list)):
+        return any(_typed_worksheet_mentions(v, names) for v in value)
+    return False
+
+
 def _groups(plan):
     selected = checked_sampling_plan(plan)
     if not selected:
@@ -86,11 +99,15 @@ def _groups(plan):
         if _mentions(plan.typed_plan_ir.get("functions", ()), names):
             continue
         spec = plan.structured_sections["state_model"]["specification"]
-        if _mentions({k: v for k, v in spec.items() if k not in {"variables", "inapplicable_concerns"}}, names):
+        if _typed_worksheet_mentions({k: v for k, v in spec.items()
+                                      if k not in {"variables", "inapplicable_concerns"}}, names):
             continue
         if getattr(plan, "existing_input_sha256", ""):
             # Existing published state needs an explicit save migration.
             continue
+        from .placed_instance_state_runtime import TYPES
+        if any(declarations[n].get("type") not in TYPES for n in required):
+            continue  # collections need an independently checked codec
         fields = validate_fields(sorted(required), variables)
         used.update(fields)
         result.append({"requirement_id": rid, "blocks": list(blocks),

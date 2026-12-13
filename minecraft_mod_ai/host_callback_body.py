@@ -971,7 +971,8 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     verified_calls = verified_callback_choices(scoped, frame, predicate=False)
     native_verified_calls, typed_mutation_candidates = _native_callback_choices(
         scoped, frame, runtime_targets, verified_calls)
-    if runtime_targets and not (native_verified_calls or typed_mutation_candidates):
+    if runtime_targets and not (native_verified_calls or typed_mutation_candidates
+                                or frame.get("host_placed_native_candidates")):
         # This is missing implementation authority, NOT permission to infer
         # arbitrary Java source or claim success with a disconnected scalar.
         raise ValueError(

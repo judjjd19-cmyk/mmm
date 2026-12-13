@@ -33,8 +33,8 @@ def resolve_placed_receipts(bindings, behaviors, owners, state_contracts=()):
     model = bindings.get(OWNER, "")
     if not _FQCN.fullmatch(model) or not model.endswith(".AuthoredStateModel"):
         raise ValueError("PLACED_STATE_MODEL_OWNER_REQUIRED")
-    if state_contracts and not any(c.get("owner") == model and c.get("placed_transaction")
-                                   for c in state_contracts):
+    if not any(c.get("owner") == model and c.get("placed_transaction")
+               for c in state_contracts):
         raise ValueError("PLACED_STATE_MODEL_TRANSACTION_NOT_MATERIALIZED")
     rows = {r["behavior_id"]: r for r in behaviors}
     variables = json.loads(bindings.get("shared_state_contract_json") or "{}").get(
