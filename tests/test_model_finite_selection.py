@@ -17,6 +17,7 @@ from minecraft_mod_ai.model_output_atomicity_contract import (
     assert_atomic_model_schema, effective_model_transport_schema,
 )
 from minecraft_mod_ai.model_router import ModelRouter
+from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 from minecraft_mod_ai.native_inventory_plan import (
     OPERATIONS, bind_inventory_plan, checked_inventory_plan,
 )
@@ -80,7 +81,7 @@ def test_unapproved_missing_duplicate_list_and_untyped_ports_reject(invalid):
         selected_members(ids, invalid)
     with pytest.raises(ValidationError):
         Draft202012Validator(_schema(ids)).validate({"members": invalid})
-    with pytest.raises((ValueError, ModelConfigurationError)):
+    with pytest.raises(StructuredOutputValidationError):
         Router({"members": invalid}).generate_structured_data("planner",
             [{"role": "user", "content": "Select a subset."}],
             data_name="finite-selection-invalid", parameters=_schema(ids))
