@@ -433,9 +433,40 @@ def restore_block_state_alias_bindings(plan):
     return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
 
 
+def restore_block_state_declarations_for_replanning(plan):
+    """Retire a behavior-bound alias decision before replacing its graph.
+
+    The old declaration was merged by this host receipt, not removed from
+    the source design. Restore its original exact ports so new behavior
+    inference cannot encounter an orphaned receipt or invent a new alias.
+    """
+    receipts = plan.request_scope.get(KEY)
+    if not receipts:
+        return plan
+    sections = deepcopy(plan.structured_sections)
+    variables = sections["state_model"]["specification"]["variables"]
+    for receipt in receipts.values():
+        canonical, aliases, _ = _validate_receipt(receipt, variables)
+        originals = deepcopy(receipt["evidence"]["variables"])
+        offset = next(i for i, v in enumerate(variables) if v["name"] == canonical)
+        variables[offset:offset + 1] = originals
+    scope = deepcopy(plan.request_scope)
+    scope.pop(KEY, None)
+    # The caller retires the complete behavior graph and all of its access
+    # receipts atomically. The typed state store is rederived from the
+    # restored declarations, not left with the previous storage ABI.
+    from .construction_behavior_state import _rebind_state_stores
+    from .structured_state_runtime import validate_structured_state_section
+    validate_structured_state_section(sections["state_model"]["specification"])
+    return replace(plan, structured_sections=sections, request_scope=scope,
+                   typed_plan_ir=_rebind_state_stores(plan, sections))
+
+
 def validate_block_state_identity(plan):
     """Prove all retained owners and migrated ports before lowering/replay."""
     scope = plan.request_scope
+    from .autonomous_native_partition import validate_partitions
+    validate_partitions(plan)
     receipts = scope.get(KEY, {})
     if not isinstance(receipts, dict):
         raise ValueError("BLOCK_STATE_IDENTITY_LEDGER_INVALID")

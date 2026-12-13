@@ -94,6 +94,9 @@ def validate_partitions(plan):
                 or any(r.get("requirement_id") != original["requirement_id"]
                        or r.get("source_quote") != original["source_quote"] for r in (current, native))
                 or native.get("state_writes")
+                or not set(original.get("state_reads", ())) <= set(current.get("state_reads", ()))
+                or not set(original.get("state_writes", ())) <= set(current.get("state_writes", ()))
+                or not set(original.get("state_reads", ())).union(original.get("state_writes", ())) <= set(native.get("state_reads", ()))
                 or set(native.get("runtime_state_writes", ())) !=
                     ({"player.inventory", "block.state"} if restore else {"player.inventory"})):
             raise ValueError("AUTONOMOUS_NATIVE_EXECUTION_DRIFT: " + bid)
@@ -134,6 +137,18 @@ def partition_autonomous_breaks(plan):
             raise ValueError("AUTONOMOUS_NATIVE_ID_COLLISION")
         original = deepcopy(row)
         row["intent"] = row["effects"] = auto
+        # Only the activation's later physical effects changed. The exact
+        # prior physical sampling family is still authoritative if its
+        # old receipt matches the original operation bytes.
+        from .block_instance_sampling_plan import receipt_matches, receipt_blocks, _group_receipt, _receipt
+        sampling = scope.get("block_instance_sampling", {})
+        prior = sampling.get(bid)
+        if prior is not None:
+            if receipt_matches(original, prior):
+                sampling[bid] = (_group_receipt(row, receipt_blocks(prior)) if "blocks" in prior
+                                 else _receipt(row, prior["block"]))
+            else:
+                sampling.pop(bid, None)
         reads = list(dict.fromkeys([*original.get("state_reads", ()),
                                     *original.get("state_writes", ())]))
         additions.append({
@@ -150,7 +165,7 @@ def partition_autonomous_breaks(plan):
     if not additions:
         return plan
     rows.extend(additions)
-    for key in ("block_instance_sampling", "native_inventory_transaction_contracts",
+    for key in ("native_inventory_transaction_contracts",
                 "behavior_execution_owners", "clock_behavior_delegations"):
         table = scope.get(key, {})
         if isinstance(table, dict):

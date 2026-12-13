@@ -83,8 +83,14 @@ def bind_inventory_plan(router, plan, version):
     candidates = _candidates(plan)
     if not candidates:
         return plan
+    from .autonomous_native_partition import break_owner
     result = {}
     for bid, row in candidates.items():
+        # The source partition already proves an explicit native inventory
+        # output. Do not ask a second model to omit that mandatory effect.
+        if break_owner(plan.request_scope, bid) is not None:
+            result[bid] = _receipt(row, ["grant_inventory"])
+            continue
         if bid in old:
             result[bid] = old[bid]
             continue

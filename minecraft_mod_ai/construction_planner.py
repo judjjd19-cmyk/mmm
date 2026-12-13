@@ -214,6 +214,11 @@ def bind_worksheet_occurrence_contracts(plan):
     occurrence_changed = bool(contracts) and scope.get(WORKSHEET_OCCURRENCES) != contracts
     if not occurrence_changed and scope.get(WORKSHEET_STATE_AUTHORITY) == authority:
         return plan
+    if occurrence_changed:
+        from .block_state_identity import restore_block_state_declarations_for_replanning
+        plan = restore_block_state_declarations_for_replanning(plan)
+        scope = plan.request_scope
+        authority = _worksheet_state_authority(plan)
     updated = deepcopy(scope)
     # Preserve accepted activation/effect contracts when only state authority
     # changes; reconciliation can rebind exact stored identifiers without
