@@ -19,14 +19,19 @@ class Choose:
         self.calls = []
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
+        from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+        assert_atomic_model_schema(parameters, surface=data_name)
         self.calls.append(data_name)
         if data_name.startswith("select_block_instance_sampling_group_"):
-            return {"blocks": self.blocks}
+            return {"blocks": {key: key in self.blocks
+                               for key in parameters["properties"]["blocks"]["properties"]}}
         row = json.loads(messages[-1]["content"])["behavior"]
+        ports = parameters["properties"]["reads"]["properties"]
         if row["behavior_id"] == self.prefix + "_create":
-            return {"mode": "create", "position": self.position, "reads": []}
+            return {"mode": "create", "position": self.position, "reads": {key: False for key in ports}}
         if row["behavior_id"] == self.prefix + "_remove":
-            return {"mode": "remove", "position": "callback_block", "reads": [self.fields[0]]}
+            return {"mode": "remove", "position": "callback_block",
+                    "reads": {key: key == self.fields[0] for key in ports}}
         raise AssertionError(data_name)
 
 

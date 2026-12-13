@@ -113,7 +113,11 @@ def test_empty_edge_adjudication_requires_separate_physical_owner_decision(monke
         calls.append(payload)
         assert {row['entity_id'] for row in payload['candidate_blocks']} == {'bench', 'press'}
         assert payload['type']['entity_id'] == 'storage'
-        return {'mode': mode, 'blocks': hosts, 'witness': next(iter(payload['witnesses']))}
+        from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+        assert_atomic_model_schema(kw["response_schema"], surface="physical-host-set")
+        ports = kw["response_schema"]["properties"]["blocks"]["properties"]
+        return {'mode': mode, 'blocks': {key: key in hosts for key in ports},
+                'witness': next(iter(payload['witnesses']))}
 
     monkeypatch.setattr(runtime, '_relation_selector', choose)
     if not accepted:
@@ -156,7 +160,11 @@ def test_partial_host_projection_is_replaced_by_complete_selection(monkeypatch, 
         selection = kwargs["selector_context"]["physical_host_selection"]
         calls.append(selection)
         assert {row["entity_id"] for row in selection["candidate_blocks"]} == {"bench", "press", "panel"}
-        return {"mode": mode, "blocks": hosts, "witness": next(iter(selection["witnesses"]))}
+        from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+        assert_atomic_model_schema(kwargs["response_schema"], surface="physical-host-set")
+        ports = kwargs["response_schema"]["properties"]["blocks"]["properties"]
+        return {"mode": mode, "blocks": {key: key in hosts for key in ports},
+                "witness": next(iter(selection["witnesses"]))}
 
     monkeypatch.setattr(runtime, "_relation_selector", choose)
     args = (object(), {}, {}, prior, candidates)

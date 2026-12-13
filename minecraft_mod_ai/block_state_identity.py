@@ -205,12 +205,12 @@ def _merged_rows(uses, canonical, aliases, delegations):
 
 
 def _choose_aliases(router, group):
+    from .model_finite_selection import membership_schema, selected_members
     names = [v["name"] for v in group["variables"]]
+    candidates = [name for name in names if name not in group["stored_names"]]
     schema = {"type": "object", "properties": {
         "canonical": {"type": "string", "enum": ["KEEP_SEPARATE", *group["stored_names"]]},
-        "aliases": {"type": "array", "items": {"type": "string",
-                   "enum": [name for name in names if name not in group["stored_names"]]},
-                   "uniqueItems": True, "maxItems": len(names) - 1}},
+        "aliases": membership_schema(candidates)},
         "required": ["canonical", "aliases"], "additionalProperties": False}
     context = group
     answer = router.generate_structured_data("planner", [
@@ -220,10 +220,13 @@ def _choose_aliases(router, group):
             "and only aliases that represent its identical per-instance value at every lifecycle "
             "stage, with the same reset, update, bounds and readers. Separate counters, timers, "
             "flags, temporary stages and distinct stored fields must remain separate. If uncertain "
-            "choose KEEP_SEPARATE and no aliases. Do not change original operations or write Java.")},
+            "choose KEEP_SEPARATE and set every alias port false. Each candidate has exactly "
+            "one boolean port; true includes the alias and false keeps it separate. "
+            "Do not change original operations or write Java.")},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         data_name="resolve_block_scalar_identity_" + _digest(context)[:20], parameters=schema)
     Draft202012Validator(schema).validate(answer)
+    answer = {**answer, "aliases": selected_members(candidates, answer["aliases"])}
     if (answer["canonical"] == "KEEP_SEPARATE") != (not answer["aliases"]):
         raise ValueError("BLOCK_STATE_ALIAS_DECISION_INVALID")
     return answer

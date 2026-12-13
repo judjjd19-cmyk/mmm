@@ -20,8 +20,11 @@ class Choose:
         self.calls = 0
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
+        from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+        assert_atomic_model_schema(parameters, surface=data_name)
         self.calls += 1
-        return {"blocks": self.blocks}
+        ports = parameters["properties"]["blocks"]["properties"]
+        return {"blocks": {key: key in self.blocks for key in ports}}
 
 
 def fixture():

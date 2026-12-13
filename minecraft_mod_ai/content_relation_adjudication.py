@@ -285,28 +285,32 @@ def _physical_host_witnesses(normalized, source, blocks, entities, pair_contexts
 def _select_physical_host_set(router, template, normalized, source, blocks, entity, entities, witnesses, progress, checkpoint):
     from .design_record_runtime import _relation_selector
     from jsonschema import Draft202012Validator
+    from .model_finite_selection import membership_schema, selected_members
+    ids = sorted(blocks)
     fields = {"mode": {"type": "string", "enum": ["existing_blocks", "owned_block", "unresolved"]},
-              "blocks": {"type": "array", "items": {"type": "string", "enum": blocks},
-                         "uniqueItems": True, "maxItems": len(blocks)},
+              "blocks": membership_schema(ids),
               "witness": {"type": "string", "enum": list(witnesses)}}
     schema = {"type": "object", "properties": fields, "required": list(fields),
               "additionalProperties": False}
     role_keys = ("entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
     choice = _relation_selector(router, template, normalized,
-        selector_id=AUDIT_VERSION + ":physical-host-set-v2:" + source,
+        selector_id=AUDIT_VERSION + ":physical-host-set-v3:" + source,
         selector_context={"physical_host_selection": {"type": {k: entity[k] for k in role_keys if k in entity},
             "candidate_blocks": [{k: entities[target][k] for k in role_keys if k in entities[target]}
                                  for target in blocks], "witnesses": witnesses}},
         response_schema=schema, progress=progress, checkpoint=checkpoint,
         instruction=("Resolve the actual registered host set of this placed block entity type. "
-                     "Select existing_blocks and ALL candidate blocks whose instances use this type. "
-                     "Alternative block variants may share the same type. Select owned_block only "
+                     "Select existing_blocks and set the boolean port true for ALL candidate "
+                     "blocks whose instances use this type, false for every other block. "
+                     "Alternative block variants may share the same type. Set all ports false "
+                     "for owned_block or unresolved. Select owned_block only "
                      "if its approved role really requires a separate physical block, not a state "
                      "object attached to an existing planned block. Select unresolved if evidence "
                      "is insufficient. The witness identifies an existing approved type obligation. "
                      "Do not invent an entity, block, or Java code."))
     Draft202012Validator(schema).validate(choice)
-    mode, hosts = choice["mode"], sorted(choice["blocks"])
+    mode, hosts = choice["mode"], selected_members(ids, choice["blocks"])
+    choice = {**choice, "blocks": hosts}
     if mode == "unresolved" or (mode == "existing_blocks") != bool(hosts):
         raise ValueError("BLOCK_ENTITY_HOST_SET_UNRESOLVED: " + source)
     return choice, mode, hosts

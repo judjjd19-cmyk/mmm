@@ -158,12 +158,12 @@ def _choose(router, plan, group, row):
     choices = list(modes)
     if not (_state_names(row) & set(group["fields"])):
         choices.append("outside")
+    from .model_finite_selection import membership_schema, selected_members
+    fields = sorted(group["fields"])
     schema = {"type": "object", "properties": {
         "mode": {"type": "string", "enum": choices},
         "position": {"type": "string", "enum": list(POSITIONS)},
-        "reads": {"type": "array", "uniqueItems": True,
-                  "items": {"type": "string", "enum": group["fields"]},
-                  "maxItems": len(group["fields"])}},
+        "reads": membership_schema(fields)},
         "required": ["mode", "position", "reads"], "additionalProperties": False}
     answer = router.generate_structured_data("planner", [
         {"role": "system", "content": (
@@ -173,8 +173,9 @@ def _choose(router, plan, group, row):
             "means it must retain the same physical owner. outside means this action does "
             "not access, create, or remove this family. For create distinguish the clicked "
             "block from its actual placed position (same, above, or clicked face adjacent). "
-            "Select ONLY additional canonical field reads explicitly needed by the original "
-            "condition/effect, e.g. a prerequisite that must observe the same instance. "
+            "Set a field read port true ONLY for an additional canonical field read "
+            "explicitly needed by the original condition/effect, e.g. a prerequisite "
+            "that must observe the same instance. Set all other ports false. "
             "Do not invent a new field, operation, block or Java. A standalone block "
             "interaction with an unrelated target must be outside. Preserve all prior reads/writes.")},
         {"role": "user", "content": json.dumps({
@@ -184,7 +185,7 @@ def _choose(router, plan, group, row):
                                  if r.get("entity_id") in group["blocks"]]}, ensure_ascii=False)}],
         data_name="select_placed_instance_lifetime_" + row["behavior_id"], parameters=schema)
     Draft202012Validator(schema).validate(answer)
-    answer["reads"] = sorted(answer["reads"])
+    answer = {**answer, "reads": selected_members(fields, answer["reads"])}
     _validate_decision(row, group, answer, plan)
     return answer
 

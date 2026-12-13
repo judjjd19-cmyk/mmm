@@ -69,14 +69,14 @@ def bind_inventory_plan(router, plan, version):
         if bid in old:
             result[bid] = old[bid]
             continue
-        schema = {"type": "object", "properties": {"operations": {"type": "array",
-                   "items": {"type": "string", "enum": list(OPERATIONS)},
-                   "uniqueItems": True, "maxItems": len(OPERATIONS)}},
+        from .model_finite_selection import membership_schema, selected_members
+        schema = {"type": "object", "properties": {"operations": membership_schema(OPERATIONS)},
                   "required": ["operations"], "additionalProperties": False}
         response = router.generate_structured_data("planner", [
             {"role": "system", "content": (
                 "Classify the ORIGINAL server effect's mandatory player inventory transfers. "
-                "Choose consume_held only when the original action consumes the actual held stack "
+                "Each operation has one boolean selection port: true includes it, false excludes it. "
+                "Select consume_held only when the original action consumes the actual held stack "
                 "(not another matching item elsewhere), consume_inventory for requested ingredient "
                 "stacks in main inventory, grant_inventory for item outputs delivered to inventory. "
                 "Each selected operation may transfer a typed list of stacks. All selected inputs "
@@ -87,7 +87,7 @@ def bind_inventory_plan(router, plan, version):
             {"role": "user", "content": json.dumps({"behavior": row}, ensure_ascii=False)}],
             data_name="select_native_inventory_transaction_" + bid, parameters=schema)
         Draft202012Validator(schema).validate(response)
-        ops = [op for op in OPERATIONS if op in response["operations"]]
+        ops = selected_members(OPERATIONS, response["operations"])
         result[bid] = _receipt(row, ops)
     if result == old:
         return plan

@@ -111,23 +111,25 @@ def receipt_matches(row, receipt):
 
 
 def _choose_group(router, row, candidates):
-    schema = {"type": "object", "properties": {"blocks": {"type": "array",
-              "items": {"type": "string", "enum": sorted(candidates)}, "uniqueItems": True,
-              "maxItems": len(candidates)}}, "required": ["blocks"], "additionalProperties": False}
+    from .model_finite_selection import membership_schema, selected_members
+    ids = sorted(candidates)
+    schema = {"type": "object", "properties": {"blocks": membership_schema(ids)},
+              "required": ["blocks"], "additionalProperties": False}
     answer = router.generate_structured_data("planner", [
         {"role": "system", "content": (
             "Select the COMPLETE set of existing registered block types whose individual placed "
             "instances must be evaluated by the original recurring state observation. A separate "
-            "activation/condition contract will implement its timing. Select [] if this is an exact "
-            "random/scheduled tick, interaction, placement, destruction, UI, lifecycle event, "
-            "world-wide aggregate, or cannot independently be evaluated on each instance. "
-            "Only actual approved block types may be selected. Include every eligible type, "
+            "activation/condition contract will implement its timing. Each approved candidate "
+            "has one boolean selection port: true includes that type and false excludes it. "
+            "Set all ports false if this is an exact random/scheduled tick, interaction, "
+            "placement, destruction, UI, lifecycle event, world-wide aggregate, or cannot "
+            "independently be evaluated on each instance. Include every eligible type, "
             "not an illustrative example. Do not invent Java or block IDs.")},
         {"role": "user", "content": json.dumps({"behavior": row, "approved_blocks": list(candidates.values())},
                                               ensure_ascii=False)}],
         data_name="select_block_instance_sampling_group_" + row["behavior_id"], parameters=schema)
     Draft202012Validator(schema).validate(answer)
-    return sorted(answer["blocks"])
+    return selected_members(ids, answer["blocks"])
 
 
 def bind_sampling_plan(router, plan, version):

@@ -51,9 +51,13 @@ class Choose:
         self.calls = 0
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
+        from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+        assert_atomic_model_schema(parameters, surface=data_name)
         self.calls += 1
         if data_name.startswith("resolve_block_scalar_identity_"):
-            return {"canonical": "phase_index", "aliases": ["device_progress", "phase_value"]}
+            return {"canonical": "phase_index", "aliases": {
+                key: key in {"device_progress", "phase_value"}
+                for key in parameters["properties"]["aliases"]["properties"]}}
         if data_name.startswith("resolve_redundant_block_writer_"):
             return {"choice": 0}
         raise AssertionError(data_name)
@@ -90,7 +94,7 @@ def test_independent_persisted_field_cannot_be_an_alias():
     plan = fixture()
     class Bad(Choose):
         def generate_structured_data(self, *args, **kwargs):
-            return {"canonical": "phase_index", "aliases": ["power"]}
+            return {"canonical": "phase_index", "aliases": {"power": True}}
     with pytest.raises(Exception):
         reconcile_block_state_identity(Bad(), plan)
     assert not candidate_groups(replace(plan, content_design={"refs": ["state_model.variables[0]"]}))
