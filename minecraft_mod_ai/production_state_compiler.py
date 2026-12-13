@@ -106,6 +106,11 @@ def normalize_structured_state_section(
     placed_fields = validate_fields(section.get("placed_instance_fields", ()), result_specification["variables"])
     if placed_fields:
         normalized_section["placed_instance_fields"] = list(placed_fields)
+    inventory = section.get("native_inventory_transactions", False)
+    if type(inventory) is not bool:
+        raise ValueError("NATIVE_INVENTORY_RUNTIME_FLAG_INVALID")
+    if inventory:
+        normalized_section["native_inventory_transactions"] = True
     return normalized_section
 
 
@@ -189,6 +194,8 @@ def render_production_state_java(
     body = "\n\n".join(members)
     from .placed_instance_state_runtime import bind_state_runtime
     body = bind_state_runtime(body, placed_fields or normalized.get("placed_instance_fields", ()), specification["variables"])
+    from .native_inventory_transaction import bind_inventory_runtime
+    body = bind_inventory_runtime(body, normalized.get("native_inventory_transactions", False))
     indented = "\n".join(
         ("    " + line if line else "")
         for line in body.splitlines()

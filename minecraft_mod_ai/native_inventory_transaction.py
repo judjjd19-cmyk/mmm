@@ -1,0 +1,171 @@
+"""26.2 host-owned atomic inventory staging and canonical-state rollback.
+
+Only actual main/offhand inventory slots participate. Every item and
+component comparison uses the target's ItemStack API. The caller must
+stage ALL transfers, validate canonical writes, then commit before any
+checked physical block transition. No implicit item drop or creative
+duplication is admitted by this backend.
+"""
+from __future__ import annotations
+
+MEMBERS = r'''
+// MMM:HOST_NATIVE_INVENTORY_TRANSACTION_V1
+private static final ThreadLocal<$mmmInventoryTransaction> $mmmInventoryActive = new ThreadLocal<>();
+
+private static final class $mmmInventoryTransaction {
+    final net.minecraft.world.entity.player.Inventory inventory;
+    final int selected;
+    final int[] slots;
+    final net.minecraft.world.item.ItemStack[] original, staged;
+    boolean committed;
+
+    $mmmInventoryTransaction(net.minecraft.server.level.ServerPlayer player) {
+        inventory = player.getInventory();
+        selected = inventory.getSelectedSlot();
+        int size = net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE;
+        if (selected < 0 || selected >= net.minecraft.world.entity.player.Inventory.SELECTION_SIZE)
+            throw new IllegalStateException("INVENTORY_SELECTED_SLOT_INVALID");
+        slots = new int[size + 1];
+        original = new net.minecraft.world.item.ItemStack[size + 1];
+        staged = new net.minecraft.world.item.ItemStack[size + 1];
+        for (int i = 0; i <= size; i++) {
+            slots[i] = i < size ? i : net.minecraft.world.entity.player.Inventory.SLOT_OFFHAND;
+            original[i] = inventory.getItem(slots[i]).copy();
+            staged[i] = original[i].copy();
+        }
+    }
+
+    boolean matches(net.minecraft.world.item.ItemStack[] expected) {
+        if (inventory.getSelectedSlot() != selected) return false;
+        for (int i = 0; i < slots.length; i++)
+            if (!net.minecraft.world.item.ItemStack.matches(inventory.getItem(slots[i]), expected[i]))
+                return false;
+        return true;
+    }
+
+    void restore(net.minecraft.world.item.ItemStack[] values) {
+        for (int i = 0; i < slots.length; i++)
+            if (!net.minecraft.world.item.ItemStack.matches(inventory.getItem(slots[i]), values[i]))
+                inventory.setItem(slots[i], values[i].copy());
+        if (inventory.getSelectedSlot() != selected) inventory.setSelectedSlot(selected);
+        inventory.setChanged();
+    }
+
+    boolean consume(net.minecraft.world.item.ItemStack wanted, int first, int end) {
+        if (wanted == null || wanted.isEmpty() || wanted.getCount() <= 0) return false;
+        int remaining = wanted.getCount();
+        for (int i = first; i < end && remaining > 0; i++) {
+            var have = staged[i];
+            if (have.isEmpty() || !net.minecraft.world.item.ItemStack.isSameItemSameComponents(have, wanted))
+                continue;
+            int take = Math.min(have.getCount(), remaining);
+            staged[i] = have.getCount() == take ? net.minecraft.world.item.ItemStack.EMPTY
+                    : have.copyWithCount(have.getCount() - take);
+            remaining -= take;
+        }
+        return remaining == 0;
+    }
+
+    boolean grant(net.minecraft.world.item.ItemStack wanted) {
+        if (wanted == null || wanted.isEmpty() || wanted.getCount() <= 0) return false;
+        int remaining = wanted.getCount();
+        // Merge compatible stacks first, then fill empty non-equipment slots.
+        // The offhand is never used as implicit output capacity.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < slots.length - 1 && remaining > 0; i++) {
+                var have = staged[i];
+                if (pass == 0 && (have.isEmpty()
+                        || !net.minecraft.world.item.ItemStack.isSameItemSameComponents(have, wanted))) continue;
+                if (pass == 1 && !have.isEmpty()) continue;
+                int current = have.isEmpty() ? 0 : have.getCount();
+                int limit = have.isEmpty() ? wanted.getMaxStackSize()
+                        : Math.min(have.getMaxStackSize(), wanted.getMaxStackSize());
+                int amount = Math.min(remaining, Math.max(0, limit - current));
+                if (amount <= 0) continue;
+                staged[i] = wanted.copyWithCount(current + amount);
+                remaining -= amount;
+            }
+        }
+        return remaining == 0;
+    }
+}
+
+private static $mmmInventoryTransaction $mmmOpenInventory() {
+    var transaction = $mmmInventoryActive.get();
+    if (transaction == null || transaction.committed)
+        throw new IllegalStateException("INVENTORY_STAGING_OWNER_REQUIRED");
+    return transaction;
+}
+
+public static boolean stageInventoryConsume(java.util.List<net.minecraft.world.item.ItemStack> requested) {
+    var t = $mmmOpenInventory();
+    if (requested == null || requested.isEmpty()) return false;
+    for (var stack : requested) if (!t.consume(stack, 0, t.slots.length - 1)) return false;
+    return true;
+}
+
+public static boolean stageHeldConsume(net.minecraft.world.InteractionHand hand, int count) {
+    var t = $mmmOpenInventory();
+    if (hand == null || count <= 0) return false;
+    int index = hand == net.minecraft.world.InteractionHand.MAIN_HAND ? t.selected : t.slots.length - 1;
+    var original = t.original[index];
+    if (original.isEmpty() || original.getCount() < count) return false;
+    return t.consume(original.copyWithCount(count), index, index + 1);
+}
+
+public static boolean stageInventoryGrant(java.util.List<net.minecraft.world.item.ItemStack> requested) {
+    var t = $mmmOpenInventory();
+    if (requested == null || requested.isEmpty()) return false;
+    for (var stack : requested) if (!t.grant(stack)) return false;
+    return true;
+}
+
+public static boolean commitInventoryStage() {
+    var t = $mmmOpenInventory();
+    if (!t.matches(t.original)) return false;
+    t.restore(t.staged);
+    t.committed = true;
+    return true;
+}
+
+public static synchronized boolean runInventoryCallback(
+        net.minecraft.world.entity.player.Player actor, java.util.function.BooleanSupplier operation) {
+    if (!(actor instanceof net.minecraft.server.level.ServerPlayer player)) return false;
+    if ($mmmInventoryActive.get() != null || Boolean.TRUE.equals($mmmInsideTransaction.get()))
+        throw new IllegalStateException("INVENTORY_TRANSACTION_NESTED");
+    var transaction = new $mmmInventoryTransaction(player);
+    var previousGlobal = new java.util.HashMap<String, Object>($mmmState);
+    var previousScoped = new java.util.HashMap<String, java.util.Map<String, Object>>();
+    for (var entry : $mmmScopedState.entrySet())
+        previousScoped.put(entry.getKey(), new java.util.HashMap<>(entry.getValue()));
+    boolean accepted = false;
+    $mmmInventoryActive.set(transaction);
+    try {
+        if (!operation.getAsBoolean() || !transaction.committed || !transaction.matches(transaction.staged))
+            return false;
+        accepted = true;
+        return true;
+    } finally {
+        try {
+            if (!accepted) {
+                transaction.restore(transaction.original);
+                $mmmState.clear();
+                $mmmState.putAll(previousGlobal);
+                $mmmScopedState.clear();
+                $mmmScopedState.putAll(previousScoped);
+            }
+        } finally {
+            $mmmInventoryActive.remove();
+        }
+    }
+}
+'''
+
+HOST_METHODS = frozenset({"runInventoryCallback", "stageInventoryConsume",
+    "stageHeldConsume", "stageInventoryGrant", "commitInventoryStage"})
+
+
+def bind_inventory_runtime(body, enabled):
+    if type(enabled) is not bool:
+        raise ValueError("NATIVE_INVENTORY_RUNTIME_FLAG_INVALID")
+    return body + ("\n\n" + MEMBERS if enabled else "")

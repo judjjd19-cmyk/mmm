@@ -190,10 +190,11 @@ def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
         lines.append("if (" + " || ".join(target["guards"]) + ") " + unhandled)
     lines.extend([f"final var {POSITION} = {target['coordinate']};",
                   f"final String {IDENTITY} = {WORLD}.{target['dimension']} + \":\" + {POSITION}.asLong();",
-                  f"final boolean {APPLIED} = {state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
+                  f"final boolean {APPLIED} = {registry}.runPlacedWorldSnapshot({WORLD}, {POSITION}, {json.dumps(plan['mode'])},",
+                  f"    () -> {state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
                   f"    java.util.Set.of({fields}), () -> {registry}.placedStateOwner({WORLD}, {POSITION}),",
                   f"    {registry}::snapshotPlacedState, {registry}::commitPlacedState, () -> {{",
-                  body, "});"])
+                  body, "}));"])
     if after_success:
         lines.append("if (" + APPLIED + ") {\n" + after_success + "\n}")
     if results:
@@ -226,6 +227,14 @@ def operation_body(raw, handler):
     if len(matches) != 1 or matches[0] is None or matches[0].type != "method_invocation":
         raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
     call = matches[0]
+    member = call.child_by_field_name("name")
+    if member is not None and _text(raw, member) == "runPlacedWorldSnapshot":
+        ports = _statements(call.child_by_field_name("arguments"))
+        if len(ports) != 4 or ports[-1].type != "lambda_expression":
+            raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
+        call = ports[-1].child_by_field_name("body")
+        if call is None or call.type != "method_invocation":
+            raise ValueError("PLACED_STATE_DISPATCH_WRAPPER_DRIFT")
     owner, name, args = (call.child_by_field_name(k) for k in ("object", "name", "arguments"))
     if (owner is None or name is None or args is None
             or not _text(raw, owner).endswith(".AuthoredStateModel")

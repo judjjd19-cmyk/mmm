@@ -8,7 +8,9 @@ from copy import deepcopy
 from .java_region_parser import _parse, _text
 from .construction_type_contracts import class_simple_name
 
-_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "runPlacedState", "activePlacedStateIdentity"})
+from .native_inventory_transaction import HOST_METHODS as _INVENTORY_HOST_METHODS
+
+_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "runPlacedState", "activePlacedStateIdentity"}) | _INVENTORY_HOST_METHODS
 
 
 def render_typed_state_accessors(variables) -> str:
@@ -62,6 +64,7 @@ def state_access_contract(prerequisite_api, *, state_owners=None) -> list[dict]:
             has_state_api = False
             transaction = False
             placed = False
+            inventory = set()
             for header in declared_type.get("members", ()):
                 raw, root = _parse("class MmmStateApi {\n" + header + "\n}")
                 body = root.named_children[0].child_by_field_name("body")
@@ -72,6 +75,8 @@ def state_access_contract(prerequisite_api, *, state_owners=None) -> list[dict]:
                     has_state_api |= name in {"getState", "setState"}
                     transaction |= name == "applyCallbackState"
                     placed |= name == "runPlacedState"
+                    if name in _INVENTORY_HOST_METHODS:
+                        inventory.add(name)
                     if name.startswith(("readState_", "writeState_")):
                         methods.append({"name": name, "signature": header})
             if has_state_api:
@@ -82,6 +87,8 @@ def state_access_contract(prerequisite_api, *, state_owners=None) -> list[dict]:
                     contract["callback_transaction"] = True
                 if placed:
                     contract["placed_transaction"] = True
+                if inventory == _INVENTORY_HOST_METHODS:
+                    contract["inventory_transaction"] = True
                 contracts.append(contract)
     return contracts
 

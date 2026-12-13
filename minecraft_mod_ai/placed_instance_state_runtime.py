@@ -37,6 +37,47 @@ def registry_members(count):
         return instance;
     }
 
+    // This boundary is limited to host-owned block instances. It restores
+    // the exact target block and complete block-entity metadata if a later
+    // checked operation rejects the transaction. It never claims to roll
+    // back arbitrary external mod callbacks or unrelated world positions.
+    public static boolean runPlacedWorldSnapshot(net.minecraft.server.level.ServerLevel level,
+            BlockPos pos, String mode, java.util.function.BooleanSupplier operation) {
+        if (level == null || pos == null || !java.util.Set.of("create", "update", "remove").contains(mode))
+            return false;
+        BlockState before = level.getBlockState(pos);
+        BlockEntity oldEntity = level.getBlockEntity(pos);
+        if (oldEntity != null && placedStateOwner(level, pos) != oldEntity) return false;
+        if ("create".equals(mode) && (!before.canBeReplaced() || oldEntity != null)) return false;
+        if (!"create".equals(mode) && oldEntity == null) return false;
+        net.minecraft.nbt.CompoundTag saved = oldEntity == null ? null
+                : oldEntity.saveWithFullMetadata(level.registryAccess());
+        boolean accepted = false;
+        try {
+            accepted = operation.getAsBoolean();
+            return accepted;
+        } finally {
+            if (!accepted) {
+                if (level.getBlockState(pos) != before || level.getBlockEntity(pos) != oldEntity) {
+                    // Suppress drops and unrelated replacement hooks during
+                    // compensation. Existing non-host block entities cannot
+                    // enter this reversible backend.
+                    if (!level.setBlock(pos, before,
+                            Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS)
+                            && level.getBlockState(pos) != before)
+                        throw new IllegalStateException("PLACED_WORLD_ROLLBACK_FAILED");
+                }
+                if (saved != null) {
+                    BlockEntity restored = placedStateOwner(level, pos);
+                    if (restored == null) throw new IllegalStateException("PLACED_ENTITY_ROLLBACK_FAILED");
+                    restored.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, level.registryAccess(), saved));
+                    restored.setChanged();
+                }
+            }
+        }
+    }
+
     public static BlockState requirePlacedBlockState(BlockState state) {
         if (state == null) throw new IllegalArgumentException("Missing placed block state");
         Block actual = state.getBlock();
