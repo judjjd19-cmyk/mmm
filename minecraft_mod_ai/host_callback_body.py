@@ -900,6 +900,14 @@ def author_indexed_callback_body(router, messages, *, data_name, frame, api_inde
         from .host_runtime_mutation_catalog import cached_runtime_mutation_catalog
         frame["host_verified_runtime_mutation_candidates"] = cached_runtime_mutation_catalog(
             api_index, task, frame)
+        placed = frame.get("host_placed_instance")
+        if placed is not None and placed["mode"] in {"create", "remove"}:
+            from .host_verified_callback_ops import _callback_parameters
+            from .placed_instance_dispatch import native_block_candidates
+            runtime_names = {r["name"] for r in frame.get("host_runtime_value_inputs", ())}
+            inputs = [(kind, name) for kind, name in _callback_parameters(frame)
+                      if name not in runtime_names]
+            frame["host_placed_native_candidates"] = native_block_candidates(api_index, inputs, placed)
     return author_callback_body(router, messages, data_name=data_name, frame=frame,
                                 predicate=predicate, effect_receipt=effect_receipt, typed_backend=typed_backend)
 

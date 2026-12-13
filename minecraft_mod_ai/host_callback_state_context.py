@@ -308,7 +308,8 @@ def bind_callback_state_context(frame, api, *, owners=None):
         if scope in {"world", "dimension", "player", "team", "custom_team", "block"}:
             placed = frame.get("host_placed_instance")
             if scope == "block" and placed is not None:
-                identity = (placed["state_owner"] + ".activePlacedStateIdentity()", "toString()")
+                from .placed_instance_dispatch import target_identity
+                identity = target_identity(api, inputs, placed["position"])
             else:
                 identity = _identity(api, inputs, scope)
             if identity is not None:

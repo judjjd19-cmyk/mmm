@@ -122,6 +122,8 @@ def _native_mutation_expression(router, scoped, data_name, state_name, selected,
             value = _author_native_scalar(router, scoped, data_name, state_name,
                                           selected, argument, offset, behavior,
                                           frame=frame, typed_backend=typed_backend)
+        if argument.get("placed_state_validator"):
+            value = argument["placed_state_validator"] + "(" + value + ")"
         args.append(value)
     return selected["receiver"] + "." + selected["name"] + "(" + ", ".join(args) + ")"
 
@@ -170,7 +172,8 @@ def author_runtime_mutation_calls(
         and row.get("id") and row.get("signature")
     }
     available = {**bound, **typed}
-    if not available:
+    placed_native = {row["id"]: row for row in frame.get("host_placed_native_candidates", ())}
+    if not available and not placed_native:
         raise ValueError(
             "CALLBACK_RUNTIME_MUTATION_VERIFIED_API_UNAVAILABLE: "
             + ", ".join(targets))
@@ -186,7 +189,10 @@ def author_runtime_mutation_calls(
                 r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()))
             return -len(words & tokens)
 
-        ordered = sorted(available.items(), key=relevance)
+        # A physical transition cannot be implemented by a different
+        # setter, a copied state value, or a different callback participant.
+        choices = placed_native if name == "block.state" and frame.get("host_placed_instance", {}).get("mode") in {"create", "remove"} else available
+        ordered = sorted(choices.items(), key=relevance)
         options = {}
 
         def lower(row):
@@ -234,8 +240,11 @@ def author_runtime_mutation_calls(
             selected = selected_result
             expression = _native_mutation_expression(router, scoped, data_name, name, selected,
                 frame.get("host_behavior_contract"), frame=frame, typed_backend=typed_backend)
-            selected_result = {"statement": lower_operation_from_host_verified_call(
-                expression, frame, statements, []), "signature": selected["signature"]}
+            code = lower_operation_from_host_verified_call(expression, frame, statements, [])
+            selected_result = {"statement": ("if (!(" + expression + ")) return false;"
+                                 if selected.get("guarded_boolean") else code),
+                               "signature": selected["signature"],
+                               "guarded_boolean": bool(selected.get("guarded_boolean"))}
         # Signature is carried directly from the selected checked ID, not
         # rediscovered with a text-prefix search (which conflates overloads).
         used_signatures.add(selected_result["signature"])
@@ -253,6 +262,7 @@ def author_runtime_mutation_calls(
                 "state_name": name,
                 "verified_signature": selected_result["signature"],
                 "statement": statement,
+                **({"guarded_boolean": True} if selected_result.get("guarded_boolean") else {}),
             })
 
 
@@ -328,12 +338,23 @@ def verify_native_runtime_mutation_coverage(source, behaviors, receipts):
         for statement in method.named_children:
             if statement.type in {"return_statement", "throw_statement"}:
                 break
-            if statement.type != "expression_statement":
-                continue
-            calls = [child for child in statement.named_children if child.type == "method_invocation"]
-            if len(calls) == 1 and invocation_identity(_text(raw, statement)) == expected:
-                found = True
-                break
+            if item.get("guarded_boolean") is True:
+                if statement.type != "if_statement" or statement.child_by_field_name("alternative") is not None:
+                    continue
+                consequence = statement.child_by_field_name("consequence")
+                if (consequence is None or consequence.type != "return_statement"
+                        or re.sub(r"\s+", "", _text(raw, consequence)) != "returnfalse;"):
+                    continue
+                if invocation_identity(_text(raw, statement)) == expected:
+                    found = True
+                    break
+            else:
+                if statement.type != "expression_statement":
+                    continue
+                calls = [child for child in statement.named_children if child.type == "method_invocation"]
+                if len(calls) == 1 and invocation_identity(_text(raw, statement)) == expected:
+                    found = True
+                    break
         if not found:
             raise ValueError(
                 "NATIVE_MUTATION_PROOF_EFFECT_DROPPED: " +

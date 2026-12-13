@@ -120,7 +120,58 @@ def resolve_target(api, inputs, position):
         guards.append(face + " == null")
         coordinate += ".relative(" + face + ")"
     return {"world": receiver, "coordinate": coordinate, "dimension": dimension[1],
-            "guards": guards, "position_type": kind}
+            "guards": guards, "position_type": kind, "world_type": world_kind}
+
+
+def target_identity(api, inputs, position):
+    target = resolve_target(api, inputs, position)
+    world, coord = target["world"], target["coordinate"]
+    guards = " || ".join([world + " == null", *target["guards"]])
+    return (f'({guards} ? null : {world}.{target["dimension"]} + ":" + {coord}.asLong())',
+            "toString()")
+
+
+def native_block_candidates(api, inputs, plan):
+    """Choose only known boolean world mutations on the exact inspected port.
+
+    The block state operand is a typed value to author, not the clicked
+    substrate state. Its registered block membership is checked before the
+    native mutation. The host supplies the coordinate, receiver and result
+    semantics; the planner/coder cannot substitute a different target.
+    """
+    target = resolve_target(api, inputs, plan["position"])
+    kind, state = target["position_type"], "net.minecraft.world.level.block.state.BlockState"
+    if plan["mode"] == "create":
+        allowed = {("setBlockAndUpdate", (kind, state)),
+                   ("setBlock", (kind, state, "int")),
+                   ("setBlock", (kind, state, "int", "int"))}
+    elif plan["mode"] == "remove":
+        allowed = {("removeBlock", (kind, "boolean")),
+                   ("destroyBlock", (kind, "boolean"))}
+    else:
+        return []
+    result, seen = [], set()
+    for _, method in api._member_options(target["world_type"]):
+        params = tuple(parameter_types(method))
+        key = (method.get("name"), params)
+        if (key not in allowed or key in seen or method.get("kind") != "METHOD"
+                or method.get("static") or method.get("throws")
+                or method.get("return_type") != "boolean"):
+            continue
+        seen.add(key)
+        arguments = [{"type": kind, "expression": target["coordinate"]}]
+        for java_type in params[1:]:
+            arg = {"type": java_type, "expression": None}
+            if java_type == state:
+                arg["placed_state_validator"] = plan["registry"] + ".requirePlacedBlockState"
+            arguments.append(arg)
+        result.append({"id": "placed" + str(len(result)), "kind": "typed",
+                       "receiver": target["world"], "name": key[0],
+                       "signature": target["world_type"] + "#" + key[0] + "(" + ", ".join(params) + ")",
+                       "arguments": arguments, "return_type": "boolean", "guarded_boolean": True})
+    if not result:
+        raise ValueError("PLACED_STATE_NATIVE_WORLD_ABI_REQUIRED")
+    return result
 
 
 def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):

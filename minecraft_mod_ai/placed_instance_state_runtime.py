@@ -37,6 +37,13 @@ def registry_members(count):
         return instance;
     }
 
+    public static BlockState requirePlacedBlockState(BlockState state) {
+        if (state == null) throw new IllegalArgumentException("Missing placed block state");
+        Block actual = state.getBlock();
+        if (""" + guard + """) throw new IllegalArgumentException("Unapproved placed block");
+        return state;
+    }
+
     public static java.util.Map<String, String> snapshotPlacedState(BlockEntity owner) {
         if (!(owner instanceof GeneratedBlockEntity instance))
             throw new IllegalArgumentException("Invalid placed state owner");
@@ -133,6 +140,11 @@ public static synchronized <T> boolean runPlacedState(
         if (values != null && !values.isEmpty())
             throw new IllegalStateException("PLACED_STATE_DUPLICATE_STORAGE: " + name);
     }
+    var previousGlobal = new java.util.HashMap<String, Object>($mmmState);
+    var previousScoped = new java.util.HashMap<String, java.util.Map<String, Object>>();
+    for (var entry : $mmmScopedState.entrySet())
+        previousScoped.put(entry.getKey(), new java.util.HashMap<>(entry.getValue()));
+    boolean committed = false;
     $mmmPlacedActive.set(new $mmmPlacedBinding(identity, fields));
     try {
         for (var entry : decoded.entrySet()) {
@@ -168,7 +180,10 @@ public static synchronized <T> boolean runPlacedState(
                 throw new IllegalStateException("PLACED_STATE_PHYSICAL_TRANSITION_DRIFT");
             return false;
         }
-        if ("remove".equals(mode)) return true;
+        if ("remove".equals(mode)) {
+            committed = true;
+            return true;
+        }
         var encoded = new java.util.HashMap<String, String>();
         for (String name : fields) {
             Object value = $mmmScopedState.getOrDefault(name, java.util.Map.of()).get(identity);
@@ -178,8 +193,17 @@ public static synchronized <T> boolean runPlacedState(
             throw new IllegalStateException("PLACED_STATE_CREATE_FIELDS_MISSING");
         // Only the exact surviving/new owner gets the accepted typed values.
         commit.accept(after, java.util.Map.copyOf(encoded));
+        committed = true;
         return true;
     } finally {
+        if (!committed) {
+            // Canonical state rollback only; external native effects must
+            // have their own checked outcome/transaction contract.
+            $mmmState.clear();
+            $mmmState.putAll(previousGlobal);
+            $mmmScopedState.clear();
+            $mmmScopedState.putAll(previousScoped);
+        }
         for (String name : fields) $mmmScopedState.remove(name);
         $mmmPlacedActive.remove();
     }

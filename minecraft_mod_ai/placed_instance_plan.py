@@ -231,8 +231,10 @@ def bind_placed_instance_state(router, plan):
             if decision["reads"]:
                 target["state_reads"] = list(dict.fromkeys([*target.get("state_reads", ()), *decision["reads"]]))
             if decision["mode"] in {"create", "remove"}:
+                # Perform the checked physical mutation before any other
+                # declared native effect (e.g. input/output item transfer).
                 target["runtime_state_writes"] = list(dict.fromkeys([
-                    *target.get("runtime_state_writes", ()), "block.state"]))
+                    "block.state", *target.get("runtime_state_writes", ())]))
             decisions[row["behavior_id"]] = decision
         receipts[group["requirement_id"]] = _receipt(
             group, [rows[r["behavior_id"]] for r in group["rows"]], decisions)
