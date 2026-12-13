@@ -200,7 +200,7 @@ def _receipt(group, rows, decisions):
 
 
 def _validate_receipts(plan):
-    saved = plan.request_scope.get(KEY, {})
+    saved = getattr(plan, "request_scope", {}).get(KEY, {})
     if not isinstance(saved, dict):
         raise ValueError("PLACED_STATE_CONTRACT_LEDGER_INVALID")
     if not saved:

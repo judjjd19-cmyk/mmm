@@ -17,7 +17,12 @@ private static final class $mmmInventoryTransaction {
     final int selected;
     final int[] slots;
     final net.minecraft.world.item.ItemStack[] original, staged;
-    boolean committed;
+    boolean committed, failed;
+
+    boolean reject() {
+        failed = true;
+        return false;
+    }
 
     $mmmInventoryTransaction(net.minecraft.server.level.ServerPlayer player) {
         inventory = player.getInventory();
@@ -99,30 +104,30 @@ private static $mmmInventoryTransaction $mmmOpenInventory() {
 
 public static boolean stageInventoryConsume(java.util.List<net.minecraft.world.item.ItemStack> requested) {
     var t = $mmmOpenInventory();
-    if (requested == null || requested.isEmpty()) return false;
-    for (var stack : requested) if (!t.consume(stack, 0, t.slots.length - 1)) return false;
+    if (t.failed || requested == null || requested.isEmpty()) return t.reject();
+    for (var stack : requested) if (!t.consume(stack, 0, t.slots.length - 1)) return t.reject();
     return true;
 }
 
 public static boolean stageHeldConsume(net.minecraft.world.InteractionHand hand, int count) {
     var t = $mmmOpenInventory();
-    if (hand == null || count <= 0) return false;
+    if (t.failed || hand == null || count <= 0) return t.reject();
     int index = hand == net.minecraft.world.InteractionHand.MAIN_HAND ? t.selected : t.slots.length - 1;
     var original = t.original[index];
-    if (original.isEmpty() || original.getCount() < count) return false;
-    return t.consume(original.copyWithCount(count), index, index + 1);
+    if (original.isEmpty() || original.getCount() < count) return t.reject();
+    return t.consume(original.copyWithCount(count), index, index + 1) || t.reject();
 }
 
 public static boolean stageInventoryGrant(java.util.List<net.minecraft.world.item.ItemStack> requested) {
     var t = $mmmOpenInventory();
-    if (requested == null || requested.isEmpty()) return false;
-    for (var stack : requested) if (!t.grant(stack)) return false;
+    if (t.failed || requested == null || requested.isEmpty()) return t.reject();
+    for (var stack : requested) if (!t.grant(stack)) return t.reject();
     return true;
 }
 
 public static boolean commitInventoryStage() {
     var t = $mmmOpenInventory();
-    if (!t.matches(t.original)) return false;
+    if (t.failed || !t.matches(t.original)) return t.reject();
     t.restore(t.staged);
     t.committed = true;
     return true;

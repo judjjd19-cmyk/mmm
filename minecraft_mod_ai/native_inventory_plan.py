@@ -42,9 +42,11 @@ def _validate_ops(ops):
 
 
 def checked_inventory_plan(plan):
-    saved = plan.request_scope.get(KEY, {})
+    saved = getattr(plan, "request_scope", {}).get(KEY, {})
     if not isinstance(saved, dict):
         raise ValueError("NATIVE_INVENTORY_PLAN_INVALID")
+    if not saved:
+        return {}
     candidates = _candidates(plan)
     if set(saved) - candidates.keys():
         raise ValueError("NATIVE_INVENTORY_BEHAVIOR_DRIFT")

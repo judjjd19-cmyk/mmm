@@ -146,8 +146,9 @@ def native_block_candidates(api, inputs, plan):
                    ("setBlock", (kind, state, "int")),
                    ("setBlock", (kind, state, "int", "int"))}
     elif plan["mode"] == "remove":
-        allowed = {("removeBlock", (kind, "boolean")),
-                   ("destroyBlock", (kind, "boolean"))}
+        # destroyBlock can spawn drops that no inventory compensation can
+        # undo. The admitted transition removes a host-owned instance only.
+        allowed = {("removeBlock", (kind, "boolean"))}
     else:
         return []
     result, seen = [], set()
@@ -161,7 +162,8 @@ def native_block_candidates(api, inputs, plan):
         seen.add(key)
         arguments = [{"type": kind, "expression": target["coordinate"]}]
         for java_type in params[1:]:
-            arg = {"type": java_type, "expression": None}
+            arg = {"type": java_type, "expression": (
+                "false" if plan["mode"] == "remove" and java_type == "boolean" else None)}
             if java_type == state:
                 arg["placed_state_validator"] = plan["registry"] + ".requirePlacedBlockState"
             arguments.append(arg)
@@ -343,6 +345,8 @@ def verify_native_transition(raw, effect, plan, event, api):
                     or tokens(raw, receiver) != expected_receiver
                     or len(values) != len(candidate["arguments"])
                     or tokens(raw, values[0]) != expected_pos):
+                continue
+            if plan["mode"] == "remove" and _text(raw, values[1]).strip() != "false":
                 continue
             if plan["mode"] == "create":
                 validator = values[1]
