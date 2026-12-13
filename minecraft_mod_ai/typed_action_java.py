@@ -48,12 +48,19 @@ def _validate_input(row, raw):
     return result
 
 
-def render_action_dispatch_java(plan, *, package, physical_open_actions=()):
+def render_action_dispatch_java(plan, *, package, physical_open_actions=(), server_transport=False):
     actions = action_bindings(plan)
     physical = ", ".join(_lit(name) for name in sorted(set(physical_open_actions)))
     open_guard = (f"        if (java.util.Set.of({physical}).contains(action) "
                   "&& !AuthoredActionOpen.authorized(action, actor)) return 0;\n"
                   if physical else "")
+    # Source delegates enforce the same authorization in their exact bridge.
+    # Other typed actions enforce it here, before the program is invoked.
+    source_ids = set()
+    if server_transport:
+        from .source_ui_actions_java import _source_actions
+        source_ids = {row["id"] for row in _source_actions(plan)}
+        open_guard = ""
     normalizers, invocations, commands, decoders, text_inputs = [], [], [], [], []
     for action in actions:
         identity = _lit(action["id"])
@@ -67,6 +74,8 @@ def render_action_dispatch_java(plan, *, package, physical_open_actions=()):
         normalizers.extend(["                return normalized;", "            }"])
         invocations.extend([
             f"            case {identity}: {{",
+            *(["                if (!AuthoredActionTransport.authorizedInputs(action, actor, values)) return 0;"]
+              if server_transport and action["id"] not in source_ids else []),
             f"                values.put({_lit(action['actor_parameter'])}, actor);",
             f"                return ((Number) AuthoredProgram.invoke({_lit(action['function'])}, values)).intValue();",
             "            }",

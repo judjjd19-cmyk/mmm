@@ -388,7 +388,8 @@ def _source_ui_scaffold_files(design, typed_program, *, package, minecraft_versi
     program = saved.get("typed_plan_ir") if isinstance(saved, Mapping) else None
     if not isinstance(program, Mapping):
         raise ValueError("SOURCE_UI_SCAFFOLD_PLAN_REQUIRED")
-    files = render_source_ui_action_files(program, package=package, minecraft_version=minecraft_version)
+    files = render_source_ui_action_files(program, package=package, minecraft_version=minecraft_version,
+                                          server_transport=str(minecraft_version) == "26.2")
     expected = set(typed_program.get("dry_compile", {}).get("paths", ()))
     if not files or not set(files).issubset(expected):
         raise ValueError("SOURCE_UI_SCAFFOLD_SOURCE_MISMATCH")

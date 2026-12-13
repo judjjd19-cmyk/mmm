@@ -204,6 +204,39 @@ def render_view_members(views, *, mod_id, physical_actions=()):
         return value.length() <= limit ? value : null;
     }
 
+    // The write path must consume the exact selected native ports of the
+    // current canonical row. The display is not proof of authorization.
+    private static boolean validateViewInputs(String action, net.minecraft.server.level.ServerPlayer player,
+            java.util.Map<String,Object> inputs) {
+        Table owner = table(action);
+        if (owner == null) return true;
+        if (!(inputs.get(owner.keyField()) instanceof String key)
+                || !(inputs.get(owner.slotField()) instanceof String encoded)) return false;
+        Candidate candidate = null;
+        for (Candidate row : owner.rows()) if (row.id().equals(key)) {
+            candidate = row; break;
+        }
+        if (candidate == null || encoded.length() > owner.slotLimit()) return false;
+        var selected = AuthoredActions.selectionSlots(encoded);
+        if (selected.size() != candidate.ingredients().size()) return false;
+        var remaining = new java.util.HashMap<String,Integer>();
+        for (String ingredient : candidate.ingredients()) remaining.merge(ingredient, 1, Integer::sum);
+        var inv = player.getInventory();
+        int size = net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE;
+        int[] used = new int[size];
+        for (int slot : selected) {
+            if (slot < 0 || slot >= size) return false;
+            var stack = inv.getItem(slot);
+            if (stack.isEmpty() || ++used[slot] > stack.getCount()) return false;
+            String item = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+            int quantity = remaining.getOrDefault(item, 0);
+            if (quantity <= 0) return false;
+            if (quantity == 1) remaining.remove(item);
+            else remaining.put(item, quantity - 1);
+        }
+        return remaining.isEmpty();
+    }
+
     private static View readView(Query query, net.minecraft.server.level.ServerPlayer player) {
         var source = player.createCommandSourceStack();
         if (!permitted(query.action(), source))

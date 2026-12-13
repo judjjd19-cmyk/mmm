@@ -77,7 +77,7 @@ def _invocation_case(action, abi):
             }}'''
 
 
-def render_source_ui_action_files(plan, *, package, minecraft_version) -> dict[str, str]:
+def render_source_ui_action_files(plan, *, package, minecraft_version, server_transport=False) -> dict[str, str]:
     """Render only persisted exact host delegates, never guessed source effects."""
     actions = _source_actions(plan)
     if not actions:
@@ -88,6 +88,8 @@ def render_source_ui_action_files(plan, *, package, minecraft_version) -> dict[s
         declarations.append(_event_declaration(abi))
         declarations.append(_success_declaration(abi))
         invocations.append(_invocation_case(action, abi))
+    guard = ("        if (!AuthoredActionTransport.authorizedInputs(action, source, inputs)) return 0;\n"
+             if server_transport else "")
     source = f'''package {package};
 
 {SOURCE_UI_OWNER_MARKER}
@@ -119,7 +121,7 @@ public final class AuthoredSourceActions {{
         // The source bridge is callable from generated server code as well
         // as the encoded command. Both paths must enforce the same ABI.
         inputs = AuthoredActions.normalize(action, inputs);
-        switch (action) {{
+{guard}        switch (action) {{
 {chr(10).join(invocations)}
             default: throw new IllegalArgumentException("unknown source action");
         }}
@@ -129,9 +131,11 @@ public final class AuthoredSourceActions {{
     return {f"src/main/java/{package.replace('.', '/')}/AuthoredSourceActions.java": source}
 
 
-def materialize_source_ui_action_files(plan, *, root, package, minecraft_version, assert_owned):
+def materialize_source_ui_action_files(plan, *, root, package, minecraft_version, assert_owned,
+                                       server_transport=False):
     """Apply the production backend's strict ownership check before replacement."""
-    files = render_source_ui_action_files(plan, package=package, minecraft_version=minecraft_version)
+    files = render_source_ui_action_files(plan, package=package, minecraft_version=minecraft_version,
+                                          server_transport=server_transport)
     for path in files:
         assert_owned(root, path, marker=SOURCE_UI_OWNER_MARKER)
     return files

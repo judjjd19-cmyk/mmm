@@ -1311,7 +1311,8 @@ def validate_typed_plan_generation_contract(
     }
     from .source_ui_actions_java import render_source_ui_action_files
     files.update(render_source_ui_action_files(
-        raw_plan, package=package_name, minecraft_version=config.get("minecraft_version", "")))
+        raw_plan, package=package_name, minecraft_version=config.get("minecraft_version", ""),
+        server_transport=str(config.get("minecraft_version") or "") == "26.2"))
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):
         from .typed_action_java import render_action_dispatch_java
@@ -1319,7 +1320,8 @@ def validate_typed_plan_generation_contract(
         physical = [row["action_id"] for row in partitioned_action_bindings(
             raw_plan, config.get("typed_plan_structured_sections", {})) if row["physical_target"]]
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"] = (
-            render_action_dispatch_java(raw_plan, package=package_name, physical_open_actions=physical))
+            render_action_dispatch_java(raw_plan, package=package_name, physical_open_actions=physical,
+                                        server_transport=True))
         from .typed_action_transport import render_action_transport_java
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"] = (
             render_action_transport_java(raw_plan, package=package_name, mod_id=mod_id,
@@ -1533,7 +1535,8 @@ def generate_typed_plan_module(
     from .source_ui_actions_java import materialize_source_ui_action_files
     files.update(materialize_source_ui_action_files(
         raw_plan, root=root, package=package_name,
-        minecraft_version=config.get("minecraft_version", ""), assert_owned=_assert_host_owned_or_absent))
+        minecraft_version=config.get("minecraft_version", ""), assert_owned=_assert_host_owned_or_absent,
+        server_transport=str(config.get("minecraft_version") or "") == "26.2"))
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):
         from .typed_action_java import render_action_dispatch_java
@@ -1543,7 +1546,7 @@ def generate_typed_plan_module(
         physical = [row["action_id"] for row in partitioned_action_bindings(
             raw_plan, config.get("typed_plan_structured_sections", {})) if row["physical_target"]]
         files[action_path] = render_action_dispatch_java(
-            raw_plan, package=package_name, physical_open_actions=physical)
+            raw_plan, package=package_name, physical_open_actions=physical, server_transport=True)
         from .typed_action_transport import render_action_transport_java
         transport_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"
         _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
@@ -1570,7 +1573,8 @@ def generate_typed_plan_module(
             if (root / transport_path).exists():
                 _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
                 files[transport_path] = (f"package {package_name};\n// MMM:TYPED_ACTION_TRANSPORT_OWNER\n"
-                                         "public final class AuthoredActionTransport { public static void register() {} }\n")
+                                         "public final class AuthoredActionTransport { public static void register() {} "
+                                         "public static boolean authorizedInputs(String action, Object actor, java.util.Map<String,Object> inputs) { return false; } }\n")
             if (root / action_client_path).exists():
                 _assert_host_owned_or_absent(root, action_client_path, marker="// MMM:TYPED_ACTION_CLIENT_OWNER")
                 files[action_client_path] = (

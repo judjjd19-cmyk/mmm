@@ -21,6 +21,12 @@ def render_action_transport_java(plan, *, package, mod_id, views=None, physical_
         identity = json.dumps(action["id"])
         level = permissions[bindings[action["id"]].get("permission_level", 0)]
         cases.append(f"            case {identity} -> Commands.hasPermission(Commands.{level}).test(source);")
+    physical = ", ".join(json.dumps(name) for name in sorted(set(physical_actions)))
+    physical_guard = ("        if (java.util.Set.of(" + physical + ").contains(action) "
+                      "&& !AuthoredActionOpen.authorized(action, source)) return false;\n"
+                      if physical else "")
+    view_guard = ("        return validateViewInputs(action, player, inputs);"
+                  if views else "        return true;")
     source = f"""package {package};
 
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -62,6 +68,13 @@ public final class AuthoredActionTransport {{
 {chr(10).join(cases)}
             default -> false;
         }};
+    }}
+
+    public static boolean authorizedInputs(String action, Object actor, java.util.Map<String,Object> inputs) {{
+        if (!(actor instanceof CommandSourceStack source) || !permitted(action, source)) return false;
+        var player = source.getPlayer();
+        if (player == null || !player.isAlive() || player.isSpectator()) return false;
+{physical_guard}{view_guard}
     }}
 
     private record Completed(String fingerprint, int code) {{}}
