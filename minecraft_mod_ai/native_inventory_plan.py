@@ -296,8 +296,8 @@ def conversion_inventory_stages(plan, parameters, runtime_inputs):
               + package + ".AuthoredActions.selectionSlots(" + slots + ")))) return false;",
               "if (!(" + owner + "." + _grant_method(plan) + "(" + output + "))) return false;"]
     if plan.get("player_effects"):
-        effect = package + ".AuthoredActionTransport.conversionEffects(" + ", ".join((action, key, table)) + ")"
-        stages.append("if (!(" + owner + ".stagePlayerEffects(" + action + ", " + effect + "))) return false;")
+        effect = package + ".AuthoredActionTransport.conversionEffects(" + ", ".join((action, source, key, table)) + ")"
+        stages.append("if (!(" + owner + ".stagePlayerEffects(" + effect + "))) return false;")
     return stages
 
 

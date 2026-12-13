@@ -873,6 +873,10 @@ def compose_first_pass_java(
     from .native_inventory_plan import resolve_inventory_bindings
     inventory_plans = resolve_inventory_bindings(bindings, behaviors, state_access_contracts or ())
     for bid in placed_plans.keys() & inventory_plans.keys():
+        if (inventory_plans[bid].get("player_effects")
+                and (placed_plans[bid]["mode"] in {"create", "remove"}
+                     or placed_plans[bid].get("restore_substrate"))):
+            raise ValueError("NATIVE_CONVERSION_WORLD_PLAYER_PARTICIPANT_REQUIRED: " + bid)
         placed_plans[bid]["inventory"] = inventory_plans[bid]
     if (placed_plans.keys() | inventory_plans.keys()) - bound_events.keys():
         raise ValueError("HOST_TRANSACTION_CALLBACK_SOURCE_REQUIRED")

@@ -11,7 +11,7 @@ def player_effect_members():
 
 MEMBERS = r'''
 // MMM:HOST_PLAYER_EFFECT_TRANSACTION_V1
-public record PlayerEffectPlan(int food, String status, int duration, int amplifier, int cooldown) {}
+private record PlayerEffectPlan(int food, String status, int duration, int amplifier, int cooldown) {}
 private record $mmmCooldownKey(java.util.UUID actor, String action) {}
 private static final java.util.Map<net.minecraft.server.MinecraftServer,
         java.util.Map<$mmmCooldownKey, Long>> $mmmCooldowns = new java.util.WeakHashMap<>();
@@ -33,7 +33,7 @@ private static boolean $mmmSufficientEffect(net.minecraft.world.effect.MobEffect
         && (existing.isInfiniteDuration() || existing.getDuration() >= plan.duration());
 }
 
-public static synchronized boolean playerEffectsReady(net.minecraft.server.level.ServerPlayer player,
+private static synchronized boolean playerEffectsReady(net.minecraft.server.level.ServerPlayer player,
         String action, PlayerEffectPlan plan) {
     if (player == null || !player.isAlive() || player.isSpectator() || action == null || plan == null
             || plan.status() == null || plan.food() < -20 || plan.food() > 20
@@ -55,7 +55,7 @@ public static synchronized boolean playerEffectsReady(net.minecraft.server.level
         holder, plan.duration(), plan.amplifier()));
 }
 
-private static final class $mmmPlayerEffectStage {
+private static final class $mmmPlayerEffectStage implements AuthoredStateModel.InventoryParticipant {
     final net.minecraft.server.level.ServerPlayer player;
     final String action;
     final PlayerEffectPlan plan;
@@ -76,7 +76,8 @@ private static final class $mmmPlayerEffectStage {
         this.key = new $mmmCooldownKey(player.getUUID(), action);
     }
 
-    boolean apply() {
+    @Override public boolean apply(net.minecraft.server.level.ServerPlayer actor) {
+        if (actor != player) return false;
         // Same server tick as inventory commit; no deferred work can escape
         // the participant. Check all prerequisites before changing anything.
         if (player.level().getServer() != server || !playerEffectsReady(player, action, plan)) return false;
@@ -114,7 +115,7 @@ private static final class $mmmPlayerEffectStage {
         return true;
     }
 
-    void rollback() {
+    @Override public void rollback() {
         try {
             if (cooldownChanged) {
                 var map = $mmmCooldowns.get(server);
@@ -138,11 +139,4 @@ private static final class $mmmPlayerEffectStage {
     }
 }
 
-public static boolean stagePlayerEffects(String action, PlayerEffectPlan plan) {
-    var t = $mmmOpenInventory();
-    if (t.failed || t.playerEffects != null || !playerEffectsReady(t.player, action, plan))
-        return t.reject();
-    t.playerEffects = new $mmmPlayerEffectStage(t.player, action, plan);
-    return true;
-}
 '''

@@ -21,7 +21,7 @@ private static final class $mmmInventoryTransaction {
     final int[] slots;
     final net.minecraft.world.item.ItemStack[] original, staged;
     boolean committed, failed;
-    $mmmPlayerEffectStage playerEffects;
+    InventoryParticipant playerEffects;
 
     boolean reject() {
         failed = true;
@@ -206,6 +206,18 @@ public static boolean stageInventoryGrantOrDrop(java.util.List<net.minecraft.wor
     return true;
 }
 
+public interface InventoryParticipant {
+    boolean apply(net.minecraft.server.level.ServerPlayer actor);
+    void rollback();
+}
+
+public static boolean stagePlayerEffects(InventoryParticipant participant) {
+    var t = $mmmOpenInventory();
+    if (t.failed || t.playerEffects != null || participant == null) return t.reject();
+    t.playerEffects = participant;
+    return true;
+}
+
 public static boolean commitInventoryStage() {
     var t = $mmmOpenInventory();
     if (t.failed || !t.matches(t.original)) return t.reject();
@@ -235,7 +247,7 @@ public static synchronized boolean runInventoryCallback(
         // Native player effects are an independent reversible participant.
         // World-mutating conversions cannot use this late participant until
         // their world write has its own rollback contract.
-        if (transaction.playerEffects != null && !transaction.playerEffects.apply()) return false;
+        if (transaction.playerEffects != null && !transaction.playerEffects.apply(player)) return false;
         accepted = true;
         return true;
     } finally {
@@ -269,7 +281,4 @@ HOST_METHODS = frozenset({"runInventoryCallback", "stageInventoryConsume",
 def bind_inventory_runtime(body, enabled):
     if type(enabled) is not bool:
         raise ValueError("NATIVE_INVENTORY_RUNTIME_FLAG_INVALID")
-    if not enabled:
-        return body
-    from .player_effect_runtime import player_effect_members
-    return body + "\n\n" + MEMBERS + "\n" + player_effect_members()
+    return body + ("\n\n" + MEMBERS if enabled else "")

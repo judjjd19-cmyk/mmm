@@ -162,7 +162,7 @@ def bind_player_effect_contracts(router, plan):
             continue
         identity = _source(view, behavior)
         old = previous.get(action)
-        if old is not None and old.get("source_sha256") == identity:
+        if old is not None and old.get("schema") == SCHEMA and old.get("source_sha256") == identity:
             compiled = _compile(view, behavior, old["selection"], old["status_bindings"])
             if compiled != old["compiled"]:
                 raise ValueError("CONVERSION_PLAYER_EFFECT_RECEIPT_DRIFT")

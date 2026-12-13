@@ -133,28 +133,32 @@ def _player_effect_members(views):
         for key, row in sorted(policy["rows"].items()):
             values = (str(row["food"]), json.dumps(row["status"]), str(row["duration"]),
                       str(row["amplifier"]), str(row["cooldown"]))
-            rows.append("                case " + json.dumps(key) + " -> new AuthoredStateModel.PlayerEffectPlan("
+            rows.append("                case " + json.dumps(key) + " -> new PlayerEffectPlan("
                         + ", ".join(values) + ");")
         cases.append("            case " + json.dumps(action) + " -> switch (key) {\n"
                      + "\n".join(rows) + "\n                default -> null;\n            };")
     if not cases:
         return "", ""
-    return (r'''
-    private static AuthoredStateModel.PlayerEffectPlan playerEffectPlan(String action, String key) {
+    from .player_effect_runtime import player_effect_members
+    return (player_effect_members() + r'''
+    private static PlayerEffectPlan playerEffectPlan(String action, String key) {
         return switch (action) {
 @EFFECT_CASES@
             default -> null;
         };
     }
 
-    public static AuthoredStateModel.PlayerEffectPlan conversionEffects(String action, String key,
-            java.util.Map<?,?> data) {
-        if (exactConversion(action, key, data) == null) return null;
-        return playerEffectPlan(action, key);
+    public static AuthoredStateModel.InventoryParticipant conversionEffects(String action, CommandSourceStack source,
+            String key, java.util.Map<?,?> data) {
+        if (source == null || exactConversion(action, key, data) == null) return null;
+        var plan = playerEffectPlan(action, key);
+        var player = source.getPlayer();
+        if (!playerEffectsReady(player, action, plan)) return null;
+        return new $mmmPlayerEffectStage(player, action, plan);
     }
 '''.replace("@EFFECT_CASES@", "\n".join(cases)),
         "var effects = playerEffectPlan(action, key);\n"
-        "        if (effects != null && !AuthoredStateModel.playerEffectsReady(player, action, effects)) return false;")
+        "        if (effects != null && !playerEffectsReady(player, action, effects)) return false;")
 
 
 def render_view_members(views, *, mod_id, physical_actions=()):

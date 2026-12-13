@@ -1042,7 +1042,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                     collector.append({"behavior_id": frame["host_behavior_contract"]["behavior_id"],
                         "state_name": name,
                         "verified_signature": inventory["state_owner"] + (
-                            "#stagePlayerEffects(java.lang.String," + inventory["state_owner"] + ".PlayerEffectPlan)"
+                            "#stagePlayerEffects(" + inventory["state_owner"] + ".InventoryParticipant)"
                             if player_owned else "#commitInventoryStage()"),
                         "statement": stages[-1] if player_owned else commit, "guarded_boolean": True})
         completed.append(f"return {receipt_name};")
