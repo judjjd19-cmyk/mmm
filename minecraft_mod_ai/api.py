@@ -921,7 +921,12 @@ class CompleteModAISession:
                 _preflight_production_construction(self, bound_platform)
 
             from .prepared_plan_snapshot import prepared_plan_snapshot
-            with prepared_plan_snapshot(lambda accepted: _save_build_proposal(prepared_snapshot, accepted)):
+            from .production_completion_recovery import recovered_planner_completions
+            recovery_archive = getattr(self.planner, "production_recovery_archive", None)
+            with (
+                prepared_plan_snapshot(lambda accepted: _save_build_proposal(prepared_snapshot, accepted)),
+                recovered_planner_completions(recovery_archive, proposal),
+            ):
                 proposal = _production_proposal(self, proposal)
         if isinstance(proposal, CompleteProposal):
             # Preserve the actual execution graph before the first job can fail.

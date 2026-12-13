@@ -187,6 +187,11 @@ class LlamaCppAdapter(ModelAdapter):
     def generate_turn(self, request: GenerationRequest) -> GenerationResponse:
         """Generate one assistant turn with bounded transport/format recovery."""
 
+        from ..production_completion_recovery import recovered_plain_turn
+
+        recorded = recovered_plain_turn(self, request)
+        if recorded is not None:
+            return recorded
         server_url = self._server_url(request)
         active_request = request
         strict_data = bool(
