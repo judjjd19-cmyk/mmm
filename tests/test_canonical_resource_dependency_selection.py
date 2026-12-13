@@ -37,6 +37,8 @@ def test_exact_resource_selection_and_legacy_identity():
             {**behavior, "requirement_id": "another"}, alias, None, [entry]) is None
     for invalid in (f"read-only reference to {ref} (ForeignRegistry)",
                     f"read-only reference to {ref} (TransportRegistry filtered subset)",
+                    f"read-only reference to {ref} (TransportRegistry current)",
+                    f"read-only reference to {ref} (Registry Transport)",
                     f"read-only reference to {ref} (TransportRegistry {ref})",
                     "read-only reference to resources_and_ui.data_resources[1] (TransportRegistry)"):
         assert data_record_view(invalid, record, ref) is None

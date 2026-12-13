@@ -196,12 +196,14 @@ def _legacy_full_record_label(label, record):
     # delimiter is not part of a Java-style resource name. The optional
     # owner qualifier must be the exact declared owner, not a similar name.
     title = re.split(r"\s+[—–-]\s+|:\s+|\s*\(", str(record.get("kind") or ""), maxsplit=1)[0]
-    identity = _words(title)
+    from .host_rule_provenance import _canonical_words
+
+    identity = _canonical_words(title)
     if not identity:
         return False
-    supplied = _words(label)
-    owner = _words(record.get("owner") or "")
-    return supplied == identity or (bool(owner) and supplied == identity | owner)
+    supplied = _canonical_words(label)
+    owner = _canonical_words(record.get("owner") or "")
+    return supplied == identity or (bool(owner) and supplied == owner + identity)
 
 
 def direct_record_view(source_name, record, record_ref=None):

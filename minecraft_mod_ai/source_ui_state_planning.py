@@ -327,7 +327,8 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 continue
             name, access = dependency["name"].strip(), dependency["access"]
             key = _identifier_parts(name)
-            selected = by_id.get(dependency["binding"])
+            selected = _canonical_resource_selection(
+                by_id.get(dependency["binding"]), name, resources)
             aliases = {
                 _identifier_parts(alias) for alias in
                 selected.get("original_names", [selected["name"]])
@@ -336,7 +337,8 @@ def _plan_action(router, plan, record, behavior_rows, row):
             # read. Keep a genuinely external producer or verified native
             # observation, including one chosen by an explicit semantic ID.
             external_producer = bool(selected and (
-                selected.get("declared_mutations")
+                selected.get("record_ref")
+                or selected.get("declared_mutations")
                 or (selected.get("binding") or {}).get("verified_symbol_ref")
                 or any(use.get("behavior_id") != row.get("behavior_id")
                        and any(field in ("state_writes", "runtime_state_writes")
@@ -347,7 +349,6 @@ def _plan_action(router, plan, record, behavior_rows, row):
                     and (key in output_names or aliases & output_names)
                     and not external_producer):
                 continue
-            selected = _canonical_resource_selection(selected, name, resources)
             if selected is None:
                 exact = [item for item in by_id.values()
                          if key in {_identifier_parts(alias) for alias in
