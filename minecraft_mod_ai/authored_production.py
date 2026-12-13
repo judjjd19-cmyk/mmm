@@ -1094,6 +1094,8 @@ def compile_authored_design(
         raise ValueError("TYPED_PLAN_REQUIRED: AuthoredPlan must contain Typed PlanIR.")
     from .content_relation_adjudication import restore_saved_content_relations
     plan = restore_saved_content_relations(router, plan)
+    from .autonomous_native_partition import restore_legacy_partitions
+    plan = restore_legacy_partitions(plan)
     from .source_recipe_collection import repair_saved_runtime_conversions
     plan = repair_saved_runtime_conversions(router, plan)
     structured = normalize_structured_sections(plan.structured_sections)
@@ -1266,7 +1268,7 @@ def compile_authored_design(
         from .block_state_identity import reconcile_block_state_identity
         plan = reconcile_block_state_identity(router, plan)
         from .autonomous_native_partition import partition_autonomous_breaks
-        plan = partition_autonomous_breaks(plan)
+        plan = partition_autonomous_breaks(plan, router)
         # Reconciliation changes the canonical ABI after conversational
         # preflight. Validate the new contract immediately, not after UI
         # partition/recipient authoring or feature source construction.

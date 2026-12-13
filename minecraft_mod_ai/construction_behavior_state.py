@@ -825,19 +825,12 @@ def bind_inspected_behavior_occurrences(router, plan):
     changed = False
     for behavior in behaviors:
         if isinstance(behavior, dict) and break_owner(scope, behavior["behavior_id"]) is not None:
-            candidates = [e for e in inventory["events"] if
-                          e.get("event_id") == "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents#AFTER"
-                          and e.get("return_type") == "void"
-                          and tuple(e.get("parameters") or ()) == (
-                              "net.minecraft.world.level.Level",
-                              "net.minecraft.world.entity.player.Player",
-                              "net.minecraft.core.BlockPos",
-                              "net.minecraft.world.level.block.state.BlockState",
-                              "net.minecraft.world.level.block.entity.BlockEntity")]
-            if len(candidates) != 1:
+            from .source_operation_graph import detached_event
+            candidate = detached_event(inventory["events"])
+            if candidate is None:
                 raise ValueError("PLACED_STATE_REMOVED_EVENT_ABI_REQUIRED")
-            if behavior.get("event_binding") != candidates[0]["event_id"]:
-                behavior["event_binding"] = candidates[0]["event_id"]
+            if behavior.get("event_binding") != candidate["event_id"]:
+                behavior["event_binding"] = candidate["event_id"]
                 changed = True
             continue
         if isinstance(behavior, dict) and behavior.get("event_binding") == "net.fabricmc.fabric.api.event.player.UseBlockCallback#EVENT":

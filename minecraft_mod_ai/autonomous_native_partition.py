@@ -1,178 +1,204 @@
-"""Project explicitly deferred physical effects onto their own native callback.
-
-The approved algorithm must have a unique explicit break outcome. The
-automatic operation and later break retain their exact effect slices,
-original condition, and immutable source evidence. No entity or recipe
-identity is part of this compiler.
-"""
+"""Lower typed source-operation graphs before callback/state ownership freezes."""
 from __future__ import annotations
 
-import hashlib
 import json
-import re
 from copy import deepcopy
 from dataclasses import replace
 
+from .source_operation_graph import (
+    SCHEMA, AFTER, RETAIN, GRANT, RESTORE, digest, detached_event, tokens,
+    source_catalogue, decision_schema, project,
+)
+
 KEY = "autonomous_native_partitions"
-_BREAK = re.compile(r"\b(?:on|upon|after)\s+(?:a\s+)?(?:block\s+)?break(?:ing)?\b", re.I)
-_BROKEN = re.compile(r"\b(?:if|when|after)\b[^.;]{0,150}\b(?:broken|mined|harvested)\b", re.I)
-_POSITIVE = re.compile(r"\b(?:a|the)\s+(?:harvest|break|mining|breaking)\s+action\b", re.I)
-_NEGATIVE = re.compile(r"\s+and\s+(?=no\s+[^.;]{1,160}\b(?:on|upon|after)\s+(?:an?\s+)?(?:attempted\s+)?(?:harvest|break|mining)\b)", re.I)
-_INVENTORY = re.compile(r"\bplayer(?:'s|’s)?\s+inventory\b", re.I)
-_RESTORE = re.compile(r"\b(?:return|restore|reset|revert)\w*\s+(?:the\s+)?(?:underlying\s+)?(?:tile|substrate|ground|base)\b[^.;]{0,96}\bstate\b", re.I)
+DECISIONS = "source_operation_graph_decisions"
 
 
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                    separators=(",", ":")).encode()).hexdigest()
+def _rows(scope):
+    return {row["behavior_id"]: row for row in scope.get("behavior_requirements", ())}
 
 
-def break_branch(branch):
-    positive = str(branch.get("on_true") or "").rsplit(";", 1)[-1].strip()
-    negative = str(branch.get("on_false") or "").rsplit(";", 1)[-1].strip()
-    predicate = str(branch.get("predicate") or "").strip()
-    if not predicate or not _BREAK.search(positive) or not _BROKEN.search(negative):
-        return None
-    return {"predicate": predicate, "positive": positive, "negative": negative}
+def _retire(scope, ids, requirements):
+    for key in ("native_inventory_transaction_contracts", "behavior_execution_owners",
+                "clock_behavior_delegations", "cross_scope_dataflow_decisions",
+                "cross_scope_dataflow_owners", "callback_state_owner_rebindings"):
+        table = scope.get(key, {})
+        if isinstance(table, dict):
+            for identity in ids:
+                table.pop(identity, None)
+    for rid in requirements:
+        scope.get("placed_instance_state_contracts", {}).pop(rid, None)
 
 
-def split_effects(text):
-    """Move positive/negative physical effects, preserving their guards."""
-    auto, action = [], []
-    for part in re.split(r"(?<=[.!?])\s+|\n+", str(text or "").strip()):
-        if _POSITIVE.search(part):
-            action.append(part)
-            continue
-        negative = _NEGATIVE.search(part)
-        if negative:
-            head = part[:negative.start()].rstrip(" ,")
-            condition = head.partition(",")[0]
-            if not re.match(r"^\s*(?:if|when|unless)\b", condition, re.I) or condition == head:
-                return None
-            auto.append(head.rstrip(".") + ".")
-            action.append(condition + ", " + part[negative.end():])
+def _rebind_sampling(scope, previous, current):
+    from .block_instance_sampling_plan import receipt_matches, receipt_blocks, _group_receipt, _receipt
+    table = scope.get("block_instance_sampling", {})
+    bid = previous["behavior_id"]
+    prior = table.get(bid)
+    if prior is not None:
+        if receipt_matches(previous, prior):
+            table[bid] = (_group_receipt(current, receipt_blocks(prior)) if "blocks" in prior
+                          else _receipt(current, prior["block"]))
         else:
-            auto.append(part)
-    if len(action) != 2 or not auto or not _INVENTORY.search(action[0]):
-        return None
-    return " ".join(auto), " ".join(action)
+            table.pop(bid, None)
 
 
-def _projection(original, index, branch):
-    parts, slices = break_branch(branch), split_effects(original.get("effects"))
-    if parts is None or slices is None:
-        return None
-    auto, action = slices
-    identity = "behavior_" + _digest([original["behavior_id"], index, parts, "native_break"])[:20]
-    action += "\nApproved break predicate: " + parts["predicate"]
-    action += "\nApproved positive break effect: " + parts["positive"]
-    action += "\nApproved negative break effect: " + parts["negative"]
-    restore = bool(_RESTORE.search(action))
-    return auto, action, identity, restore
+def restore_legacy_partitions(plan):
+    """Reopen pre-graph decisions from their original source, not regex replay."""
+    scope = deepcopy(plan.request_scope)
+    receipts = scope.get(KEY, {})
+    legacy = {bid: r for bid, r in receipts.items() if r.get("schema") != SCHEMA}
+    if not legacy:
+        return plan
+    rows = _rows(scope)
+    branches = plan.structured_sections.get("algorithm", {}).get("specification", {}).get("branches", ())
+    retired, affected = set(), set()
+    for bid, receipt in legacy.items():
+        original = deepcopy(receipt["original_behavior"])
+        native_id, index = receipt["break_behavior_id"], receipt["source_branch_index"]
+        previous, native = rows[bid], rows[native_id]
+        if (original["behavior_id"] != bid or digest(original) != receipt["original_sha256"]
+                or not 0 <= index < len(branches) or digest(branches[index]) != receipt["source_branch_sha256"]
+                or any(r.get("requirement_id") != original["requirement_id"]
+                       or r.get("source_quote") != original["source_quote"] for r in (previous, native))):
+            raise ValueError("SOURCE_OPERATION_LEGACY_PROVENANCE_DRIFT")
+        # Preserve later approved access extensions, not the obsolete effect split.
+        original["state_reads"] = list(dict.fromkeys([*original.get("state_reads", ()),
+                                                       *previous.get("state_reads", ())]))
+        _rebind_sampling(scope, previous, original)
+        rows[bid] = original
+        del rows[native_id]
+        retired.update((bid, native_id))
+        affected.add(original["requirement_id"])
+        del receipts[bid]
+    scope["behavior_requirements"] = list(rows.values())
+    _retire(scope, retired, affected)
+    return replace(plan, request_scope=scope)
 
 
 def validate_partitions(plan):
     scope = plan.request_scope
-    rows = {r["behavior_id"]: r for r in scope.get("behavior_requirements", ())}
-    branches = plan.structured_sections.get("algorithm", {}).get("specification", {}).get("branches", ())
+    rows = _rows(scope)
     for bid, receipt in scope.get(KEY, {}).items():
         original = receipt["original_behavior"]
-        index = receipt["source_branch_index"]
-        if (original["behavior_id"] != bid or receipt["original_sha256"] != _digest(original)
-                or not 0 <= index < len(branches) or _digest(branches[index]) != receipt["source_branch_sha256"]
-                or branches[index].get("source_requirement_id") != original["requirement_id"]):
-            raise ValueError("AUTONOMOUS_NATIVE_SOURCE_DRIFT: " + bid)
-        projected = _projection(original, index, branches[index])
-        if projected is None:
-            raise ValueError("AUTONOMOUS_NATIVE_PROJECTION_DRIFT: " + bid)
-        auto, action, identity, restore = projected
-        current, native = rows.get(bid, {}), rows.get(identity, {})
-        if (receipt["break_behavior_id"] != identity or receipt["restore_substrate"] != restore
-                or current.get("intent") != auto or current.get("effects") != auto
-                or native.get("intent") != action or native.get("effects") != action
-                or native.get("trigger") != "Player breaks the placed block instance."
+        catalogue = source_catalogue(plan.structured_sections, original["requirement_id"])
+        if (receipt.get("schema") != SCHEMA or original["behavior_id"] != bid
+                or digest(original) != receipt["original_sha256"]
+                or digest(catalogue) != receipt["source_sha256"]):
+            raise ValueError("SOURCE_OPERATION_PROVENANCE_DRIFT: " + bid)
+        retained, native, identity, restore = project(original, catalogue, receipt["decision"])
+        current, action = rows.get(bid, {}), rows.get(identity, {})
+        if (identity != receipt["break_behavior_id"] or restore != receipt["restore_substrate"]
+                or current.get("intent") != retained or current.get("effects") != retained
+                or action.get("intent") != native or action.get("effects") != native
+                or action.get("trigger") != "Player breaks the placed block instance."
                 or any(r.get("requirement_id") != original["requirement_id"]
-                       or r.get("source_quote") != original["source_quote"] for r in (current, native))
-                or native.get("state_writes")
-                or not set(original.get("state_reads", ())) <= set(current.get("state_reads", ()))
+                       or r.get("source_quote") != original["source_quote"] for r in (current, action))
+                or action.get("state_writes")
                 or not set(original.get("state_writes", ())) <= set(current.get("state_writes", ()))
-                or not set(original.get("state_reads", ())).union(original.get("state_writes", ())) <= set(native.get("state_reads", ()))
-                or set(native.get("runtime_state_writes", ())) !=
-                    ({"player.inventory", "block.state"} if restore else {"player.inventory"})):
-            raise ValueError("AUTONOMOUS_NATIVE_EXECUTION_DRIFT: " + bid)
+                or not set(original.get("state_reads", ())) <= set(current.get("state_reads", ()))
+                or not set(original.get("state_reads", ())).union(original.get("state_writes", ())) <= set(action.get("state_reads", ()))
+                or set(action.get("runtime_state_writes", ())) !=
+                    ({"player.inventory", "block.state"} if restore else {"player.inventory"})
+                or (action.get("event_binding") and action["event_binding"] != AFTER)):
+            raise ValueError("SOURCE_OPERATION_EXECUTION_DRIFT: " + bid)
 
 
-def partition_autonomous_breaks(plan):
-    from .block_instance_day_cadence import daily_evidence
-    from .source_occurrence_integrity import occurrence_family
+def _author(router, original, catalogue, peers, declarations, event):
+    from .fixed_template_generation import generate_fixed_template_value
+    schema = decision_schema(original["effects"], catalogue)
+    # This fixed compiler task never changes with the user's vocabulary,
+    # entity identifiers, language, or the previous failure's prompt.
+    context = {"operation": original, "effect_tokens": list(enumerate(tokens(original["effects"]))),
+               "source_fields": {ref: list(enumerate(tokens(value))) for ref, value in catalogue.items()},
+               "same_requirement_operations": peers, "state_declarations": declarations,
+               "available_native_event": event,
+               "backends": {
+                   RETAIN: "One existing occurrence suffices; no independent removed-instance output.",
+                   GRANT: "Independent completed block removal, detached state read, player inventory output.",
+                   RESTORE: "Same, plus restore the underlying substrate of an approved above-target placement."}}
+    return generate_fixed_template_value(router, "planner", (
+        {"role": "system", "content": (
+            "Compile the existing operation into the supplied execution ports. "
+            "Retain unless the approved source requires an independent removed-instance player output "
+            "and no sibling already owns that output. Resolve contradictory generated descriptions "
+            "from the approved source, not vocabulary or examples. For a split, assign every effect "
+            "token in order to original, native, or both (shared guards); each end is exclusive. "
+            "Do not drop conditions, negations, quantities or effects. Select exact source-field "
+            "token spans establishing the native activation and output, plus relevant conditions. "
+            "Choose the substrate backend only when the approved source calls for it. "
+            "The host owns callback, storage, actor and transaction code. No Java or new text.")},
+        {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+    ), response_schema=schema, enable_tools=False,
+        description="Compile source effect intervals into executable event ports")
 
+
+def partition_autonomous_breaks(plan, router=None, *, author=None):
+    """Resolve every eligible stateful operation against actual native ports.
+
+    A source with no independent removed-instance operation is retained.
+    No text pattern, named gameplay subject or daily timing is a split gate.
+    """
     validate_partitions(plan)
+    preflight = getattr(router, "_mmm_callback_abi_preflight", None) or {}
+    event = detached_event(preflight.get("events", ()))
+    if event is None:
+        return plan
     scope = deepcopy(plan.request_scope)
-    rows = scope.get("behavior_requirements", [])
+    rows = _rows(scope)
     receipts = scope.setdefault(KEY, {})
-    branches = plan.structured_sections.get("algorithm", {}).get("specification", {}).get("branches", ())
+    decisions = scope.setdefault(DECISIONS, {})
     variables = {v["name"]: v for v in plan.structured_sections.get("state_model", {}).get(
         "specification", {}).get("variables", ())}
-    claimed = {r.get("behavior_id") for r in scope.get("source_ui_behavior_plan", {}).values()}
-    affected, retired, additions = set(), set(), []
-    for row in rows:
-        bid, rid = row["behavior_id"], row["requirement_id"]
-        if (bid in claimed or bid in receipts or not daily_evidence(row)
-                or row.get("runtime_state_writes") or rid in affected):
+    attached = {r.get("behavior_id") for r in scope.get("source_ui_behavior_plan", {}).values()}
+    synthetic = {r["break_behavior_id"] for r in receipts.values()}
+    from .source_occurrence_integrity import occurrence_family
+    affected, retired = set(), set()
+    for bid, row in list(rows.items()):
+        if (bid in attached or bid in receipts or bid in synthetic
+                or row.get("source_status", "grounded") != "grounded"
+                or row.get("event_binding") or row.get("source_site_ref")
+                or row.get("runtime_state_writes") or occurrence_family(row) is not None
+                or not any(variables.get(name, {}).get("owner") == "block"
+                           for name in row.get("state_writes", ()))):
             continue
-        if any(other["requirement_id"] == rid and occurrence_family(other) == "block_break"
-               for other in rows):
+        rid = row["requirement_id"]
+        catalogue = source_catalogue(plan.structured_sections, rid)
+        if not catalogue or len(tokens(row["effects"])) < 2:
             continue
-        witnesses = [(i, branch) for i, branch in enumerate(branches)
-                     if branch.get("source_requirement_id") == rid and break_branch(branch)]
-        if len(witnesses) != 1 or not any(variables.get(name, {}).get("owner") == "block"
-                                        for name in row.get("state_writes", ())):
-            continue
-        index, branch = witnesses[0]
-        projected = _projection(row, index, branch)
+        peers = [r for other, r in rows.items() if other != bid and r["requirement_id"] == rid]
+        original = deepcopy(row)
+        key = digest([SCHEMA, original, catalogue, peers, variables, event])
+        prior = decisions.get(bid)
+        if prior and prior["input_sha256"] == key:
+            decision = prior["decision"]
+        else:
+            decision = (author or _author)(router, original, catalogue, peers, variables, event)
+        projected = project(original, catalogue, decision)
+        decisions[bid] = {"input_sha256": key, "decision": decision}
         if projected is None:
             continue
-        auto, action, identity, restore = projected
-        if any(other["behavior_id"] == identity for other in rows):
-            raise ValueError("AUTONOMOUS_NATIVE_ID_COLLISION")
-        original = deepcopy(row)
-        row["intent"] = row["effects"] = auto
-        # Only the activation's later physical effects changed. The exact
-        # prior physical sampling family is still authoritative if its
-        # old receipt matches the original operation bytes.
-        from .block_instance_sampling_plan import receipt_matches, receipt_blocks, _group_receipt, _receipt
-        sampling = scope.get("block_instance_sampling", {})
-        prior = sampling.get(bid)
-        if prior is not None:
-            if receipt_matches(original, prior):
-                sampling[bid] = (_group_receipt(row, receipt_blocks(prior)) if "blocks" in prior
-                                 else _receipt(row, prior["block"]))
-            else:
-                sampling.pop(bid, None)
-        reads = list(dict.fromkeys([*original.get("state_reads", ()),
-                                    *original.get("state_writes", ())]))
-        additions.append({
-            "behavior_id": identity, "requirement_id": rid, "source_quote": original["source_quote"],
-            "intent": action, "trigger": "Player breaks the placed block instance.",
-            "effects": action, "source_status": "grounded",
+        retained, native, identity, restore = projected
+        if identity in rows:
+            raise ValueError("SOURCE_OPERATION_ID_COLLISION")
+        row["intent"] = row["effects"] = retained
+        _rebind_sampling(scope, original, row)
+        reads = list(dict.fromkeys([*original.get("state_reads", ()), *original.get("state_writes", ())]))
+        rows[identity] = {"behavior_id": identity, "requirement_id": rid,
+            "source_quote": original["source_quote"], "intent": native, "effects": native,
+            "trigger": "Player breaks the placed block instance.", "source_status": "grounded",
             "state_reads": reads, "state_writes": [],
-            "runtime_state_writes": ["player.inventory"] + (["block.state"] if restore else [])})
-        receipts[bid] = {"original_behavior": original, "original_sha256": _digest(original),
-                         "source_branch_index": index, "source_branch_sha256": _digest(branch),
-                         "break_behavior_id": identity, "restore_substrate": restore}
-        affected.add(rid)
+            "runtime_state_writes": ["player.inventory"] + (["block.state"] if restore else [])}
+        receipts[bid] = {"schema": SCHEMA, "original_behavior": original,
+                         "original_sha256": digest(original), "source_sha256": digest(catalogue),
+                         "decision": decision, "break_behavior_id": identity,
+                         "restore_substrate": restore}
         retired.add(bid)
-    if not additions:
+        affected.add(rid)
+    scope["behavior_requirements"] = list(rows.values())
+    _retire(scope, retired, affected)
+    if scope == plan.request_scope:
         return plan
-    rows.extend(additions)
-    for key in ("native_inventory_transaction_contracts",
-                "behavior_execution_owners", "clock_behavior_delegations"):
-        table = scope.get(key, {})
-        if isinstance(table, dict):
-            for identity in retired:
-                table.pop(identity, None)
-    for rid in affected:
-        scope.get("placed_instance_state_contracts", {}).pop(rid, None)
     result = replace(plan, request_scope=scope)
     validate_partitions(result)
     return result
