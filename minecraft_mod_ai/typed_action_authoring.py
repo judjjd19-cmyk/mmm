@@ -329,11 +329,16 @@ def action_metadata_schema():
                     "choices": token_budgeted_array(token_budgeted_text({"type": "string"})),
                 }
             )
+        required = list(fields)
+        if kind == "string":
+            # Host-derived collection transport is an optional string ABI
+            # annotation. Scalar action contracts retain their exact shape.
+            fields["encoding"] = {"const": "selection_tokens"}
         branches.append(
             {
                 "type": "object",
                 "properties": fields,
-                "required": list(fields),
+                "required": required,
                 "additionalProperties": False,
             }
         )
@@ -508,7 +513,30 @@ def _selected_action_arguments(record):
         # The host's partition binds this exact submitted operand before
         # authoring. An older empty input form cannot erase the selection.
         named.append(receipt["input"])
+    if receipt.get("part") == "submit":
+        from .source_open_submit_clauses import client_receive_operands
+        named.extend(row["name"] for row in client_receive_operands(receipt.get("submission")))
     return list(dict.fromkeys(named))
+
+
+def _received_selection_fields(record):
+    from .source_open_submit_clauses import client_receive_operands
+    receipt = record.get("source_interaction_partition") or {}
+    if receipt.get("part") != "submit":
+        return []
+    operands = client_receive_operands(receipt.get("submission"))
+    result = []
+    for operand in operands:
+        name = operand["name"]
+        # A selected identifier or explicit collection is transported as
+        # text, not an inferred numeric index or arbitrary client object.
+        if operand["collection"] or name.lower().endswith("_id") or name.endswith("Id"):
+            field = {"name": name, "type": "string", "label": name.replace("_", " "),
+                     "max_length": default_action_text_capacity(len(operands)), "choices": []}
+            if operand["collection"]:
+                field["encoding"] = "selection_tokens"
+            result.append(field)
+    return result
 
 
 def _author_named_action_inputs(ask, names, state_context, *, client_input=False):
@@ -629,6 +657,11 @@ def _action_metadata_needs_reconciliation(record, sections):
         return False
     metadata = validate_action_metadata(raw)
     declared = {field["name"]: field["type"] for field in metadata["inputs"]}
+    fields = {field["name"]: field for field in metadata["inputs"]}
+    if any(fields.get(field["name"], {}).get("type") != field["type"]
+           or fields.get(field["name"], {}).get("encoding") != field.get("encoding")
+           for field in _received_selection_fields(record)):
+        return True
     sourced = _verified_action_source_inputs(record, sections)
     if sourced is not None and any(
             declared.get(field["name"]) != field["type"] for field in sourced):
@@ -645,6 +678,9 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
     # The existing action's text is source context, not executable syntax.
     # Preserve it; the actual input ABI and generated body own admission.
     saved_action = record.get("server_action")
+    received = _received_selection_fields(record)
+    if received and isinstance(saved_action, str):
+        saved_action = {"intent": saved_action, "inputs": []}
     selected = _selected_action_arguments(record)
     signature_operands = _call_style_action_arguments(record)
     state_context = {}
@@ -656,6 +692,15 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
     if isinstance(saved_action, Mapping):
         saved_action = validate_action_metadata(saved_action)
         inputs = deepcopy(saved_action["inputs"])
+        # Source-owned collection operands must survive an old empty or
+        # scalar-only draft. The codec is fixed by the host, not the model.
+        for field in received:
+            previous = next((i for i, row in enumerate(inputs) if row["name"] == field["name"]), None)
+            if previous is None:
+                inputs.append(field)
+            elif (inputs[previous]["type"] != field["type"]
+                  or inputs[previous].get("encoding") != field.get("encoding")):
+                inputs[previous] = field
         names = {row["name"]: row for row in inputs}
 
         # Existing approved bounds and labels are retained. Missing fields

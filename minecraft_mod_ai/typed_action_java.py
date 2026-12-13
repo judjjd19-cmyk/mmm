@@ -39,7 +39,10 @@ def _validate_input(row, raw):
     if row["choices"]:
         choices = ", ".join(_lit(c) for c in row["choices"])
         result.append(f"if (!java.util.List.of({choices}).contains(text_{name})) {error}")
-    result.append(f"normalized.put({_lit(name)}, text_{name});")
+    if row.get("encoding") == "selection_tokens":
+        result.append(f"normalized.put({_lit(name)}, String.join(\",\", selectionTokens(text_{name})));")
+    else:
+        result.append(f"normalized.put({_lit(name)}, text_{name});")
     return result
 
 
@@ -139,6 +142,23 @@ public final class AuthoredActions {{
     public static int submitEncoded(String action, Object actor, java.util.List<String> tokens) {{
         try {{ return invokeEncoded(action, actor, tokens); }}
         catch (IllegalArgumentException rejected) {{ return 0; }}
+    }}
+
+    // Explicit source-owned collection input; one bounded command token
+    // carries an ordered list of identifiers or inventory slot indices.
+    // Preserve duplicates (e.g. quantities). The action must still resolve
+    // every selection against authoritative server-owned data.
+    public static java.util.List<String> selectionTokens(String text) {{
+        if (text == null || text.isBlank() || text.length() > 8192)
+            throw new IllegalArgumentException("invalid selection list");
+        var result = new java.util.ArrayList<String>();
+        for (String raw : text.split(",", -1)) {{
+            String token = raw.trim();
+            if (!token.matches("[A-Za-z0-9_./:-]{{1,256}}") || result.size() >= 256)
+                throw new IllegalArgumentException("invalid selection token");
+            result.add(token);
+        }}
+        return java.util.List.copyOf(result);
     }}
 
     private static boolean parseBoolean(String text) {{

@@ -20,6 +20,8 @@ def render_action_client_java(plan, *, package, mod_id, minecraft_version):
         for row in action["inputs"]:
             kind = row["type"]
             label = row["label"]
+            if row.get("encoding") == "selection_tokens":
+                label += " (comma-separated selections)"
             if kind in {"int", "long", "double"}:
                 label += f" ({row['minimum']} .. {row['maximum']})"
                 initial = str(row["minimum"])

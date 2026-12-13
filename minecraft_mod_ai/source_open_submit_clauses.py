@@ -57,6 +57,80 @@ def explicit_selection_operand(activation):
     return "selected_" + noun + "_id"
 
 
+# A receive boundary is an independent client submission even when the
+# worksheet describes the player's confirmation only on the server side.
+# Require the literal client source and a leading receive clause; no
+# guessing from feedback text or an incidental reference to a packet.
+_CLIENT_RECEIVE = re.compile(
+    r"^\s*(?P<activation>(?:on|upon|after)\s+(?:receiving|receipt\s+of)\s+"
+    r"(?P<operands>[^,;.!?\n]{1,200})\s+from\s+(?:the\s+)?client)\s*[,;:]\s+", re.I)
+_CLIENT_RECEIVE_ONLY = re.compile(
+    r"^\s*(?:on|upon|after)\s+(?:receiving|receipt\s+of)\s+"
+    r"(?P<operands>[^,;.!?\n]{1,200})\s+from\s+(?:the\s+)?client\s*$", re.I)
+_OPEN_ALTERNATIVE = re.compile(
+    r",\s*(?=(?:or|and)\s+(?:executes?|runs?|uses?)\b)", re.I)
+
+
+def client_receive_operands(activation):
+    """Recover exact named scalar/collection operands of a client receipt.
+
+    Only explicit identifiers and explicitly named arrays/lists qualify.
+    An array keeps its own input port. It cannot be silently replaced by
+    the first selected identifier or by a scalar supplied by the server.
+    """
+    match = _CLIENT_RECEIVE_ONLY.fullmatch(str(activation or ""))
+    if not match:
+        return []
+    parts = re.split(r"\s+and\s+", match["operands"], flags=re.I)
+    result = []
+    for part in parts:
+        name = re.sub(r"^(?:(?:the|a|an|selected|chosen)\s+)+", "", part.strip(), flags=re.I)
+        collection = bool(re.search(r"(?:\[\]|\b(?:array|list))$", name, re.I))
+        if collection:
+            name = re.sub(r"\[\]$", "_array", name)
+            name = re.sub(r"\s+", "_", name)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name):
+            return []
+        # Plain prose cannot invent a scalar identity. Require an explicit
+        # identifier, or a named collection whose words define its port.
+        if not collection and "_" not in name and not any(c.isupper() for c in name[1:]):
+            return []
+        result.append({"name": name, "collection": collection})
+    if not result or len({row["name"] for row in result}) != len(result):
+        return []
+    return result
+
+
+def _received_submission_partition(trigger, intent, occurrence_family):
+    boundary = _CLIENT_RECEIVE.match(intent)
+    if boundary is None or not client_receive_operands(boundary["activation"]):
+        return None
+    if _CLIENT_RECEIVE.search(intent[boundary.end():]):
+        return None
+    # A command alternative may describe the screen explicitly when the
+    # physical activation is the first clause. Keep the entire original
+    # opening/alternative/refresh text as source evidence, not a second
+    # copy of the submitted mutation.
+    cut = _OPEN_BOUNDARY.search(trigger) or _OPEN_ALTERNATIVE.search(trigger)
+    if cut is None:
+        return None
+    native = trigger[:cut.start()].strip()
+    presentation = trigger[cut.end():].strip()
+    after = intent[boundary.end():].strip()
+    if (not occurrence_family(native) or not _surface(presentation)
+            or not _OPEN.search(presentation) or not after
+            or _MUTATION.search(native)):
+        return None
+    return {"clauses": {"0": native, "1": presentation, "2": boundary["activation"]},
+            "opening_effect": (
+                "The following opening, alternate activation and presentation clauses "
+                "are original source obligations. Execute only the physical opening at "
+                "this native callback; independent command/refresh clauses retain their "
+                "own activation and must not execute the submitted transaction.\n" + trigger),
+            "submission_effect": after,
+            "received_operands": client_receive_operands(boundary["activation"])}
+
+
 def effect_partition(record, occurrence_family):
     """Admit an exact source boundary across trigger and effect records.
 
@@ -68,6 +142,9 @@ def effect_partition(record, occurrence_family):
     trigger = str(record.get("trigger") or "").strip()
     if not isinstance(intent, str) or not occurrence_family(trigger):
         return None
+    received = _received_submission_partition(trigger, intent, occurrence_family)
+    if received is not None:
+        return received
     opening = _OPEN_BOUNDARY.search(trigger)
     if opening is None:
         return None

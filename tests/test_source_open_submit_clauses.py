@@ -87,3 +87,38 @@ def test_modern_block_use_abi_has_distinct_item_port():
              "parameters": [*common, hit]}
     assert not inspected_event_matches_original(b, empty)
     assert inspected_event_matches_original({"trigger": "Player right-clicks a terminal block"}, empty)
+
+
+def test_server_receive_boundary_preserves_every_client_operand():
+    from minecraft_mod_ai.source_open_submit_clauses import client_receive_operands
+    from minecraft_mod_ai.typed_action_authoring import _received_selection_fields
+    row = {
+        "source_requirement_id": "feature",
+        "trigger": ("Player right-clicks a placed device block while holding a component, "
+                    "or executes /command:open_device to force-open the DeviceScreen. "
+                    "The UI refreshes automatically when the device changes."),
+        "server_action": {"intent": (
+            "On receiving the selected entry_id and inventory slot array from the client, "
+            "the server checks every selection and consumes input only after validation. "
+            "On failure restore the original inventory."), "inputs": []},
+        "client_feedback": "Show the real outcome.",
+    }
+    clauses, native, opening, submit = partition_candidates(row)
+    assert (native, opening, submit) == (["0"], ["1"], ["2"])
+    parts = apply_partition(row, {"decision": "partition", "native": "0",
+                                  "opening": "1", "submission": "2", "input": ""})
+    assert occurrence_family(parts[0]) == "block_use"
+    assert occurrence_family(parts[1]) is None
+    assert "consumes input" not in parts[0]["server_action"]["intent"]
+    assert "consumes input" in parts[1]["server_action"]["intent"]
+    assert "open_device" in parts[0]["server_action"]["intent"]
+    assert "refreshes automatically" in parts[0]["server_action"]["intent"]
+    assert _selected_action_arguments(parts[1]) == ["entry_id", "inventory_slot_array"]
+    fields = _received_selection_fields(parts[1])
+    assert fields[0]["type"] == "string"
+    assert fields[1]["type"] == "string" and fields[1]["encoding"] == "selection_tokens"
+    validate_partition_rows(parts)
+    assert client_receive_operands("On receiving an unknown phrase from the client") == []
+    broken = deepcopy(row)
+    broken["server_action"]["intent"] = "The server consumes input. " + row["server_action"]["intent"]
+    assert effect_partition(broken, occurrence_family) is None

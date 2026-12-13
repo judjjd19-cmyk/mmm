@@ -68,6 +68,10 @@ def validate_action_contract(raw, *, parameters=None):
         elif kind == "string":
             fields |= {"max_length", "choices"}
             length, choices = row.get("max_length"), row.get("choices")
+            if "encoding" in row:
+                fields.add("encoding")
+                if row["encoding"] != "selection_tokens" or choices != [] or not length:
+                    raise ValueError("ACTION_SELECTION_ENCODING_INVALID")
             if type(length) is not int or not 0 <= length <= MAX_ACTION_INPUT_LENGTH:
                 raise ValueError("ACTION_INPUT_STRING_BOUND_INVALID")
             if (not isinstance(choices, list)

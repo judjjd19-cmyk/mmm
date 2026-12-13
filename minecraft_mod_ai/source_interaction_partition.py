@@ -91,7 +91,7 @@ def apply_partition(record, decision):
     available = _inputs(clauses[s])
     if selected != "" and selected not in available:
         raise ValueError("INTERACTION_PARTITION_INPUT_UNGROUNDED")
-    if split is not None and available:
+    if split is not None and available and not split.get("received_operands"):
         if selected == "" and len(available) == 1:
             selected = available[0]
         if selected not in available:
@@ -184,7 +184,7 @@ def partition_interactions(router, sections, identifiers, *, budget=None):
         split = effect_partition(row, occurrence_family)
         if split is not None and clauses == split["clauses"]:
             # Unique source coordinates own this split, not another model choice.
-            names = _inputs(clauses["2"])
+            names = [] if split.get("received_operands") else _inputs(clauses["2"])
             if len(names) > 1:
                 raise ValueError("INTERACTION_PARTITION_SELECTION_INPUT_AMBIGUOUS")
             choice = {"decision": "partition", "native": "0", "opening": "1",
