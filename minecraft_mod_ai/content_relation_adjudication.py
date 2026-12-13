@@ -95,13 +95,43 @@ def _admitted_relation_edges(schema, result, choices, candidates, physical_host_
     return list(output.values())
 
 
-def _relation_page_requires_split(candidates, selector_context, schema):
+def _relation_page_requires_split(router, candidates, selector_context, schema):
+    """Pack complete pair-local evidence within the actual planner slot.
+
+    A fixed 16 kB character page duplicated nearly identical context once
+    per edge in large catalogues. The model's effective context and the
+    finite response schema jointly own the page size. No candidate or
+    witness is pruned; typed context-pressure errors still bisect the page.
+    """
+    if len(candidates) <= 1:
+        return False
     from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
     from .model_output_atomicity_contract import effective_structured_output_token_ceiling
-    return len(candidates) > 1 and (
-        len(json.dumps(selector_context, ensure_ascii=False).encode("utf-8")) > 16000
-        or effective_structured_output_token_ceiling(schema, absolute_ceiling=None)
-            > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING)
+    from .model_context_budget import effective_context_tokens
+
+    output_tokens = effective_structured_output_token_ceiling(schema, absolute_ceiling=None)
+    if output_tokens > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+        return True
+    try:
+        config = router.registry.role(router.profile, "planner")
+        context_tokens = effective_context_tokens(config)
+        input_cap = int(getattr(config, "max_input_tokens", 0) or 0)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        context_tokens, input_cap = 0, 0
+    if context_tokens <= 0:
+        # Offline fixtures or legacy callers with no inspected slot budget.
+        return len(json.dumps(selector_context, ensure_ascii=False).encode("utf-8")) > 16000
+
+    # Reserve the complete response plus room for instructions/chat framing.
+    # Two bytes per estimated token is the existing conservative context
+    # packing convention; actual runtime pressure remains authoritative.
+    available = max(0, context_tokens - output_tokens - 2048)
+    if input_cap > 0:
+        available = min(available, input_cap)
+    # Include schema bytes conservatively for non-native decoder adapters.
+    wire_bytes = len(json.dumps({"context": selector_context, "schema": schema},
+                                ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return wire_bytes > 2 * available
 
 
 def _split_relation_page(router, template, normalized, candidates, entities, pair_contexts, progress, checkpoint):
@@ -209,7 +239,7 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     # context; no evidence is truncated or discarded by page splitting.
     selector_context = {"edge_adjudication": payload, "entities": entity_catalog,
                         "evidence_catalog": evidence_catalog, "design_context_catalog": context_catalog}
-    if _relation_page_requires_split(candidates, selector_context, schema):
+    if _relation_page_requires_split(router, candidates, selector_context, schema):
         return _split_relation_page(router, template, normalized, candidates, entities,
                                     pair_contexts, progress, checkpoint)
     try:
