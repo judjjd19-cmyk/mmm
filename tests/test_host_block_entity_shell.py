@@ -76,6 +76,46 @@ def test_full_canonical_leaf_never_invokes_model():
     assert result["block_entity_registry_receipt"]["content_sha256"].startswith("sha256:")
 
 
+@pytest.mark.parametrize("hosts", ["device", ("first_device", "second_device")])
+def test_bound_block_entity_publication_uses_artifact_not_model_page_bound(hosts):
+    """Exercise the real host renderer through the same leaf entry as production."""
+    from minecraft_mod_ai.canonical_schema_compiler import CANONICAL_CODE_FRAGMENT_MAX_CHARS
+    from minecraft_mod_ai.execution_contract_policy import SOURCE_REPAIR_MAX_SOURCE_CHARS
+    from jsonschema import ValidationError
+
+    leaf = "minecraft/block_entity/registry"
+    inputs = _canonical_candidate_inputs(
+        None, canonical_leaf=leaf, mod_id="regression_module",
+        package_name="org.example.registry_regression",
+        package_path="org/example/registry_regression", subject="storage_device_entity",
+        minecraft_version="26.2", context_id="ctx",
+        bound_block_subject=hosts,
+    )
+    inp, out = compile_leaf_schemas(leaf)
+    spec = inputs["block_entity_registry_input"]
+
+    class Authority:
+        def validate_input(self, _, obj):
+            Draft202012Validator(inp).validate(obj)
+
+        def validate_output(self, _, obj):
+            Draft202012Validator(out).validate(obj)
+
+    result = generate_canonical_leaf(
+        inputs, leaf_id=leaf, router=None, authority=SimpleNamespace(types=Authority()))
+    source = result["block_entity_registry_artifact"]
+    assert source == render_template({"render": spec["render_mold"]}, {})
+    assert SOURCE_REPAIR_MAX_SOURCE_CHARS == 16_384
+    assert len(source) > SOURCE_REPAIR_MAX_SOURCE_CHARS
+    assert spec["output_schema"]["maxLength"] == CANONICAL_CODE_FRAGMENT_MAX_CHARS
+    assert out["properties"]["block_entity_registry_artifact"]["maxLength"] == CANONICAL_CODE_FRAGMENT_MAX_CHARS
+    for invalid in (source.replace("package org.example.registry_regression.generated;",
+                                   "package wrong;", 1),
+                    source + " " * CANONICAL_CODE_FRAGMENT_MAX_CHARS):
+        with pytest.raises(ValidationError):
+            Draft202012Validator(spec["output_schema"]).validate(invalid)
+
+
 def test_fabric_main_entrypoints_are_atomic_idempotent_and_preserve_scaffold(tmp_path):
     root = tmp_path / "mod"
     metadata = root / "src/main/resources/fabric.mod.json"

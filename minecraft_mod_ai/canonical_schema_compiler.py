@@ -10,6 +10,16 @@ from .task_template_catalog import load_template
 HASH = {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
 TEXT = {"type": "string", "minLength": 1}
 
+# Storage/publication contract for a complete artifact, NOT a model response
+# or a single source-edit operation. Both the leaf specification and the
+# code_fragment port must derive their bound from this same authority.
+CANONICAL_CODE_FRAGMENT_MAX_CHARS = 262_144
+
+
+def code_fragment_schema():
+    return {"type": "string", "minLength": 1,
+            "maxLength": CANONICAL_CODE_FRAGMENT_MAX_CHARS}
+
 
 def canonical_leaves() -> tuple[str, ...]:
     from .structural_routing_contract import CANONICAL_ARTIFACT_KINDS
@@ -55,7 +65,7 @@ def compile_leaf_schemas(leaf: str) -> tuple[dict, dict]:
     types = {
         "identifier": {"type": "string", "pattern": r"^[a-z0-9_.-]+:[a-z0-9_./-]+$"},
         "specification": specification, "receipt": receipt,
-        "code_fragment": {"type": "string", "minLength": 1, "maxLength": 262144},
+        "code_fragment": code_fragment_schema(),
     }
     result = []
     for direction in ("inputs", "outputs"):

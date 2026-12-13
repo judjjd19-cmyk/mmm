@@ -38,7 +38,16 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
             from .canonical_resource_contract import bind_resource_schema
 
             schema = bind_resource_schema(schema, resource_context)
-        if schema.get("type") == "string" and schema.get(SCHEMA_STRING_CLASS_KEY) == STRING_CLASS_SOURCE:
+        source_slot = (schema.get("type") == "string"
+                       and schema.get(SCHEMA_STRING_CLASS_KEY) == STRING_CLASS_SOURCE)
+        if source_slot and spec.get("language") == "java":
+            # compose() returns an assembled compilation unit. It has its own
+            # bounded member-action schemas; no whole-unit schema is sent to
+            # the model. Keep slot and artifact validation at publication.
+            from jsonschema import Draft202012Validator
+            Draft202012Validator.check_schema(schema)
+            continue
+        if source_slot:
             # Package/class/lifecycle regexes are host proof obligations, not
             # llama.cpp grammar. Keep the persisted contract intact and check
             # the returned slot against it before rendering or publication.

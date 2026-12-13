@@ -14,7 +14,6 @@ from .implementation_fact import ImplementationFact
 from .execution_contract_policy import (
     SCHEMA_CONTRACT_PROFILE_KEY,
     SCHEMA_STRING_CLASS_KEY,
-    SOURCE_REPAIR_MAX_SOURCE_CHARS,
     SOURCE_REPAIR_SCHEMA_PROFILE,
     STRING_CLASS_SOURCE,
 )
@@ -332,11 +331,14 @@ def _canonical_candidate_inputs(
         f"Minecraft {minecraft_version}. Preserve the supplied gameplay "
         "requirement and verified bindings; do not invent unrelated systems. "
     )
-    output_schema = {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": SOURCE_REPAIR_MAX_SOURCE_CHARS,
-        "pattern": source_pattern,
+    from .canonical_schema_compiler import code_fragment_schema
+
+    # This value is a COMPLETE Java compilation unit, assembled by the host
+    # from a render mold or independently admitted member actions. It never
+    # crosses the single-response source-repair transport boundary.
+    output_schema = {**code_fragment_schema(), "pattern": source_pattern}
+    assembly_slot_schema = {
+        **output_schema,
         SCHEMA_CONTRACT_PROFILE_KEY: SOURCE_REPAIR_SCHEMA_PROFILE,
         SCHEMA_STRING_CLASS_KEY: STRING_CLASS_SOURCE,
     }
@@ -392,7 +394,7 @@ def _canonical_candidate_inputs(
                     f"Minecraft {minecraft_version}. Preserve the supplied gameplay "
                     "requirement and verified bindings; do not invent unrelated systems."
                 ),
-                "schema": output_schema,
+                "schema": assembly_slot_schema,
             }
         ],
         "java_filename": class_name + ".java",
