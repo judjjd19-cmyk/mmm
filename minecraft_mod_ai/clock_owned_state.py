@@ -107,6 +107,54 @@ def _evidence(sections, variable):
     return result
 
 
+def _missing_producer_evidence(sections, variable):
+    """Stable, exact approved dependency records for an existing server enum.
+
+    A derived server value need not have its own persistence declaration.
+    Its owner can reconstruct it from persisted world time. This is a
+    candidate catalog, not proof that an arbitrary enum follows a clock.
+    """
+    if variable.get("owner") != "server" or not _finite_values(variable):
+        return None
+    if _mutations(sections, variable) != []:
+        return None
+    pattern = _name_pattern(variable["name"])
+    owned_records = {}
+    direct_owners = set()
+    for section, concerns in (
+        ("algorithm", ("steps", "branches", "formulae", "iterations")),
+        ("integration", ("responsibilities", "module_interfaces", "entry_points")),
+        ("behavior_contract", ("ordering_and_timing", "outputs", "entry_conditions")),
+        ("resources_and_ui", ("registries", "data_resources")),
+    ):
+        specification = sections.get(section, {}).get("specification", {})
+        for concern in concerns:
+            for index, record in enumerate(specification.get(concern, ())):
+                if not isinstance(record, dict) or not record.get("source_requirement_id"):
+                    continue
+                ref = f"{section}.{concern}[{index}]"
+                owned_records[ref] = record
+                if re.search(pattern, json.dumps(record, ensure_ascii=False)):
+                    direct_owners.add(record["source_requirement_id"])
+    records = {ref: deepcopy(record) for ref, record in owned_records.items()
+               if record["source_requirement_id"] in direct_owners}
+    # There must be an approved inter-module dependency to resolve, not
+    # merely a finite default and consumers in a generated graph.
+    if not any(ref.startswith(("integration.responsibilities[", "integration.module_interfaces["))
+               for ref in records):
+        return None
+    return {"kind": "missing_server_state_producer", "records": records}
+
+
+def _policy_evidence(sections, original, policy):
+    if policy.get("evidence", {}).get("kind") == "missing_server_state_producer":
+        evidence = _missing_producer_evidence(sections, original)
+        if evidence is None or policy.get("producer_witness_ref") not in evidence["records"]:
+            return None
+        return evidence
+    return _evidence(sections, original)
+
+
 def _read_member(symbols, owner, name, returns, *, static=False, field=False):
     """Require a uniquely inspected, public zero-argument member."""
     if symbols.get(owner, {}).get("kind") not in {"CLASS", "INTERFACE"}:
@@ -241,7 +289,7 @@ def validate_policies(policies, sections, *, inventory=None):
         raise ValueError("CLOCK_STATE_POLICIES_INVALID")
     for name, policy in policies.items():
         original = _policy_shape(policy, variables.get(name, {}))
-        evidence = _evidence(sections, original)
+        evidence = _policy_evidence(sections, original, policy)
         if evidence is None or policy.get("evidence") != evidence or policy.get("evidence_sha256") != _digest(evidence):
             raise ValueError("CLOCK_STATE_PERSISTENCE_AUTHORITY_DRIFT")
         if _mutations(sections, variables[name]) != []:
@@ -301,6 +349,9 @@ def validate_clock_state_writers(plan):
 
 
 def _approved_clock_writer(row, evidence):
+    if evidence.get("kind") == "missing_server_state_producer":
+        # This path creates a missing writer; it never absorbs another writer.
+        return False
     from .compound_runtime_interactions import sampled_clock_trigger
     if (row.get("requirement_id") != evidence["stored_record"]["source_requirement_id"]
             or row.get("source_status", "grounded") != "grounded"
@@ -384,7 +435,7 @@ def bind_clock_behavior_consumers(plan):
     return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
 
 
-def bind_clock_owned_state(router, plan, version):
+def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=False):
     """Reconcile the owner and retire contradictory drafts transactionally."""
     if version != "26.2":
         return plan
@@ -402,8 +453,11 @@ def bind_clock_owned_state(router, plan, version):
             continue
         values = _finite_values(variable)
         evidence = _evidence(sections, variable) if values else None
+        if evidence is None and resolve_missing_producers and values:
+            evidence = _missing_producer_evidence(sections, variable)
         if evidence is None:
             continue
+        missing_producer = evidence.get("kind") == "missing_server_state_producer"
         aliases = _aliases(variable)
         if _typed_mentions(plan.typed_plan_ir, aliases):
             continue
@@ -415,14 +469,21 @@ def bind_clock_owned_state(router, plan, version):
         # Only the exact approved autonomous occurrence can delegate its
         # derived clock write. All independently authored writers retain
         # authority and prevent the clock-only backend.
+        if missing_producer and (writers or not any(
+                r.get("source_status", "grounded") == "grounded"
+                and aliases.intersection((*r.get("state_reads", ()),
+                                          *r.get("runtime_state_reads", ()))) for r in uses)):
+            continue
         if any(not _approved_clock_writer(r, evidence) for r in writers):
             continue
         retire = _mutations(sections, variable)
         if retire is None:
             continue
+        owner_ids = ({record["source_requirement_id"] for record in evidence["records"].values()}
+                     if missing_producer else {evidence["stored_record"]["source_requirement_id"]})
         requirements = [r for r in scope.get("requirements", ())
-                        if r.get("requirement_id") == evidence["stored_record"]["source_requirement_id"]]
-        if len(requirements) != 1:
+                        if r.get("requirement_id") in owner_ids]
+        if not requirements or {r.get("requirement_id") for r in requirements} != owner_ids:
             continue
         abi = inspected_clock_abi(inventory)
         if abi is None:
@@ -434,7 +495,11 @@ def bind_clock_owned_state(router, plan, version):
             "phase_days": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 10000},
                            "minItems": len(values), "maxItems": len(values)}},
             "required": ["resolution", "phase_days"], "additionalProperties": False}
-        context = {"original_request": plan.requested_prompt, "requirement": requirements[0]["statement"],
+        if missing_producer:
+            schema["properties"]["producer_witness_ref"] = {"type": "string", "enum": list(evidence["records"])}
+            schema["required"].append("producer_witness_ref")
+        context = {"original_request": plan.requested_prompt, "requirement": (
+                       [r["statement"] for r in requirements] if missing_producer else requirements[0]["statement"]),
                    "variable": variable, "values_in_order": list(values), "persistence_evidence": evidence,
                    "original_behavior_uses": uses, "contradictory_mutations": retire,
                    "approved_timing": sections.get("behavior_contract", {}).get("specification", {}).get("ordering_and_timing", ()),
@@ -442,8 +507,16 @@ def bind_clock_owned_state(router, plan, version):
                    "approved_algorithm": sections.get("algorithm", {}).get("specification", {})}
         answer = router.generate_structured_data("planner", [
             {"role": "system", "content": (
-                "Resolve the exact named finite phase variable. The host proved a save-wide scalar "
-                "and an explicit dependency on the save's world clock. Select clock_owned ONLY "
+                ("Resolve the missing producer of this existing server enum. The host found actual "
+                 "consumers but no writer. Choose clock_owned only when the selected approved dependency "
+                 "record establishes the ordered repeating phase as a function of elapsed in-game world "
+                 "days. The chosen record must identify that dependency, not merely mention a consumer. "
+                 "If the value is static, manually chosen, random, or depends on another producer, "
+                 "choose keep_existing. Select the exact witness reference. "
+                 if missing_producer else
+                 "Resolve the exact named finite phase variable. The host proved a save-wide scalar "
+                 "and an explicit dependency on the save's world clock. ") +
+                "Select clock_owned ONLY "
                 "if elapsed world days determine this ordered repeating phase and the clock is "
                 "its sole authoritative writer. A mixed clock occurrence may delegate only the "
                 "clock-derived scalar assignment; keep its independent gameplay effects. "
@@ -461,6 +534,8 @@ def bind_clock_owned_state(router, plan, version):
                   "phase_days": list(answer["phase_days"]), "clock_abi": abi,
                   "evidence": evidence, "evidence_sha256": _digest(evidence),
                   "retired_mutations": retire, "runtime_verified": False}
+        if missing_producer:
+            policy["producer_witness_ref"] = answer["producer_witness_ref"]
         for item in reversed(retire):
             row = state[item["concern"]][item["index"]]
             if row["mutation"][item["offset"]] != item["assignment"]:

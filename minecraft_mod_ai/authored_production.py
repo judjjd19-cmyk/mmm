@@ -1260,6 +1260,12 @@ def compile_authored_design(
         plan = reconcile_cross_scope_state_dependencies(router, plan)
         from .source_behavior_presentation import author_behavior_execution_owners
         plan = author_behavior_execution_owners(router, plan, adapter=adapter)
+        # Resolve producer gaps only after canonical behavior accesses exist.
+        # A derived server enum may have consumers but no explicit saved field
+        # or writer. Route an approved clock dependency to the real lifecycle
+        # before freezing callback and state artifact contracts.
+        plan = bind_clock_owned_state(router, plan, adapter.minecraft_version,
+                                      resolve_missing_producers=True)
         # Project autonomous clock writes to the existing authoritative
         # lifecycle before computing the physical consumer's callback ABI.
         from .clock_owned_state import bind_clock_behavior_consumers
