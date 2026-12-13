@@ -1328,7 +1328,8 @@ def validate_typed_plan_generation_contract(
         from .typed_action_client import render_action_client_java
         files[f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"] = render_action_client_java(
             raw_plan, package=package_name, mod_id=mod_id,
-            minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True)
+            minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True,
+            views=config.get("typed_conversion_action_views", {}))
     from .source_action_open_transport import render_action_open_files
     files.update(render_action_open_files(
         raw_plan, config.get("typed_plan_structured_sections", {}),
@@ -1554,7 +1555,8 @@ def generate_typed_plan_module(
         _assert_host_owned_or_absent(root, action_client_path, marker="// MMM:TYPED_ACTION_CLIENT_OWNER")
         files[action_client_path] = render_action_client_java(
             raw_plan, package=package_name, mod_id=info.mod_id,
-            minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True)
+            minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True,
+            views=config.get("typed_conversion_action_views", {}))
     else:
         # Retire all three owners together. Retained callers must compile
         # but cannot dispatch any removed action through an obsolete codec.

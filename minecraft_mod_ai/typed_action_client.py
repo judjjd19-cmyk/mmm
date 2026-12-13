@@ -6,7 +6,7 @@ from .typed_action_contract import action_bindings
 from .typed_action_java import _lit
 
 
-def render_action_client_java(plan, *, package, mod_id, minecraft_version, packet_transport=False):
+def render_action_client_java(plan, *, package, mod_id, minecraft_version, packet_transport=False, views=None):
     if str(minecraft_version) != "26.2":
         raise ValueError(
             "ACTION_CLIENT_TARGET_UNSUPPORTED: requires checked Minecraft 26.2 GUI ABI"
@@ -264,6 +264,10 @@ public final class AuthoredActionsClient implements ClientModInitializer {{
 
     if packet_transport:
         source = _packet_client(source)
+        if views:
+            source = _view_client(source, views)
+    elif views:
+        raise ValueError("ACTION_VIEW_REQUIRES_PACKET_TRANSPORT")
     return source
 
 
@@ -326,5 +330,127 @@ def _packet_client(source):
             } catch (IllegalArgumentException | IllegalStateException invalid) {
                 pendingRequest = null;
                 error = "Check the input values and server connection";
+            }""")
+    return source
+
+
+
+def _view_client(source, views):
+    """Render live row choices; never invent a candidate on the client."""
+    def replace_exact(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError("ACTION_VIEW_CLIENT_MOLD_DRIFT: " + old[:80])
+        source = source.replace(old, new, 1)
+
+    keys = "\n".join("            case " + _lit(action) + " -> " + _lit(row["key_field"]) + ";"
+                     for action, row in sorted(views.items()))
+    slots = "\n".join("            case " + _lit(action) + " -> " + _lit(row["slot_field"]) + ";"
+                      for action, row in sorted(views.items()))
+    helpers = """
+    private static String viewKey(String action) {
+        return switch (action) {
+@KEYS@
+            default -> null;
+        };
+    }
+    private static String viewSlots(String action) {
+        return switch (action) {
+@SLOTS@
+            default -> null;
+        };
+    }
+""".replace("@KEYS@", keys).replace("@SLOTS@", slots)
+    replace_exact("    private static Input[] inputs(String action) {",
+                  helpers + "    private static Input[] inputs(String action) {")
+    replace_exact("    public void onInitializeClient() {", """    public void onInitializeClient() {
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.registerGlobalReceiver(
+            AuthoredActionTransport.View.TYPE, (payload, context) ->
+                context.client().execute(() -> {
+                    if (context.client().gui.screen() instanceof Form form) form.receiveView(payload);
+                }));""")
+    replace_exact("        private int pendingTicks;", """        private int pendingTicks;
+        private java.util.List<AuthoredActionTransport.Option> viewOptions = java.util.List.of();
+        private String viewRequest;
+        private int viewOffset, viewNext, viewTicks, viewWaitingTicks;
+        private boolean viewInitialized;
+
+        private void requestView(int offset) {
+            if (viewKey(action) == null || viewRequest != null) return;
+            if (!net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.canSend(
+                    AuthoredActionTransport.Query.TYPE)) return;
+            String request = java.util.UUID.randomUUID().toString();
+            viewRequest = request;
+            viewOffset = offset;
+            viewTicks = 0;
+            viewWaitingTicks = 0;
+            try {
+                net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(
+                    new AuthoredActionTransport.Query(action, request, offset));
+            } catch (IllegalStateException disconnected) {
+                viewRequest = null;
+                viewInitialized = false;
+            }
+        }
+
+        private void chooseView(AuthoredActionTransport.Option option) {
+            raw.put(viewKey(action), option == null ? "" : option.id());
+            raw.put(viewSlots(action), option == null ? "" : option.slots());
+        }
+
+        private void receiveView(AuthoredActionTransport.View payload) {
+            if (!action.equals(payload.action()) || !payload.requestId().equals(viewRequest)) return;
+            viewRequest = null;
+            viewInitialized = true;
+            viewTicks = 0;
+            boolean changed = viewNext != payload.next() || !viewOptions.equals(payload.options());
+            viewNext = payload.next();
+            viewOptions = payload.options();
+            String selected = raw.get(viewKey(action));
+            if (viewOptions.stream().noneMatch(row -> row.id().equals(selected))) {
+                chooseView(viewOptions.isEmpty() ? null : viewOptions.get(0));
+                changed = true;
+            }
+            if (changed) rebuildWidgets();
+        }""")
+    replace_exact("            editors.clear();", """            editors.clear();
+            if (viewKey(action) != null && !viewInitialized && viewRequest == null)
+                requestView(viewOffset);""")
+    replace_exact("                } else if (field.choices().length > 0) {", """                } else if (field.name().equals(viewKey(action))) {
+                    String selected = raw.get(field.name());
+                    String label = viewOptions.stream().filter(row -> row.id().equals(selected))
+                            .map(AuthoredActionTransport.Option::result).findFirst().orElse(
+                                viewRequest != null ? "Loading server choices..." : "No available choices");
+                    addRenderableWidget(Button.builder(Component.literal(label), button -> {
+                        if (viewOptions.isEmpty()) return;
+                        int index = -1;
+                        for (int j = 0; j < viewOptions.size(); j++)
+                            if (viewOptions.get(j).id().equals(raw.get(field.name()))) index = j;
+                        save();
+                        chooseView(viewOptions.get((index + 1) % viewOptions.size()));
+                        rebuildWidgets();
+                    }).bounds(width / 2 - 120, y, 170, 20).build());
+                    addRenderableWidget(Button.builder(Component.literal("More"), button -> {
+                        save(); requestView(viewNext);
+                    }).bounds(width / 2 + 55, y, 65, 20).build());
+                } else if (field.choices().length > 0) {""")
+    replace_exact("            super.tick();", """            super.tick();
+            if (viewKey(action) != null) {
+                if (viewRequest != null && ++viewWaitingTicks >= 100) {
+                    viewRequest = null;
+                    viewInitialized = false;
+                    viewOptions = java.util.List.of();
+                    chooseView(null);
+                    rebuildWidgets();
+                }
+                if (viewRequest == null && ++viewTicks >= 20) requestView(viewOffset);
+            }""")
+    replace_exact("            if (pendingRequest != null) return;\n            save();", """            if (pendingRequest != null) return;
+            save();
+            if (viewKey(action) != null && (!viewInitialized || viewRequest != null
+                    || viewOptions.stream().noneMatch(row -> row.id().equals(raw.get(viewKey(action)))))) {
+                error = "Select an available server choice";
+                requestView(viewOffset);
+                return;
             }""")
     return source

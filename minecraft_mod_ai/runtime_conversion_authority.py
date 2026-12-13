@@ -32,7 +32,7 @@ def source_identity(record, index):
     return digest([SCHEMA, index, _base_record(record)])
 
 
-def make_authority(record, index, value):
+def make_authority(record, index, value, *, context_sha256=""):
     from .runtime_data_record_views import conversion_table_from_record, extend_conversion_table
     fixed = conversion_table_from_record(record)
     if fixed is None:
@@ -44,11 +44,13 @@ def make_authority(record, index, value):
     else:
         complete = extend_conversion_table(fixed, value)
     return {"schema": SCHEMA, "source_sha256": source_identity(record, index),
-            "value": complete, "value_sha256": digest(complete)}
+            "value": complete, "value_sha256": digest(complete),
+            "context_sha256": context_sha256}
 
 
 def accepted_authority(record, index, receipt):
-    if not isinstance(receipt, dict) or receipt != make_authority(record, index, receipt.get("value")):
+    if not isinstance(receipt, dict) or receipt != make_authority(
+            record, index, receipt.get("value"), context_sha256=receipt.get("context_sha256", "")):
         raise ValueError("RUNTIME_CONVERSION_AUTHORITY_DRIFT")
     return deepcopy(receipt["value"])
 
@@ -111,7 +113,9 @@ def bind_conversion_authorities(router, plan, *, author=None):
         }
         old = previous.get(key)
         identity = source_identity(record, index)
-        if old is not None and old.get("source_sha256") == identity:
+        context_sha = digest([identity, requirement, related])
+        if (old is not None and old.get("source_sha256") == identity
+                and old.get("context_sha256") == context_sha):
             accepted_authority(record, index, old)
             result[key] = deepcopy(old)
             continue
@@ -123,11 +127,11 @@ def bind_conversion_authorities(router, plan, *, author=None):
             def publish():
                 value = (author or _author)(router, record=record, index=index,
                                              requirement=requirement, related=related)
-                return make_authority(record, index, value)
-            cache_id = digest([identity, requirement, related])
+                return make_authority(record, index, value, context_sha256=context_sha)
+            cache_id = context_sha
             result[key] = infer_shared_source_owner(router, "runtime-conversion-authority", cache_id, publish)
             continue
-        result[key] = make_authority(record, index, value)
+        result[key] = make_authority(record, index, value, context_sha256=context_sha)
     if result == previous:
         return plan
     return replace(plan, content_design={**design, KEY: result})
