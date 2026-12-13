@@ -864,6 +864,7 @@ class CompleteModAISession:
         # Preflight can fail before execute() resets the active run scope.
         # Never download a previous build's JAR as the current run's output.
         self.orchestrator._active_run_root = None
+        self.planner.active_production_checkpoint = None
         from .colab_run_modes import production_execution_snapshot, production_input_snapshot
 
         input_snapshot = production_input_snapshot(self.output_root)

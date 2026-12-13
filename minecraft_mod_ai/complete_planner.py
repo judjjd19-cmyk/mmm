@@ -95,6 +95,8 @@ class CompleteGameDesignPlanner:
     ) -> None:
         self.planning_recovery_archive: Path | None = None
         self.active_planning_checkpoint: Path | None = None
+        self.active_production_checkpoint: Path | None = None
+        self.production_recovery_archive: Path | None = None
         self.router = router
         self.adapter = adapter
         self.deterministic_module_kinds = (
@@ -274,6 +276,27 @@ class CompleteGameDesignPlanner:
             target_loader=target_loader,
             source_revision=str(repository_revision().get("git_commit", "")),
         )
+        # Only an exact input/contract identity can restore accepted work.
+        # A source change must not silently admit an incompatible checkpoint.
+        archive = self.production_recovery_archive
+        self.production_recovery_archive = None
+        if archive is not None and checkpoint.enabled:
+            from .planner_checkpoint import _restore_planner_checkpoint
+            try:
+                _restore_planner_checkpoint(archive, checkpoint.path, checkpoint._key)
+            except ValueError as exc:
+                if not str(exc).startswith(("PLANNING_CHECKPOINT_MISSING", "PLANNING_CHECKPOINT_INPUT_MISMATCH")):
+                    raise
+                print("PRODUCTION_CHECKPOINT_NOT_REUSED: " + str(exc), flush=True)
+            else:
+                checkpoint = PlannerCheckpoint(
+                    prompt=prompt, media_paths=media_paths,
+                    existing_input_sha256=existing_input_sha256, model_id=planner_model_id,
+                    target_version=target_version, target_loader=target_loader,
+                    source_revision=str(repository_revision().get("git_commit", "")),
+                )
+                print("PRODUCTION_CHECKPOINT_RESTORED: exact compatible ledger", flush=True)
+        self.active_production_checkpoint = checkpoint.path if checkpoint.enabled else None
         # Retain the original action ABI across interrupted production.
         # The checkpoint fingerprint includes the source revision and request.
         if structured_sections != plan.structured_sections:

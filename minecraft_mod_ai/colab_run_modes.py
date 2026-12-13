@@ -301,7 +301,7 @@ def download_failure_logs(
             # The API captures the current input before production planning.
             # Older notebook cells may omit plan_path; never substitute an
             # arbitrary proposal from a previous run.
-            if stage == "planning" and planning_checkpoint is not None:
+            if stage in {"planning", "production"} and planning_checkpoint is not None:
                 from .planner_checkpoint import PLANNING_ARCHIVE_MEMBER
                 if planning_checkpoint.is_file() and not planning_checkpoint.is_symlink():
                     archive.write(planning_checkpoint, arcname=PLANNING_ARCHIVE_MEMBER)
