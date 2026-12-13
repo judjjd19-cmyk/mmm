@@ -292,3 +292,53 @@ def test_materialized_record_ref_reuses_digest_bound_value_without_model():
             NoModel(), behavior=b, source_name=name, binding=binding(name),
             callback_params=[], symbols={}, source_records=[changed], strict_source=True,
             allow_source_authoring=True)
+
+
+
+@pytest.mark.parametrize("form", ["prefix", "embedded"])
+def test_schema_annotated_record_uses_one_exact_approved_owner(form):
+    from minecraft_mod_ai.runtime_data_record_views import (
+        direct_record_view, record_reference_from_name,
+    )
+    from minecraft_mod_ai.runtime_source_authority import resolve_owned_design_data_resource
+    ref = "resources_and_ui.data_resources[3]"
+    row = {"record_ref": ref, "record": {
+        "kind": "network_route_registry",
+        "owner": "server",
+        "source_requirement_id": "req-network",
+        "purpose": ("Each entry declares route_id, allowed_nodes with region tags, "
+                    "destination_id, cost. Server-loaded read-only registry."),
+    }}
+    if form == "prefix":
+        name = (ref + ": server-loaded network route registry "
+                "(route_id, allowed_nodes with region tags, destination_id, cost) "
+                "read read-only by RoutingService to populate the screen")
+    else:
+        name = ("server-side network_route_registry (" + ref + ") "
+                "read-only lookup of route id, allowed_nodes and destination id")
+    b = behavior(name, owner="req-network", effect="Read the approved routing table.")
+    assert record_reference_from_name(name) == ref
+    assert direct_record_view(name, row["record"], ref) == "record:" + ref
+    assert data_record_view(ref, row["record"], ref) == data_record_view(name, row["record"], ref)
+    assert resolve_owned_design_data_resource(b, name, binding(name), [row]) == row
+    for invalid in (
+        name.replace("network", "current network", 1),
+        name.replace("allowed_nodes", "player_health"),
+        name.replace(ref, "client." + ref),
+        name + "; update registry",
+        name + " " + ref,
+    ):
+        assert record_reference_from_name(invalid) == ref
+        assert direct_record_view(invalid, row["record"], ref) is None
+        assert data_record_view(invalid, row["record"], ref) is None
+        assert resolve_owned_design_data_resource(
+            behavior(invalid, owner="req-network"), invalid, binding(invalid), [row]) is None
+    assert resolve_owned_design_data_resource(
+        {**b, "runtime_state_writes": ["network route registry"]},
+        name, binding(name), [row]) is None
+    assert resolve_owned_design_data_resource(
+        {**b, "requirement_id": "other"}, name, binding(name), [row]) is None
+    assert resolve_owned_design_data_resource(b, name, binding(name), [row, row]) is None
+    assert resolve_owned_design_data_resource(
+        {**b, "effects": "Update network route registry every tick"},
+        name, binding(name), [row]) is None

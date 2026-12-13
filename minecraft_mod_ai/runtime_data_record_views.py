@@ -114,32 +114,102 @@ def declared_literal_table(source_name, record):
     return None
 
 
+_RECORD_LOCATOR = (
+    r"(?P<locator>(?:[A-Za-z_][A-Za-z0-9_]*\.)?"
+    r"(?P<ref>resources_and_ui\.data_resources\[(?:0|[1-9][0-9]*)\]))"
+)
+_RECORD_MENTION = re.compile(r"(?<![\w.])" + _RECORD_LOCATOR + r"(?![\w.])")
 _DIRECT_RECORD = re.compile(
-    r"^(?:[A-Za-z_][A-Za-z0-9_]*\.)?(resources_and_ui\.data_resources\[(?:0|[1-9][0-9]*)\])$")
+    r"^" + _RECORD_LOCATOR + r"(?::[ \t]+(?P<description>[^\r\n]+))?$"
+)
+_ANNOTATED_RECORD = re.compile(
+    r"^(?P<label>[^()]+?)\s*\((?P<fields>[^()]+)\)"
+    r"\s+(?P<usage>read(?:[ -]only|\s+read[ -]only)(?:\s+by\s+[^;\r\n]+)?)$",
+    re.IGNORECASE,
+)
+_EMBEDDED_RECORD = re.compile(
+    r"^(?P<label>[^()]+?)\s*\(" + _RECORD_LOCATOR + r"\)"
+    r"\s+read[ -]only\s+lookup\s+of\s+(?P<fields>[^;\r\n]+)$",
+    re.IGNORECASE,
+)
+_STORAGE_QUALIFIERS = frozenset({
+    "server", "side", "loaded", "cached", "data", "driven", "json",
+    "backed", "read", "only", "immutable", "static", "canonical",
+})
 
 
 def record_reference_from_name(source_name):
-    match = _DIRECT_RECORD.fullmatch(str(source_name))
-    return match[1] if match else None
+    """Extract an explicit locator, even when its annotation is invalid.
+
+    A rejected or ambiguous locator must never fall through to fuzzy resource
+    ownership. direct_record_view separately checks the complete reference.
+    """
+    match = _RECORD_MENTION.search(str(source_name))
+    return match["ref"] if match else None
+
+
+def _annotated_record_matches(label, fields, record, usage=""):
+    """Resolve a full registry read using its approved kind and field names.
+
+    The original path selects the record. The annotation only describes it;
+    no prose label or claimed field can create a different data owner.
+    """
+    from .host_rule_provenance import _canonical_words
+
+    if not is_registry_record(record) or _MUTATION.search(usage):
+        return False
+    kind = set(_canonical_words(record.get("kind", "")))
+    label = set(_canonical_words(label))
+    if not kind - _REGISTRY_WORDS or not kind <= label:
+        return False
+    if label - kind - _STORAGE_QUALIFIERS:
+        return False
+    declaration = " ".join(str(record.get(key) or "") for key in (
+        "purpose", "binding_requirement", "schema", "fields",
+    ))
+    declared = {_canonical_words(word) for word in re.findall(
+        r"[A-Za-z_][A-Za-z0-9_]*", declaration)}
+    seen = set()
+    for value in re.split(r"\s*,\s*|\s+and\s+", fields.strip(), flags=re.I):
+        field, _, qualifier = value.casefold().partition(" with ")
+        identity = _canonical_words(field)
+        if not identity or identity not in declared or identity in seen:
+            return False
+        if qualifier and set(_canonical_words(qualifier)) & {
+                "current", "live", "selected", "filtered", "count",
+                "subset", "runtime", "mutable"}:
+            return False
+        seen.add(identity)
+    return len(seen) >= 2
 
 
 def direct_record_view(source_name, record, record_ref=None):
-    """Bind only the exact approved worksheet path, optionally owner-qualified.
-
-    An ordinal in prose or the only record in a requirement is not authority.
-    """
-    if record_ref is None or record_reference_from_name(source_name) != record_ref:
+    """Bind a bare or schema-annotated exact record path to one owner."""
+    name = str(source_name)
+    if record_ref is None or len(list(_RECORD_MENTION.finditer(name))) != 1:
+        return None
+    match = _DIRECT_RECORD.fullmatch(name)
+    embedded = None if match else _EMBEDDED_RECORD.fullmatch(name)
+    match = match or embedded
+    if match is None or match["ref"] != record_ref:
         return None
     owner = record.get("owner")
-    if source_name != record_ref and (
-            not isinstance(owner, str) or source_name != owner + "." + record_ref):
+    if match["locator"] != record_ref and (
+            not isinstance(owner, str) or match["locator"] != owner + "." + record_ref):
         return None
+    if embedded is not None:
+        if not _annotated_record_matches(match["label"], match["fields"], record):
+            return None
+    elif match["description"] is not None:
+        annotation = _ANNOTATED_RECORD.fullmatch(match["description"].strip())
+        if annotation is None or not _annotated_record_matches(
+                annotation["label"], annotation["fields"], record, annotation["usage"]):
+            return None
     return "record:" + record_ref
-
 
 def data_record_view(source_name, record, record_ref=None):
     direct = direct_record_view(source_name, record, record_ref)
-    if direct is not None:
+    if direct is not None or record_reference_from_name(source_name) is not None:
         return direct
     registry = qualified_registry_view(source_name, record)
     if registry is not None:
