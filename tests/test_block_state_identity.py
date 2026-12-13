@@ -99,3 +99,37 @@ def test_independent_persisted_field_cannot_be_an_alias():
         reconcile_block_state_identity(Bad(), plan)
     assert not candidate_groups(replace(plan, content_design={"refs": ["state_model.variables[0]"]}))
     assert not candidate_groups(replace(plan, existing_input_sha256="x"))
+
+
+def test_mixed_numeric_provisional_storage_uses_one_lossless_field():
+    plan = fixture()
+    sections, scope = deepcopy(plan.structured_sections), deepcopy(plan.request_scope)
+    first = {"name": "progress", "owner": "block", "type": "double",
+             "unit": "percent", "default": "0", "domain": "0 to 100"}
+    second = {"name": "completed_percent", "owner": "block", "type": "int",
+              "unit": "percent", "default": "0", "domain": "0-100"}
+    sections["state_model"]["specification"]["variables"] = [first, second]
+    sections["persistence"]["specification"]["stored_state"][0]["state"] = "Store the per-device completion progress (0-100 percent)."
+    scope["behavior_requirements"] = scope["behavior_requirements"][:2]
+    scope["behavior_requirements"][0]["state_writes"] = ["progress"]
+    scope["behavior_requirements"][1]["state_writes"] = ["completed_percent"]
+    scope["behavior_state_bindings"] = {"block." + v["name"]: {
+        "binding": "new_scalar_state", "original_name": "block." + v["name"],
+        "state_name": v["name"], "variable": deepcopy(v)} for v in (first, second)}
+    plan = replace(plan, structured_sections=sections, request_scope=scope)
+    group = candidate_groups(plan)[0]
+    assert group["canonical_candidates"] == ["progress"]
+    class Resolve:
+        def generate_structured_data(self, *args, **kwargs):
+            assert kwargs["parameters"]["properties"]["canonical"]["enum"] == ["progress"]
+            return {"canonical": "progress", "aliases": {
+                "progress": False, "completed_percent": True}, "storage_witness": 0}
+    result = reconcile_block_state_identity(Resolve(), plan)
+    assert result.structured_sections["state_model"]["specification"]["variables"] == [first]
+    assert all(row["state_writes"] == ["progress"] for row in result.request_scope["behavior_requirements"])
+    assert result.request_scope["behavior_requirements"][1]["state_reads"] == ["progress"]
+    validate_block_state_identity(result)
+    assert result.request_scope["behavior_state_bindings"]["block.completed_percent"]["state_name"] == "progress"
+    different = deepcopy(plan.structured_sections)
+    different["state_model"]["specification"]["variables"][1]["domain"] = "0-200"
+    assert not candidate_groups(replace(plan, structured_sections=different))

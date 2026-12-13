@@ -16,6 +16,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 
 from jsonschema import Draft202012Validator
 
@@ -24,11 +25,11 @@ from .block_instance_day_cadence import daily_evidence
 KEY = "block_state_identity_receipts"
 SCHEMA = "mmm/block-state-identity-v1"
 _FIELDS = ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes")
-_NUMERIC = {"int", "long"}
+_NUMERIC = {"int", "long", "double"}
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 _DELEGATE = re.compile(r"\b(?:through|via|as part of)\s+(?:the\s+)?(?:normal|existing|same|regular)\s+[^.;\n]{1,120}", re.I)
 _NO_REPEAT = re.compile(r"\b(?:no|without)\s+[^.;\n]{0,100}\brepeat\b[^.;\n]{0,80}\b(?:daily|day)\b", re.I)
-_RELATIVE = re.compile(r"\b(?:increment\w*|decrement\w*|increas\w*|decreas\w*)\b", re.I)
+_RELATIVE = re.compile(r"\b(?:increment\w*|decrement\w*|increas\w*|decreas\w*|advanc\w*)\b", re.I)
 _INDEXED_VARIABLE_REF = re.compile(r"\bstate_model\.variables\[\d+\]")
 
 
@@ -43,6 +44,51 @@ def _variables(sections):
 
 def _port(variable):
     return tuple(variable.get(key) for key in ("owner", "type", "unit", "default"))
+
+
+def _bounded_numeric_port(variable):
+    """Exact finite interval; never infer compatible units from prose.
+
+    Widening int/long to double is admitted only where every integral value
+    is exactly representable. A double's fractional values cannot be
+    silently narrowed to an integer. This is a storage ABI candidate, not
+    evidence of equivalent gameplay values.
+    """
+    if variable.get("owner") != "block" or variable.get("type") not in _NUMERIC:
+        return None
+    number = r"[+-]?\d+(?:\.\d+)?"
+    match = re.fullmatch(r"\s*(" + number + r")\s*(?:to|[-–—])\s*(" +
+                         number + r")\s*", str(variable.get("domain") or ""), re.I)
+    if not match:
+        return None
+    try:
+        low, high = map(Decimal, match.groups())
+        default = Decimal(str(variable.get("default")))
+    except (InvalidOperation, ValueError):
+        return None
+    if not default.is_finite() or not low <= default <= high:
+        return None
+    kind = variable["type"]
+    if kind != "double":
+        bits = 32 if kind == "int" else 64
+        if any(x != x.to_integral_value() for x in (low, high, default)):
+            return None
+        if low < -(2 ** (bits - 1)) or high >= 2 ** (bits - 1):
+            return None
+    # Exact decimal endpoint identity across the differently spelled ranges.
+    if max(abs(low), abs(high)) > 2 ** 53:
+        return None
+    unit = variable.get("unit")
+    if not isinstance(unit, str) or not unit.strip():
+        return None
+    return (unit, str(low.normalize()), str(high.normalize()), str(default.normalize()))
+
+
+def _numeric_survivors(variables, anchored):
+    ranks = {"int": 0, "long": 1, "double": 2}
+    widest = max(ranks[v["type"]] for v in variables)
+    names = [v["name"] for v in variables if ranks[v["type"]] == widest]
+    return sorted(set(names) & set(anchored) if anchored else names)
 
 
 def _spellings(name):
@@ -94,6 +140,7 @@ def candidate_groups(plan):
                  and row.get("variable") in variables
                  and ref in _spellings(str(row.get("state_name") or ""))}
     groups = defaultdict(list)
+    intervals = defaultdict(list)
     for variable in variables:
         name = variable.get("name", "")
         if (name not in generated or not _IDENT.fullmatch(name)
@@ -121,7 +168,11 @@ def candidate_groups(plan):
                 or _has_reference(plan.typed_plan_ir, spellings)
                 or _has_reference(plan.content_design, spellings)):
             continue
-        groups[(next(iter(parents)), _port(variable))].append(deepcopy(variable))
+        parent = next(iter(parents))
+        groups[(parent, _port(variable))].append(deepcopy(variable))
+        interval = _bounded_numeric_port(variable)
+        if interval is not None:
+            intervals[(parent, interval)].append(deepcopy(variable))
     result = []
     for (parent, _), group in groups.items():
         if len(group) < 2:
@@ -135,11 +186,38 @@ def candidate_groups(plan):
         result.append({"requirement": deepcopy(requirements[0]), "variables": group,
                        "stored_records": records, "stored_names": sorted(anchored),
                        "uses": [deepcopy(r) for r in rows if r.get("requirement_id") == parent]})
+    # A persisted declaration may name a logical value in prose, while the
+    # provisional scalar fields use different names and numeric types. Offer
+    # that complete same-instance group to the semantic identity resolver.
+    # Exact old-style named groups retain priority and are never double-owned.
+    claimed = {v["name"] for group in result for v in group["variables"]}
+    for (parent, interval), group in intervals.items():
+        group = [v for v in group if v["name"] not in claimed]
+        if len(group) < 2:
+            continue
+        names = {v["name"] for v in group}
+        records = _storage_records(plan.structured_sections, parent)
+        anchored = _storage_names(records, names)
+        canonical = _numeric_survivors(group, anchored)
+        requirements = [r for r in scope.get("requirements", ()) if r.get("requirement_id") == parent]
+        if (len(requirements) != 1 or not records or len(anchored) > 1
+                or not canonical or not names - set(anchored or canonical[:1])):
+            continue
+        result.append({"requirement": deepcopy(requirements[0]), "variables": group,
+                       "stored_records": records, "stored_names": sorted(anchored),
+                       "identity_basis": "bounded_numeric_storage",
+                       "interval": list(interval), "canonical_candidates": canonical,
+                       "uses": [deepcopy(r) for r in rows if r.get("requirement_id") == parent]})
     return result
 
 
 def _merged_variable(originals, canonical):
     survivor = next(v for v in originals if v["name"] == canonical)
+    intervals = {_bounded_numeric_port(v) for v in originals}
+    if len(intervals) == 1 and None not in intervals:
+        # Equivalent normalized bounds need one declaration, not two
+        # concatenated domain expressions that the runtime cannot parse.
+        return deepcopy(survivor)
     # Keep all domain clauses, not just the name or the weakest constraint.
     domains = []
     for v in [survivor, *(v for v in originals if v["name"] != canonical)]:
@@ -207,11 +285,16 @@ def _merged_rows(uses, canonical, aliases, delegations):
 def _choose_aliases(router, group):
     from .model_finite_selection import membership_schema, selected_members
     names = [v["name"] for v in group["variables"]]
+    bounded = group.get("identity_basis") == "bounded_numeric_storage"
+    canonical_candidates = group.get("canonical_candidates", group["stored_names"])
     candidates = [name for name in names if name not in group["stored_names"]]
-    schema = {"type": "object", "properties": {
-        "canonical": {"type": "string", "enum": group["stored_names"]},
-        "aliases": membership_schema(candidates)},
-        "required": ["canonical", "aliases"], "additionalProperties": False}
+    properties = {"canonical": {"type": "string", "enum": canonical_candidates},
+                  "aliases": membership_schema(candidates)}
+    if bounded:
+        properties["storage_witness"] = {"type": "integer",
+            "enum": [r["index"] for r in group["stored_records"]]}
+    schema = {"type": "object", "properties": properties,
+              "required": list(properties), "additionalProperties": False}
     context = group
     answer = router.generate_structured_data("planner", [
         {"role": "system", "content": (
@@ -223,13 +306,21 @@ def _choose_aliases(router, group):
             "set every alias port false. When no alias is selected the host keeps all "
             "fields separate and ignores the unused canonical selector. Each candidate "
             "has exactly one boolean port; true includes it and false keeps it separate. "
+            "For bounded numeric storage, select the exact persisted record describing one "
+            "logical value. Choose only aliases with identical value, lifecycle and scale, "
+            "even if their provisional ABI differs. The canonical candidate is lossless. "
+            "Do not include the canonical field in its own alias set. If the persistence "
+            "record is ambiguous or describes independent values, keep them separate. "
             "Do not change original operations or write Java.")},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         data_name="resolve_block_scalar_identity_" + _digest(context)[:20], parameters=schema)
     Draft202012Validator(schema).validate(answer)
     aliases = selected_members(candidates, answer["aliases"])
+    if answer["canonical"] in aliases:
+        raise ValueError("BLOCK_STATE_IDENTITY_SELF_ALIAS")
     return {"canonical": answer["canonical"] if aliases else "KEEP_SEPARATE",
-            "aliases": aliases}
+            "aliases": aliases,
+            **({"storage_witness": answer["storage_witness"]} if bounded else {})}
 
 
 def _choose_delegations(router, scope, uses, canonical, aliases):
@@ -276,12 +367,22 @@ def _validate_receipt(receipt, variables):
     canonical, aliases = decision["canonical"], decision["aliases"]
     originals = evidence["variables"]
     names = {v["name"] for v in originals}
+    anchored = _storage_names(evidence["stored_records"], names)
+    if evidence.get("identity_basis") == "bounded_numeric_storage":
+        ports = {_bounded_numeric_port(v) for v in originals}
+        abi_valid = (len(ports) == 1 and None not in ports
+                     and list(next(iter(ports))) == evidence.get("interval")
+                     and anchored <= {canonical}
+                     and canonical in _numeric_survivors(originals, anchored)
+                     and decision.get("storage_witness") in
+                         {r["index"] for r in evidence["stored_records"]})
+    else:
+        abi_valid = len({_port(v) for v in originals}) == 1 and anchored == {canonical}
     if (not isinstance(aliases, list) or aliases != sorted(set(aliases)) or not aliases
             or canonical in aliases or names != {canonical, *aliases}
             or len(names) != len(originals)
-            or len({_port(v) for v in originals}) != 1
+            or not abi_valid
             or any(v.get("owner") != "block" or v.get("type") not in _NUMERIC for v in originals)
-            or _storage_names(evidence["stored_records"], names) != {canonical}
             or any(r.get("requirement_id") != evidence["requirement"]["requirement_id"]
                    for r in evidence["uses"])):
         raise ValueError("BLOCK_STATE_IDENTITY_DECLARATION_DRIFT")
@@ -406,7 +507,9 @@ def reconcile_block_state_identity(router, plan):
         delegations = _choose_delegations(router, scope, uses, canonical, aliases)
         evidence = {**group, "variables": originals, "uses": uses}
         receipt = {"schema": SCHEMA, "evidence": evidence, "evidence_sha256": _digest(evidence),
-                   "decision": {"canonical": canonical, "aliases": aliases, "delegations": delegations},
+                   "decision": {"canonical": canonical, "aliases": aliases, "delegations": delegations,
+                                **({"storage_witness": choice["storage_witness"]}
+                                   if "storage_witness" in choice else {})},
                    "runtime_verified": False}
         state = sections["state_model"]["specification"]
         merged = _merged_variable(originals, canonical)
@@ -423,6 +526,11 @@ def reconcile_block_state_identity(router, plan):
         if isinstance(sampled, dict):
             for identity in affected:
                 sampled.pop(identity, None)
+        # The exact field ABI and access graph changed. Rebuild only this
+        # requirement's physical state contract before freezing artifact jobs.
+        placed = scope.get("placed_instance_state_contracts")
+        if isinstance(placed, dict):
+            placed.pop(group["requirement"]["requirement_id"], None)
     if not receipts:
         return plan
     scope[KEY] = receipts
