@@ -240,6 +240,97 @@ def operation_body(raw, handler):
     return operation
 
 
+def verify_native_transition(raw, effect, plan, event, api):
+    """A compiler repair cannot substitute a different physical target.
+
+    Check the actual top-level guard, exact receiver/coordinate operands,
+    inspected method arity and registry admission of the placed BlockState.
+    An invocation inside a string, a dead lambda or a return after failure
+    is not a native transition receipt.
+    """
+    from .java_region_parser import _parse, _text
+    if plan["mode"] == "update":
+        return
+    names = [_text(raw, p.child_by_field_name("name"))
+             for p in _statements(effect.child_by_field_name("parameters"))]
+    callback_names = names[:len(event["parameters"])]
+    candidates = native_block_candidates(api, list(zip(event["parameters"], callback_names, strict=True)), plan)
+    body = effect.child_by_field_name("body")
+    if body is None:
+        raise ValueError("PLACED_STATE_NATIVE_EFFECT_BODY_MISSING")
+
+    def tokens(data, node):
+        if node is None or node.type in {"line_comment", "block_comment"}:
+            return ()
+        if node.type == "parenthesized_expression" and len(_statements(node)) == 1:
+            return tokens(data, _statements(node)[0])
+        if not node.child_count:
+            return (node.type, _text(data, node))
+        return (node.type, tuple(x for c in node.children if (x := tokens(data, c))))
+
+    def expression_tokens(source):
+        data, tree = _parse("class Probe { Object v() { return " + source + "; } }")
+        cls = next(n for n in tree.named_children if n.type == "class_declaration")
+        method = next(n for n in cls.child_by_field_name("body").named_children
+                      if n.type == "method_declaration")
+        ret = next(n for n in method.child_by_field_name("body").named_children
+                   if n.type == "return_statement")
+        return tokens(data, _statements(ret)[0])
+
+    known = []
+    for candidate in candidates:
+        known.append((candidate,
+                      expression_tokens(candidate["receiver"]),
+                      expression_tokens(candidate["arguments"][0]["expression"])))
+    accepted = 0
+    for statement in _statements(body):
+        if statement.type in {"return_statement", "throw_statement"}:
+            break
+        if statement.type != "if_statement" or statement.child_by_field_name("alternative") is not None:
+            continue
+        consequence = statement.child_by_field_name("consequence")
+        if (consequence is None or consequence.type != "return_statement"
+                or re.sub(r"\s+", "", _text(raw, consequence)) != "returnfalse;"):
+            continue
+        condition = statement.child_by_field_name("condition")
+        while condition is not None and condition.type == "parenthesized_expression":
+            condition = _statements(condition)[0]
+        if condition is None or condition.type != "unary_expression" or not _text(raw, condition).startswith("!"):
+            continue
+        call = condition.child_by_field_name("operand")
+        if call is None:
+            parts = _statements(condition)
+            call = parts[-1] if parts else None
+        while call is not None and call.type == "parenthesized_expression":
+            call = _statements(call)[0]
+        if call is None or call.type != "method_invocation":
+            continue
+        receiver, member, arguments = (call.child_by_field_name(k) for k in ("object", "name", "arguments"))
+        if receiver is None or member is None or arguments is None:
+            continue
+        values = _statements(arguments)
+        for candidate, expected_receiver, expected_pos in known:
+            if (_text(raw, member) != candidate["name"]
+                    or tokens(raw, receiver) != expected_receiver
+                    or len(values) != len(candidate["arguments"])
+                    or tokens(raw, values[0]) != expected_pos):
+                continue
+            if plan["mode"] == "create":
+                validator = values[1]
+                if validator.type != "method_invocation":
+                    continue
+                obj, name, args = (validator.child_by_field_name(k) for k in ("object", "name", "arguments"))
+                if (obj is None or name is None or args is None
+                        or _text(raw, obj) != plan["registry"]
+                        or _text(raw, name) != "requirePlacedBlockState"
+                        or len(_statements(args)) != 1):
+                    continue
+            accepted += 1
+            break
+    if accepted != 1:
+        raise ValueError("PLACED_STATE_NATIVE_TRANSITION_GUARD_DRIFT")
+
+
 def verify_placed_handlers(source, plans, events, behaviors, api):
     """Reconstruct the immutable wrapper from the actual registered event."""
     if not plans:
@@ -316,3 +407,7 @@ def verify_placed_handlers(source, plans, events, behaviors, api):
                  if n.type == "method_invocation" and n.child_by_field_name("name") is not None}
         if not {"matchesBehavior" + suffix, "applyBehavior" + suffix} <= calls:
             raise ValueError("PLACED_STATE_EFFECT_DISCONNECTED: " + bid)
+        effects = methods.get("applyBehavior" + suffix, ())
+        if len(effects) != 1:
+            raise ValueError("PLACED_STATE_EFFECT_METHOD_DRIFT: " + bid)
+        verify_native_transition(raw, effects[0], plan, event, api)
