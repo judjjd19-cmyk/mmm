@@ -1159,7 +1159,22 @@ def compose_first_pass_java(
                                    if value["behavior_id"] == behavior_id), None)
                 from .block_instance_day_cadence import daily_mode, require_daily_clock
                 day_mode = daily_mode(row, event)
-                if day_mode is not None:
+                delegated = json.loads(bindings.get("clock_behavior_delegations_json") or "{}").get(behavior_id, {})
+                if delegated:
+                    from .host_tick_activation import _sampled_event
+                    from .sampled_value_transition import activation_options
+                    if len(delegated) != 1 or not _sampled_event(event) or projection is not None:
+                        raise ValueError("CLOCK_CONSUMER_ACTIVATION_CONFLICT: " + behavior_id)
+                    receipt = next(iter(delegated.values()))
+                    epoch = receipt["epoch_port"]
+                    matches = [i for i, value in enumerate(runtime_inputs)
+                               if value.get("observation") == epoch and value.get("type") == "long"]
+                    if len(matches) != 1:
+                        raise ValueError("CLOCK_CONSUMER_EPOCH_SOURCE_REQUIRED: " + behavior_id)
+                    sampling = "guarded_value_transition_" + str(matches[0])
+                    if sampling not in activation_options(event, runtime_inputs):
+                        raise ValueError("CLOCK_CONSUMER_EPOCH_ABI_REQUIRED: " + behavior_id)
+                elif day_mode is not None:
                     require_daily_clock(symbol_index)
                     if projection is not None:
                         raise ValueError("BLOCK_INSTANCE_DAILY_PROJECTION_CONFLICT")
@@ -1178,6 +1193,12 @@ def compose_first_pass_java(
                     if behavior_id in (plan["start"], plan["completion"]):
                         timer_instruction = operation_instruction(plan, start=behavior_id == plan["start"])
                         timer_predicate = operation_instruction(plan, start=behavior_id == plan["start"], predicate=True)
+                if delegated:
+                    timer_predicate += (" The host already compares the persisted absolute clock epoch. "
+                                        "Test only remaining receiver-specific conditions, not time advancement.")
+                    timer_instruction += (" The authoritative phase is already advanced by the save-clock "
+                                          "producer. Apply only the remaining effects to this actual receiver; "
+                                          "do not rewrite the phase or repeat global clock advancement.")
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "

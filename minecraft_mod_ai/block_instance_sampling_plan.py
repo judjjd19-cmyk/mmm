@@ -110,7 +110,7 @@ def receipt_matches(row, receipt):
                        else _receipt(row, receipt["block"]))
 
 
-def _choose_group(router, row, candidates):
+def _choose_group(router, row, candidates, *, delegated=None):
     from .model_finite_selection import membership_schema, selected_members
     ids = sorted(candidates)
     schema = {"type": "object", "properties": {"blocks": membership_schema(ids)},
@@ -123,9 +123,12 @@ def _choose_group(router, row, candidates):
             "has one boolean selection port: true includes that type and false excludes it. "
             "Set all ports false if this is an exact random/scheduled tick, interaction, "
             "placement, destruction, UI, lifecycle event, world-wide aggregate, or cannot "
-            "independently be evaluated on each instance. Include every eligible type, "
-            "not an illustrative example. Do not invent Java or block IDs.")},
-        {"role": "user", "content": json.dumps({"behavior": row, "approved_blocks": list(candidates.values())},
+            "independently be evaluated on each instance. A host clock delegation already "
+            "performs the global phase assignment; select actual placed receivers for the "
+            "remaining per-instance effects, not a second global clock owner. "
+            "Include every eligible type, not an illustrative example. Do not invent Java or block IDs.")},
+        {"role": "user", "content": json.dumps({"behavior": row, "approved_blocks": list(candidates.values()),
+                                               "host_clock_delegations": delegated or {}},
                                               ensure_ascii=False)}],
         data_name="select_block_instance_sampling_group_" + row["behavior_id"], parameters=schema)
     Draft202012Validator(schema).validate(answer)
@@ -149,8 +152,10 @@ def bind_sampling_plan(router, plan, version):
             continue
         legacy = any(r.get("behavior_id") == identity for r in
                      plan.request_scope.get("source_ui_behavior_plan", {}).values())
-        result[identity] = (_receipt(row, _choose(router, row, candidates)) if legacy and len(candidates) == 1
-                            else _group_receipt(row, _choose_group(router, row, candidates)))
+        delegated = plan.request_scope.get("clock_behavior_delegations", {}).get(identity)
+        result[identity] = (_receipt(row, _choose(router, row, candidates))
+                            if legacy and len(candidates) == 1 and not delegated
+                            else _group_receipt(row, _choose_group(router, row, candidates, delegated=delegated)))
     if result == prior:
         return plan
     return replace(plan, request_scope={**plan.request_scope, KEY: result})

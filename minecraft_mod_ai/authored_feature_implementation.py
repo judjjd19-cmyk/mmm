@@ -73,6 +73,14 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_
     requirement_ids = tuple(requirement_ids or (rid,))
     from .block_instance_sampling_plan import bind_feature_sampling_contracts
     bind_feature_sampling_contracts(plan, bindings, requirement_ids)
+    clock_rows = {row["behavior_id"] for row in plan.request_scope.get("behavior_requirements", ())
+                  if row["requirement_id"] in requirement_ids}
+    clock_delegations = {bid: receipt for bid, receipt in
+                         plan.request_scope.get("clock_behavior_delegations", {}).items()
+                         if bid in clock_rows}
+    if clock_delegations:
+        bindings["clock_behavior_delegations_json"] = json.dumps(
+            clock_delegations, sort_keys=True, separators=(",", ":"))
     from .placed_instance_plan import BINDING as PLACED_BINDING, feature_placed_bindings
     placed = feature_placed_bindings(plan, requirement_ids)
     if placed:

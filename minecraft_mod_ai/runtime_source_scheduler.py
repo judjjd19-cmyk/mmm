@@ -971,6 +971,18 @@ def execute_missing_runtime_producer(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
         ])
+        binding = graph.get("binding") or {}
+        if binding.get("semantic_status") == "host_clock_epoch":
+            from .clock_owned_state import clock_epoch_getter, clock_epoch_port
+            state_name = binding.get("clock_state_name")
+            if not isinstance(state_name, str) or name != clock_epoch_port(state_name):
+                raise SourceWorkExecutionBlocked(task["id"], "CLOCK_EPOCH_IDENTITY_DRIFT")
+            suffix = ".AuthoredStateLifecycle." + clock_epoch_getter(state_name) + "()"
+            exact = [row for row in options if row.get("java_type") == "long"
+                     and row.get("expression", "").endswith(suffix)]
+            if len(exact) != 1:
+                raise SourceWorkExecutionBlocked(task["id"], "CLOCK_EPOCH_PRODUCER_REQUIRED")
+            return exact[0]
         if not options and isinstance(behavior, Mapping):
             from .runtime_callback_item import interaction_held_item_id
             from .runtime_command_item import command_held_item

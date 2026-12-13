@@ -313,6 +313,15 @@ def _approved_clock_writer(row, evidence):
                for occurrence in evidence.get("clock_occurrences", ()))
 
 
+def clock_epoch_port(name):
+    """Absolute phase identity, not a repeating display label."""
+    return "mmm_clock_epoch_" + hashlib.sha256(name.encode()).hexdigest()[:16]
+
+
+def clock_epoch_getter(name):
+    return "getMmmClockEpoch_" + clock_epoch_port(name).rsplit("_", 1)[1]
+
+
 def bind_clock_behavior_consumers(plan):
     """Move a verified clock-derived write to its single host lifecycle.
 
@@ -344,12 +353,18 @@ def bind_clock_behavior_consumers(plan):
                 if field in row:
                     row[field] = [value for value in row[field] if value not in aliases]
             row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), name]))
-            # Canonical state and the sampled value have the same identity.
-            # Keep the canonical read permission, plus a distinct runtime
-            # port for change detection after state reconciliation.
-            row["runtime_state_reads"] = list(dict.fromkeys([*row.get("runtime_state_reads", ()), name]))
+            # The phase label repeats every cycle; use the absolute epoch
+            # so a persisted receiver can catch up after unloaded cycles.
+            epoch = clock_epoch_port(name)
+            binding = {"binding": "world_state", "observation": epoch,
+                       "original_name": epoch, "semantic_status": "host_clock_epoch",
+                       "clock_state_name": name, "clock_policy_sha256": _digest(policy)}
+            if epoch in bindings and bindings[epoch] != binding:
+                raise ValueError("CLOCK_EPOCH_BINDING_CONFLICT: " + epoch)
+            bindings[epoch] = binding
+            row["runtime_state_reads"] = list(dict.fromkeys([*row.get("runtime_state_reads", ()), epoch]))
             delegates.setdefault(row["behavior_id"], {})[name] = {
-                "state_name": name, "clock_policy_sha256": _digest(policy),
+                "state_name": name, "epoch_port": epoch, "clock_policy_sha256": _digest(policy),
                 "original_write_refs": sorted(writes),
                 "trigger": original.get("trigger"), "effects": original.get("effects"),
             }
@@ -487,10 +502,23 @@ def render_clock_lifecycle(policies, sections):
         body.append(f"        return {json.dumps(values[-1], ensure_ascii=True)};")
         members.append("    private static String clockPhase_" + suffix + "(long day) {\n"
                        + "\n".join(body) + "\n    }\n")
+        epoch_field = "clockEpoch_" + suffix
+        epoch_body = [f"        long phaseDay = java.lang.Math.floorMod(day, {sum(days)}L);",
+                      f"        long base = java.lang.Math.floorDiv(day, {sum(days)}L) * {len(days)}L;"]
+        end = 0
+        for index, length in enumerate(days[:-1]):
+            end += length
+            epoch_body.append(f"        if (phaseDay < {end}L) return base + {index}L;")
+        epoch_body.append(f"        return base + {len(days)-1}L;")
+        members.append(f"    private static volatile long {epoch_field};\n"
+                       + f"    public static long {clock_epoch_getter(name)}() {{ return {epoch_field}; }}\n"
+                       + f"    private static long computeEpoch_{suffix}(long day) {{\n"
+                       + "\n".join(epoch_body) + "\n    }\n")
         local = "next_" + suffix
         lines.extend([f"        String {local} = clockPhase_{suffix}(day);",
                       f"        if (!java.util.Objects.equals(AuthoredStateModel.readState_{name}(), {local})) {{",
-                      f"            AuthoredStateModel.writeState_{name}({local});", "        }"])
+                      f"            AuthoredStateModel.writeState_{name}({local});", "        }",
+                      f"        {epoch_field} = computeEpoch_{suffix}(day);"])
     members.append("    private static void refreshClockStates(" + SERVER + " server) {\n"
                    "        long day = java.lang.Math.floorDiv(server.overworld().getGameTime(), (long) "
                    + CONSTANTS + ".TICKS_PER_GAME_DAY);\n" + "\n".join(lines) + "\n    }\n")

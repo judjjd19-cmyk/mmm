@@ -45,7 +45,10 @@ def explicit_selection_operand(activation):
     The server must still resolve it against the selected record's real data.
     """
     matches = _SELECTION.findall(activation)
-    if len(matches) != 1 or not _submission_surface(activation):
+    # A packet name proves a distinct submission, not a scalar input ID.
+    # Without an explicit UI selection, author the actual submitted inputs
+    # from the original source rather than manufacturing a single ID.
+    if len(matches) != 1 or not _surface(activation):
         return None
     noun = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", matches[0])
     noun = re.sub(r"\s+", "_", noun).casefold()
