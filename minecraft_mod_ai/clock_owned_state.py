@@ -50,31 +50,61 @@ def _evidence(sections, variable):
     for i, row in enumerate(_persistence_rows(sections, "stored_state")):
         declaration = str(row.get("state") or "")
         text = declaration + "\n" + str(row.get("scope") or "")
-        if (re.search(r"\b(?:single\s+)?(?:global|shared|server[- ]wide)\s+"
+        explicit_global = (
+            re.search(r"\b(?:single\s+)?(?:global|shared|server[- ]wide)\s+"
                       r"(?:scalar|enum|value)\s+" + pattern, declaration, re.I)
-                and re.search(r"\b(?:per[- ]world save|world[- ]save|server[- ]wide save)\b", text, re.I)
-                and re.search(r"\bnot\s+per[- ]player\b", text, re.I)
-                and re.search(r"\bnot\s+per[- ]dimension\b", text, re.I)
-                and row.get("source_requirement_id")):
-            stored.append((i, row))
+            and re.search(r"\b(?:per[- ]world save|world[- ]save|server[- ]wide save)\b", text, re.I)
+            and re.search(r"\bnot\s+per[- ]player\b", text, re.I)
+            and re.search(r"\bnot\s+per[- ]dimension\b", text, re.I))
+        # A record may describe a collection and a scalar together. Use only
+        # the named scalar's explicit scope sentence, never the other value's
+        # owner. The save-level qualifier distinguishes dimensions from saves.
+        named_save_value = (
+            re.search(pattern, declaration, re.I)
+            and re.search(pattern + r"\s+is\s+(?:a\s+)?single\s+"
+                          r"(?:world[- ]level|save[- ]wide|server[- ]wide|global)\s+"
+                          r"(?:scalar|enum|value)\b", text, re.I)
+            and re.search(r"\b(?:per[- ]save[- ]file|per[- ]world save|world[- ]save|server[- ]wide save)\b",
+                          text, re.I)
+            and (re.search(r"\bno\s+cross[- ]dimensional\s+or\s+cross[- ]player\s+scoping\b", text, re.I)
+                 or (re.search(r"\bnot\s+per[- ]player\b", text, re.I)
+                     and re.search(r"\bnot\s+per[- ]dimension\b", text, re.I))))
+        if (explicit_global or named_save_value) and row.get("source_requirement_id"):
+            stored.append((i, row, bool(explicit_global)))
     if len(stored) != 1:
         return None
-    i, store = stored[0]
+    i, store, explicit_global = stored[0]
     clocks = []
     for j, row in enumerate(_persistence_rows(sections, "load_behavior")):
         if row.get("source_requirement_id") != store["source_requirement_id"]:
             continue
         for clause in re.split(r"(?<=[.!?])\s+|\n", str(row.get("action") or "")):
-            if (re.search(pattern, clause, re.I)
-                    and re.search(r"\b(?:recomput\w*|comput\w*|deriv\w*)\b", clause, re.I)
-                    and re.search(r"\belapsed\s+(?:in[- ]game\s+)?day(?:s|\s+count)\b", clause, re.I)
-                    and re.search(r"\bmodulo\b", clause, re.I)):
+            if not re.search(pattern, clause, re.I):
+                continue
+            derived = re.search(r"\b(?:recomput\w*|comput\w*|deriv\w*)\b", clause, re.I)
+            formula = (derived and re.search(r"\belapsed\s+(?:in[- ]game\s+)?day(?:s|\s+count)\b", clause, re.I)
+                       and re.search(r"\bmodulo\b", clause, re.I))
+            # Preserve the explicit world-clock dependency even when the
+            # worksheet left the cycle length to design authoring.
+            named_clock = (not explicit_global and derived and
+                re.search(r"\b(?:world|game|in[- ]game)\s+clock\b", clause, re.I))
+            if formula or named_clock:
                 clocks.append((j, row, clause))
     if len(clocks) != 1:
         return None
     j, clock, clause = clocks[0]
-    return {"stored_index": i, "stored_record": deepcopy(store),
-            "load_index": j, "load_record": deepcopy(clock), "clock_clause": clause}
+    result = {"stored_index": i, "stored_record": deepcopy(store),
+              "load_index": j, "load_record": deepcopy(clock), "clock_clause": clause}
+    if not explicit_global:
+        from .compound_runtime_interactions import project_runtime_interactions, sampled_clock_trigger
+        records = sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", ())
+        occurrences = [deepcopy(row) for row in project_runtime_interactions(records)
+                       if row.get("source_requirement_id") == store["source_requirement_id"]
+                       and sampled_clock_trigger(row.get("trigger"))]
+        if not occurrences:
+            return None
+        result["clock_occurrences"] = occurrences
+    return result
 
 
 def _read_member(symbols, owner, name, returns, *, static=False, field=False):
@@ -237,6 +267,8 @@ def alias_is_valid(reference, binding, variables):
             and _evidence({"persistence": {"specification": {
                 "stored_state": [evidence["stored_record"]],
                 "load_behavior": [evidence["load_record"]],
+            }}, "resources_and_ui": {"specification": {
+                "interactions": evidence.get("clock_occurrences", ()),
             }}}, original) is not None)
 
 
@@ -268,6 +300,75 @@ def validate_clock_state_writers(plan):
                 raise ValueError("CLOCK_STATE_MULTIPLE_WRITERS: " + name + "/" + row["behavior_id"])
 
 
+def _approved_clock_writer(row, evidence):
+    from .compound_runtime_interactions import sampled_clock_trigger
+    if (row.get("requirement_id") != evidence["stored_record"]["source_requirement_id"]
+            or row.get("source_status", "grounded") != "grounded"
+            or row.get("source_site_ref") or row.get("event_binding")
+            or not sampled_clock_trigger(row.get("trigger"))):
+        return False
+    # A legacy explicit-formula receipt without a recorded occurrence
+    # cannot transfer a separately authored behavior's write permission.
+    return any(row.get("trigger") == occurrence.get("trigger")
+               for occurrence in evidence.get("clock_occurrences", ()))
+
+
+def bind_clock_behavior_consumers(plan):
+    """Move a verified clock-derived write to its single host lifecycle.
+
+    Keep the original occurrence and all other writes/effects. The consumer
+    receives a real observation of the authoritative value (not a copy or
+    an independently incremented state). Store the exact delegation so the
+    source compiler can distinguish the already executed clock assignment.
+    """
+    policies = plan.request_scope.get(KEY, {})
+    if not policies:
+        return plan
+    scope = deepcopy(plan.request_scope)
+    bindings = scope.setdefault("behavior_state_bindings", {})
+    delegates = {}
+    for row in scope.get("behavior_requirements", ()):
+        for name, policy in policies.items():
+            aliases = _aliases(policy["original_variable"])
+            writes = aliases.intersection((*row.get("state_writes", ()),
+                                           *row.get("runtime_state_writes", ())))
+            if writes and not _approved_clock_writer(row, policy["evidence"]):
+                raise ValueError("CLOCK_STATE_INDEPENDENT_WRITER: " + row["behavior_id"] + "/" + name)
+            if not _approved_clock_writer(row, policy["evidence"]):
+                continue
+            if not (writes or aliases.intersection((*row.get("state_reads", ()),
+                                                    *row.get("runtime_state_reads", ())))):
+                continue
+            original = deepcopy(row)
+            for field in ("state_writes", "runtime_state_writes"):
+                if field in row:
+                    row[field] = [value for value in row[field] if value not in aliases]
+            row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), name]))
+            # Canonical state and the sampled value have the same identity.
+            # Keep the canonical read permission, plus a distinct runtime
+            # port for change detection after state reconciliation.
+            row["runtime_state_reads"] = list(dict.fromkeys([*row.get("runtime_state_reads", ()), name]))
+            delegates.setdefault(row["behavior_id"], {})[name] = {
+                "state_name": name, "clock_policy_sha256": _digest(policy),
+                "original_write_refs": sorted(writes),
+                "trigger": original.get("trigger"), "effects": original.get("effects"),
+            }
+    if not delegates:
+        return plan
+    prior = scope.get("clock_behavior_delegations", {})
+    # Already delegated state writes must not be regenerated when reusing a
+    # finalized scope. Preserve the original accepted write provenance.
+    for bid, entries in delegates.items():
+        for name, entry in entries.items():
+            old = prior.get(bid, {}).get(name)
+            if (old is not None and not entry["original_write_refs"]
+                    and all(old.get(key) == entry[key] for key in
+                            ("state_name", "clock_policy_sha256", "trigger", "effects"))):
+                entry["original_write_refs"] = old["original_write_refs"]
+    scope["clock_behavior_delegations"] = delegates
+    return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
+
+
 def bind_clock_owned_state(router, plan, version):
     """Reconcile the owner and retire contradictory drafts transactionally."""
     if version != "26.2":
@@ -294,9 +395,12 @@ def bind_clock_owned_state(router, plan, version):
         uses = [r for r in scope.get("behavior_requirements", ())
                 if aliases.intersection((*r.get("state_reads", ()), *r.get("state_writes", ()),
                                          *r.get("runtime_state_reads", ()), *r.get("runtime_state_writes", ())))]
-        if any(aliases.intersection((*r.get("state_writes", ()), *r.get("runtime_state_writes", ()))) for r in uses):
-            # The previous behavior graph has a real writer obligation.
-            # Do not delete it; a distinct reconciliation must prove it.
+        writers = [r for r in uses if aliases.intersection(
+            (*r.get("state_writes", ()), *r.get("runtime_state_writes", ())))]
+        # Only the exact approved autonomous occurrence can delegate its
+        # derived clock write. All independently authored writers retain
+        # authority and prevent the clock-only backend.
+        if any(not _approved_clock_writer(r, evidence) for r in writers):
             continue
         retire = _mutations(sections, variable)
         if retire is None:
@@ -317,16 +421,21 @@ def bind_clock_owned_state(router, plan, version):
             "required": ["resolution", "phase_days"], "additionalProperties": False}
         context = {"original_request": plan.requested_prompt, "requirement": requirements[0]["statement"],
                    "variable": variable, "values_in_order": list(values), "persistence_evidence": evidence,
-                   "original_behavior_uses": uses, "contradictory_mutations": retire}
+                   "original_behavior_uses": uses, "contradictory_mutations": retire,
+                   "approved_timing": sections.get("behavior_contract", {}).get("specification", {}).get("ordering_and_timing", ()),
+                   "approved_state_actions": sections.get("state_model", {}).get("specification", {}).get("updates", ()),
+                   "approved_algorithm": sections.get("algorithm", {}).get("specification", {})}
         answer = router.generate_structured_data("planner", [
             {"role": "system", "content": (
                 "Resolve the exact named finite phase variable. The host proved a save-wide scalar "
-                "and a formula based on elapsed world days modulo a cycle. Select clock_owned ONLY "
-                "if this clock is the sole authoritative writer and the listed draft cycle/self-copy "
-                "assignments are erroneous or redundant. Preserve independent user-authorized "
-                "manual or per-player writes by choosing keep_existing. Phase durations are positive "
-                "in-game days in the provided order; preserve any explicitly requested durations. "
-                "If unspecified, they are a new design choice, not a fact from the user. No code.")},
+                "and an explicit dependency on the save's world clock. Select clock_owned ONLY "
+                "if elapsed world days determine this ordered repeating phase and the clock is "
+                "its sole authoritative writer. A mixed clock occurrence may delegate only the "
+                "clock-derived scalar assignment; keep its independent gameplay effects. "
+                "Preserve independent user-authorized manual or per-player writes with keep_existing. "
+                "Phase durations are positive in-game days in the supplied order. Respect all "
+                "explicit duration and ordering constraints. If unspecified, durations are a new "
+                "design choice, not a fact from the user. No code.")},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
             data_name="bind_save_clock_phase_" + _digest(context)[:20], parameters=schema)
         Draft202012Validator(schema).validate(answer)
@@ -356,6 +465,7 @@ def bind_clock_owned_state(router, plan, version):
     updated = replace(plan, structured_sections=sections, request_scope=scope,
                       typed_plan_ir=(_rebind_state_stores(plan, sections)
                                      if sections != plan.structured_sections else plan.typed_plan_ir))
+    updated = bind_clock_behavior_consumers(updated)
     validate_clock_state_writers(updated)
     return plan if updated == plan else updated
 

@@ -1182,10 +1182,11 @@ def compile_authored_design(
     if plan.request_scope.get("requirements"):
         from dataclasses import replace
         from .construction_planner import bind_behavior_scope, bind_worksheet_occurrence_contracts
-        plan = bind_worksheet_occurrence_contracts(plan)
-        # Worksheet changes can invalidate old aliases. Restore the exact
-        # host-reconciled clock identity before behavior state planning.
+        # Clock ownership is established before the behavior authority is
+        # frozen. The source worksheet exposes the host's only clock writer
+        # rather than asking the behavior model to create a second writer.
         plan = bind_clock_owned_state(router, plan, adapter.minecraft_version)
+        plan = bind_worksheet_occurrence_contracts(plan)
         from .block_state_identity import restore_block_state_alias_bindings
         plan = restore_block_state_alias_bindings(plan)
         from .construction_owned_source_remainders import (
@@ -1256,6 +1257,10 @@ def compile_authored_design(
         plan = reconcile_cross_scope_state_dependencies(router, plan)
         from .source_behavior_presentation import author_behavior_execution_owners
         plan = author_behavior_execution_owners(router, plan, adapter=adapter)
+        # Project autonomous clock writes to the existing authoritative
+        # lifecycle before computing the physical consumer's callback ABI.
+        from .clock_owned_state import bind_clock_behavior_consumers
+        plan = bind_clock_behavior_consumers(plan)
         # Freeze instance execution before generic event selection.
         from .block_instance_sampling_plan import bind_sampling_plan
         plan = bind_sampling_plan(router, plan, adapter.minecraft_version)

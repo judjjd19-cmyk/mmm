@@ -667,9 +667,16 @@ def finite_state_values(record):
         tokens = r"[A-Za-z0-9_.:/-]+(?:\s*\|\s*[A-Za-z0-9_.:/-]+)+"
         match = re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\s*)?\((" + tokens + r")\)", domain)
         values = match[1] if match else domain
-        if not re.fullmatch(tokens, values):
+        if re.fullmatch(tokens, values):
+            result = tuple(dict.fromkeys(part.strip() for part in values.split("|")))
+        elif re.fullmatch(r"[A-Za-z0-9_.:/-]+(?:\s*,\s*[A-Za-z0-9_.:/-]+)+", values):
+            # A literal comma-delimited enumeration is equally finite.
+            # Do not infer enum members from prose or mixed delimiters.
+            result = tuple(part.strip() for part in values.split(","))
+            if len(result) != len(set(result)) or record.get("default") not in result:
+                return ()
+        else:
             return ()
-        result = tuple(dict.fromkeys(part.strip() for part in values.split("|")))
     default = record.get("default")
     if isinstance(default, str) and default.strip() not in result:
         result += (default.strip(),)
