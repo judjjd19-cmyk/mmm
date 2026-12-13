@@ -138,9 +138,11 @@ def validate_generated_java_source(result, frame: Mapping, prefix: str, suffix: 
             validate_host_state_access, validate_behavior_state_provenance,
         )
         contracts = frame.get("host_state_access", ())
-        validate_host_state_access(result, contracts)
+        from .native_inventory_plan import strip_host_guards
+        state_checked = strip_host_guards(result, frame)
+        validate_host_state_access(state_checked, contracts)
         validate_behavior_state_provenance(
-            result, contracts, frame.get("host_behavior_contract"),
+            state_checked, contracts, frame.get("host_behavior_contract"),
         )
         if frame.get("host_source_auxiliary"):
             from .host_java_statement_author import _validate_verified_prerequisite_calls

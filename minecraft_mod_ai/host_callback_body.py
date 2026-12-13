@@ -1018,10 +1018,19 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                                               data_name=data_name)
             # Stage before state changes. The actual inventory commit occurs
             # after all canonical state writes and before native world change.
-            completed[inventory_insert:inventory_insert] = [
-                "if (!(" + inventory["state_owner"] + ".commitInventoryStage())) return false;",
-                receipt_name + " = true;"]
+            commit = "if (!(" + inventory["state_owner"] + ".commitInventoryStage())) return false;"
+            completed[inventory_insert:inventory_insert] = [commit, receipt_name + " = true;"]
             completed[1:1] = stages
+            # This frame is constructed after all model decisions. The
+            # ordinary source gate still rejects raw state/transaction calls
+            # anywhere other than these exact host-lowered guards.
+            frame = {**frame, "host_native_transaction_guards": [*stages, commit]}
+            collector = frame.get("host_runtime_mutation_receipts")
+            if collector is not None and "player.inventory" in frame["host_behavior_contract"].get("runtime_state_writes", ()):
+                collector.append({"behavior_id": frame["host_behavior_contract"]["behavior_id"],
+                    "state_name": "player.inventory",
+                    "verified_signature": inventory["state_owner"] + "#commitInventoryStage()",
+                    "statement": commit, "guarded_boolean": True})
         completed.append(f"return {receipt_name};")
         source = frame["prefix"] + "\n".join(completed) + frame["suffix"]
         if rejected_compiler_member is not None and _same_compiled_member(

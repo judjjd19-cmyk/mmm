@@ -171,3 +171,119 @@ def wrap_inventory_dispatch(plan, event, api, names, body, results, *, after_suc
     if results:
         code.append(f"return {applied} ? {results['handled']} : {results['unhandled']};")
     return "\n".join(code)
+
+
+def _native_guard(raw, node, owner, names):
+    from .java_region_parser import _text
+    if node.type != "if_statement" or node.child_by_field_name("alternative") is not None:
+        return None
+    consequence = node.child_by_field_name("consequence")
+    if consequence is None or consequence.type != "return_statement":
+        return None
+    if "".join(_text(raw, consequence).split()) != "returnfalse;":
+        return None
+    condition = node.child_by_field_name("condition")
+    while condition is not None and condition.type == "parenthesized_expression":
+        condition = condition.named_children[0]
+    if condition is None or condition.type != "unary_expression" or not _text(raw, condition).startswith("!"):
+        return None
+    call = condition.child_by_field_name("operand") or condition.named_children[-1]
+    while call is not None and call.type == "parenthesized_expression":
+        call = call.named_children[0]
+    if call is None or call.type != "method_invocation":
+        return None
+    receiver, name = call.child_by_field_name("object"), call.child_by_field_name("name")
+    if receiver is None or name is None or _text(raw, receiver) != owner or _text(raw, name) not in names:
+        return None
+    return _text(raw, name)
+
+
+def strip_host_guards(source, frame):
+    """The host may admit only its own exact guards, never model-written raw state calls."""
+    from .java_region_parser import _parse, _text, class_body_token_identity
+    expected = frame.get("host_native_transaction_guards")
+    if expected is None:
+        return source
+    raw, root = _parse("class MmmNativeGuardProof {\n" + source + "\n}")
+    cls = root.named_children[0]
+    methods = [n for n in cls.child_by_field_name("body").named_children if n.type == "method_declaration"]
+    if len(methods) != 1:
+        raise ValueError("NATIVE_INVENTORY_MEMBER_DRIFT")
+    owner = frame["host_inventory_transaction"]["state_owner"]
+    names = {"stageHeldConsume", "stageInventoryConsume", "stageInventoryGrant", "commitInventoryStage"}
+    def identity(text):
+        return class_body_token_identity("void guard() {" + text + "}")
+    guards = [n for n in methods[0].child_by_field_name("body").named_children
+              if _native_guard(raw, n, owner, names)]
+    if [identity(_text(raw, n)) for n in guards] != [identity(x) for x in expected]:
+        raise ValueError("NATIVE_INVENTORY_HOST_GUARD_DRIFT")
+    start = len("class MmmNativeGuardProof {\n".encode())
+    data = source.encode()
+    for n in reversed(guards):
+        a,b = n.start_byte-start,n.end_byte-start
+        data = data[:a] + data[b:]
+    return data.decode()
+
+
+def verify_inventory_handlers(source, plans, events, api, *, placed=()):
+    """Replay checks real handler/owner/ordered staged operations, not a receipt flag."""
+    if not plans:
+        return
+    import hashlib
+    from .java_region_parser import _parse, _text, _walk_named, class_body_token_identity
+    from .placed_instance_dispatch import operation_body
+    from .source_runtime_values import _reachable_handler_nodes
+    raw, root = _parse(source)
+    methods = {}
+    for n in _walk_named(root):
+        if n.type == "method_declaration" and n.child_by_field_name("name") is not None:
+            methods.setdefault(_text(raw,n.child_by_field_name("name")),[]).append(n)
+    names = {"consume_held":"stageHeldConsume","consume_inventory":"stageInventoryConsume",
+             "grant_inventory":"stageInventoryGrant"}
+    for bid, plan in plans.items():
+        suffix = hashlib.sha256(bid.encode()).hexdigest()[:20]
+        pair = [methods.get(prefix+suffix,[]) for prefix in ("handleBehavior","applyBehavior")]
+        if any(len(m)!=1 for m in pair):
+            raise ValueError("NATIVE_INVENTORY_HANDLER_DRIFT: "+bid)
+        handler,effect = [m[0] for m in pair]
+        op = operation_body(raw,handler)
+        if op == handler.child_by_field_name("body"):
+            raise ValueError("NATIVE_INVENTORY_DISPATCH_MISSING: "+bid)
+        event = events[bid]
+        actor = actor_expression(api,[(t,_text(raw,p.child_by_field_name("name"))) for t,p in
+                      zip(event["parameters"],handler.child_by_field_name("parameters").named_children,strict=True)])
+        calls = [n for n in _walk_named(handler.child_by_field_name("body"))
+                 if n.type == "method_invocation" and n.child_by_field_name("name") is not None
+                 and _text(raw,n.child_by_field_name("name"))=="runInventoryCallback"]
+        if len(calls)!=1:
+            raise ValueError("NATIVE_INVENTORY_WRAPPER_COUNT")
+        call = calls[0]
+        ports = call.child_by_field_name("arguments").named_children
+        if (_text(raw,call.child_by_field_name("object"))!=plan["state_owner"] or len(ports)!=2
+                or "".join(_text(raw,ports[0]).split())!="".join(actor.split())
+                or ports[1].type!="lambda_expression"):
+            raise ValueError("NATIVE_INVENTORY_ACTOR_DRIFT")
+        reachable = {_text(raw,n.child_by_field_name("name")) for n in _reachable_handler_nodes(raw,op)
+                     if n.type=="method_invocation" and n.child_by_field_name("name") is not None}
+        if not {"matchesBehavior"+suffix,"applyBehavior"+suffix} <= reachable:
+            raise ValueError("NATIVE_INVENTORY_EFFECT_DISCONNECTED")
+        statements=effect.child_by_field_name("body").named_children
+        guards=[]
+        for i,n in enumerate(statements):
+            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"commitInventoryStage"})
+            if name: guards.append((i,name))
+        expected=[names[op] for op in plan["operations"]]+["commitInventoryStage"]
+        if [name for _,name in guards]!=expected:
+            raise ValueError("NATIVE_INVENTORY_STAGE_ORDER_DRIFT")
+        commit=guards[-1][0]
+        # The commit is before the checked physical world mutation and after
+        # all canonical state writes; there can be no deferred inventory call.
+        for i,n in enumerate(statements):
+            for child in _walk_named(n):
+                if child.type!="method_invocation" or child.child_by_field_name("name") is None:
+                    continue
+                name=_text(raw,child.child_by_field_name("name"))
+                if name.startswith("writeState_") and i>=commit:
+                    raise ValueError("NATIVE_INVENTORY_STATE_AFTER_COMMIT")
+                if bid in placed and name in {"setBlock","setBlockAndUpdate","removeBlock","destroyBlock"} and i<=commit:
+                    raise ValueError("NATIVE_INVENTORY_WORLD_BEFORE_COMMIT")

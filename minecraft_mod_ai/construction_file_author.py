@@ -522,7 +522,8 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
             source, checked_behaviors, checked_events,
             materialized_events=registered_custom)
         from .placed_instance_plan import BINDING as PLACED_BINDING
-        if spec.get("bindings", {}).get(PLACED_BINDING):
+        from .native_inventory_plan import BINDING as INVENTORY_BINDING
+        if any(spec.get("bindings", {}).get(key) for key in (PLACED_BINDING, INVENTORY_BINDING)):
             from .placed_instance_dispatch import resolve_placed_receipts, verify_placed_handlers
             from .host_timed_block_operation import materialized_timer_owners
             from .host_prerequisite_api import read_prerequisite_apis
@@ -530,10 +531,15 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
             from .construction_file_api_evidence import FileAPIEvidence
             prerequisite = read_prerequisite_apis(context, target_path=spec["target_path"], source_context=source_context)
             owners = materialized_timer_owners({**context, "host_verified_prerequisite_api": prerequisite})
-            placed = resolve_placed_receipts(spec["bindings"], checked_behaviors,
-                owners, state_access_contract(prerequisite))
+            contracts = state_access_contract(prerequisite)
+            placed = resolve_placed_receipts(spec["bindings"], checked_behaviors, owners, contracts)
+            from .native_inventory_plan import resolve_inventory_bindings, verify_inventory_handlers
+            inventory = resolve_inventory_bindings(spec["bindings"], checked_behaviors, contracts)
+            for bid in placed.keys() & inventory.keys():
+                placed[bid]["inventory"] = inventory[bid]
             api = FileAPIEvidence(context["symbols"], target_path=spec["target_path"], owner=package + "." + name)
             verify_placed_handlers(source, placed, bound, checked_behaviors, api)
+            verify_inventory_handlers(source, inventory, bound, api, placed=placed)
     verify_source = context.get("verify_source")
     if verify_source:
         verify_source(source, spec["target_path"])
