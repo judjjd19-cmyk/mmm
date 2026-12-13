@@ -41,6 +41,8 @@ def _validate_input(row, raw):
         result.append(f"if (!java.util.List.of({choices}).contains(text_{name})) {error}")
     if row.get("encoding") == "selection_tokens":
         result.append(f"normalized.put({_lit(name)}, String.join(\",\", selectionTokens(text_{name})));")
+    elif row.get("encoding") == "inventory_slots":
+        result.append(f"normalized.put({_lit(name)}, selectionSlots(text_{name}).stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(\",\")));")
     else:
         result.append(f"normalized.put({_lit(name)}, text_{name});")
     return result
@@ -157,6 +159,21 @@ public final class AuthoredActions {{
             if (!token.matches("[A-Za-z0-9_./:-]{{1,256}}") || result.size() >= 256)
                 throw new IllegalArgumentException("invalid selection token");
             result.add(token);
+        }}
+        return java.util.List.copyOf(result);
+    }}
+
+    // Preserve repeated slot IDs as selected quantities, but never accept
+    // item registry names, signed indices, offhand or equipment addresses.
+    public static java.util.List<Integer> selectionSlots(String text) {{
+        var result = new java.util.ArrayList<Integer>();
+        for (String token : selectionTokens(text)) {{
+            if (!token.matches("0|[1-9][0-9]{{0,9}}"))
+                throw new IllegalArgumentException("invalid inventory slot");
+            int slot = Integer.parseInt(token);
+            if (slot >= net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE)
+                throw new IllegalArgumentException("inventory slot out of bounds");
+            result.add(slot);
         }}
         return java.util.List.copyOf(result);
     }}

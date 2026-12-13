@@ -37,7 +37,7 @@ def repair_material_frontier(rows, roots, choose_inputs):
     rows = [(owner, kind, list(inputs), result, details)
             for owner, kind, inputs, result, details in rows]
     outputs = {row[3] for row in rows}
-    roots = set(roots) - outputs
+    roots = (set(roots) | {item for row in rows for item in row[2]}) - outputs
     repaired = []
     while True:
         available, pending = material_frontier(rows, roots)

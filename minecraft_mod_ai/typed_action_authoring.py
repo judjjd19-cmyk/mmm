@@ -333,7 +333,7 @@ def action_metadata_schema():
         if kind == "string":
             # Host-derived collection transport is an optional string ABI
             # annotation. Scalar action contracts retain their exact shape.
-            fields["encoding"] = {"const": "selection_tokens"}
+            fields["encoding"] = {"enum": ["selection_tokens", "inventory_slots"]}
         branches.append(
             {
                 "type": "object",
@@ -534,7 +534,15 @@ def _received_selection_fields(record):
             field = {"name": name, "type": "string", "label": name.replace("_", " "),
                      "max_length": default_action_text_capacity(len(operands)), "choices": []}
             if operand["collection"]:
-                field["encoding"] = "selection_tokens"
+                action = record.get("server_action")
+                intent = action.get("intent", "") if isinstance(action, Mapping) else str(action or "")
+                # Only an explicitly submitted slot collection belonging to
+                # an actual inventory transaction gets an inventory picker.
+                # Generic collections of registry IDs remain selection tokens.
+                slots = re.search(r"(?:^|_)slots?(?:_|$)", name, re.I)
+                inventory = re.search(r"\b(?:player(?:'s)?\s+inventory|from\s+(?:the\s+)?inventory)\b",
+                                      intent, re.I)
+                field["encoding"] = "inventory_slots" if slots and inventory else "selection_tokens"
             result.append(field)
     return result
 

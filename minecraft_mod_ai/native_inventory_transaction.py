@@ -109,6 +109,47 @@ public static boolean stageInventoryConsume(java.util.List<net.minecraft.world.i
     return true;
 }
 
+// The client sends selected slot addresses, never authoritative ItemStacks.
+// Match every selected unit against the independently computed server
+// requirement, then stage only those exact native inventory addresses.
+public static boolean stageSelectedInventoryConsume(
+        java.util.List<net.minecraft.world.item.ItemStack> requested,
+        java.util.List<Integer> selectedSlots) {
+    var t = $mmmOpenInventory();
+    if (t.failed || requested == null || requested.isEmpty()
+            || selectedSlots == null || selectedSlots.isEmpty() || selectedSlots.size() > 256)
+        return t.reject();
+    var remaining = new java.util.ArrayList<net.minecraft.world.item.ItemStack>();
+    long total = 0;
+    for (var wanted : requested) {
+        if (wanted == null || wanted.isEmpty() || wanted.getCount() <= 0) return t.reject();
+        total += wanted.getCount();
+        if (total > selectedSlots.size()) return t.reject();
+        remaining.add(wanted.copy());
+    }
+    if (total != selectedSlots.size()) return t.reject();
+    for (Integer slot : selectedSlots) {
+        if (slot == null || slot < 0 || slot >= t.slots.length - 1) return t.reject();
+        var actual = t.staged[slot];
+        if (actual.isEmpty()) return t.reject();
+        int matched = -1;
+        for (int i = 0; i < remaining.size(); i++) {
+            var need = remaining.get(i);
+            if (!need.isEmpty()
+                    && net.minecraft.world.item.ItemStack.isSameItemSameComponents(actual, need)) {
+                matched = i;
+                break;
+            }
+        }
+        if (matched < 0) return t.reject();
+        var need = remaining.get(matched);
+        remaining.set(matched, need.getCount() == 1
+                ? net.minecraft.world.item.ItemStack.EMPTY : need.copyWithCount(need.getCount() - 1));
+        if (!t.consume(actual.copyWithCount(1), slot, slot + 1)) return t.reject();
+    }
+    return remaining.stream().allMatch(net.minecraft.world.item.ItemStack::isEmpty) || t.reject();
+}
+
 public static boolean stageHeldConsume(net.minecraft.world.InteractionHand hand, int count) {
     var t = $mmmOpenInventory();
     if (t.failed || hand == null || count <= 0) return t.reject();
@@ -167,7 +208,7 @@ public static synchronized boolean runInventoryCallback(
 '''
 
 HOST_METHODS = frozenset({"runInventoryCallback", "stageInventoryConsume",
-    "stageHeldConsume", "stageInventoryGrant", "commitInventoryStage"})
+    "stageHeldConsume", "stageSelectedInventoryConsume", "stageInventoryGrant", "commitInventoryStage"})
 
 
 def bind_inventory_runtime(body, enabled):

@@ -29,9 +29,26 @@ def _candidates(plan):
                  or occurrence_family(r) in {"block_use", "block_attack", "item_use", "block_break"})}
 
 
-def _receipt(row, operations):
+def _slot_selection(scope, bid, operations):
+    if "consume_inventory" not in operations:
+        return None
+    for receipt in scope.get("source_ui_behavior_plan", {}).values():
+        if receipt.get("behavior_id") != bid or "event" not in receipt:
+            continue
+        slots = [(i, field) for i, field in enumerate(receipt["event"].get("inputs", ()))
+                 if field.get("encoding") == "inventory_slots"]
+        if len(slots) > 1:
+            raise ValueError("NATIVE_INVENTORY_MULTIPLE_SLOT_LISTS_REQUIRE_DISTINCT_CONTRACT")
+        if slots:
+            index, field = slots[0]
+            return {"input_name": field["name"], "parameter_index": index + 1}
+    return None
+
+
+def _receipt(row, operations, slot_selection=None):
     return {"source_sha256": _digest(_source(row)), "requirement_id": row["requirement_id"],
-            "operations": operations}
+            "operations": operations,
+            **({"slot_selection": slot_selection} if slot_selection else {})}
 
 
 def _validate_ops(ops):
@@ -52,7 +69,8 @@ def checked_inventory_plan(plan):
         raise ValueError("NATIVE_INVENTORY_BEHAVIOR_DRIFT")
     for bid, entry in saved.items():
         _validate_ops(entry["operations"])
-        if entry != _receipt(candidates[bid], entry["operations"]):
+        if entry != _receipt(candidates[bid], entry["operations"],
+                             _slot_selection(plan.request_scope, bid, entry["operations"])):
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
     return saved
 
@@ -88,7 +106,7 @@ def bind_inventory_plan(router, plan, version):
             data_name="select_native_inventory_transaction_" + bid, parameters=schema)
         Draft202012Validator(schema).validate(response)
         ops = selected_members(OPERATIONS, response["operations"])
-        result[bid] = _receipt(row, ops)
+        result[bid] = _receipt(row, ops, _slot_selection(plan.request_scope, bid, ops))
     if result == old:
         return plan
     return replace(plan, request_scope={**deepcopy(plan.request_scope), KEY: result})
@@ -117,11 +135,18 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     for bid, receipt in data.items():
         _validate_ops(receipt["operations"])
         row = rows.get(bid)
-        if row is None or receipt != _receipt(row, receipt["operations"]) or not receipt["operations"]:
+        if row is None or receipt != _receipt(row, receipt["operations"], receipt.get("slot_selection")) or not receipt["operations"]:
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
+        if receipt.get("slot_selection"):
+            plans = json.loads(bindings.get("source_ui_behavior_plan_json") or "{}")
+            expected = _slot_selection({"source_ui_behavior_plan": plans}, bid, receipt["operations"])
+            if receipt["slot_selection"] != expected:
+                raise ValueError("NATIVE_INVENTORY_SELECTION_SOURCE_DRIFT")
         # No arbitrary native effect may share the reversible inventory
         # backend. Dedicated reversible participants are required first.
-        if set(row.get("runtime_state_writes") or ()) - {"block.state", "player.inventory"}:
+        # Native inventory aliases are the same platform-owned collection,
+        # not a new unmaterialized state writer.
+        if set(row.get("runtime_state_writes") or ()) - {"block.state", "player.inventory", "player_inventory"}:
             raise ValueError("NATIVE_INVENTORY_UNSUPPORTED_SIDE_EFFECT: " + bid)
         result[bid] = {**receipt, "state_owner": model}
     return result
@@ -157,8 +182,17 @@ def render_inventory_stages(router, scoped, *, frame, backend, data_name):
                 purpose=("Compute the exact original required input item stacks, with positive counts."
                          if op == "consume_inventory" else
                          "Compute the exact original output item stacks, with positive counts."))
-            method = "stageInventoryConsume" if op == "consume_inventory" else "stageInventoryGrant"
-            expression = owner + "." + method + "(" + value + ")"
+            selection = plan.get("slot_selection") if op == "consume_inventory" else None
+            if selection:
+                index = selection["parameter_index"]
+                if index >= len(parameters) or parameters[index][0] != "java.lang.String":
+                    raise ValueError("NATIVE_INVENTORY_SLOT_PARAMETER_ABI_DRIFT")
+                action_owner = owner.rsplit(".", 1)[0] + ".AuthoredActions"
+                expression = (owner + ".stageSelectedInventoryConsume(" + value + ", "
+                              + action_owner + ".selectionSlots(" + parameters[index][1] + "))")
+            else:
+                method = "stageInventoryConsume" if op == "consume_inventory" else "stageInventoryGrant"
+                expression = owner + "." + method + "(" + value + ")"
         result.append("if (!(" + expression + ")) return false;")
     return result
 
@@ -212,7 +246,7 @@ def strip_host_guards(source, frame):
     if len(methods) != 1:
         raise ValueError("NATIVE_INVENTORY_MEMBER_DRIFT")
     owner = frame["host_inventory_transaction"]["state_owner"]
-    names = {"stageHeldConsume", "stageInventoryConsume", "stageInventoryGrant", "commitInventoryStage"}
+    names = {"stageHeldConsume", "stageInventoryConsume", "stageSelectedInventoryConsume", "stageInventoryGrant", "commitInventoryStage"}
     def identity(text):
         return class_body_token_identity("void guard() {" + text + "}")
     guards = [n for n in methods[0].child_by_field_name("body").named_children
@@ -272,9 +306,10 @@ def verify_inventory_handlers(source, plans, events, api, *, placed=()):
         statements=effect.child_by_field_name("body").named_children
         guards=[]
         for i,n in enumerate(statements):
-            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"commitInventoryStage"})
+            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"stageSelectedInventoryConsume", "commitInventoryStage"})
             if name: guards.append((i,name))
-        expected=[names[op] for op in plan["operations"]]+["commitInventoryStage"]
+        expected=[("stageSelectedInventoryConsume" if op == "consume_inventory" and plan.get("slot_selection")
+                   else names[op]) for op in plan["operations"]]+["commitInventoryStage"]
         if [name for _,name in guards]!=expected:
             raise ValueError("NATIVE_INVENTORY_STAGE_ORDER_DRIFT")
         commit=guards[-1][0]
