@@ -25,6 +25,9 @@ class Choose:
         if data_name.startswith("select_block_instance_sampling_group_"):
             return {"blocks": {key: key in self.blocks
                                for key in parameters["properties"]["blocks"]["properties"]}}
+        if data_name.startswith("select_placed_sampled_reads_"):
+            return {"reads": {key: key == self.fields[0]
+                              for key in parameters["properties"]["reads"]["properties"]}}
         row = json.loads(messages[-1]["content"])["behavior"]
         branches = {b["properties"]["mode"]["enum"][0]: b["properties"]
                     for b in parameters["anyOf"]}
@@ -84,6 +87,7 @@ def test_same_engine_independent_owner_graphs(prefix, position):
     assert placed_fields(bound) == sorted(fields)
     assert all(data[b]["fields"] == sorted(fields) for b in data)
     rows = {r["behavior_id"]: r for r in bound.request_scope["behavior_requirements"]}
+    assert set(rows[prefix + "_advance"]["state_reads"]) == set(fields)
     assert rows[prefix + "_create"]["runtime_state_writes"] == ["block.state"]
     assert rows[prefix + "_remove"]["runtime_state_writes"] == ["block.state"]
     assert bind_placed_instance_state(None, bound) is bound

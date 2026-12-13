@@ -105,7 +105,8 @@ def _received_submission_partition(trigger, intent, occurrence_family):
     boundary = _CLIENT_RECEIVE.match(intent)
     if boundary is None or not client_receive_operands(boundary["activation"]):
         return None
-    if _CLIENT_RECEIVE.search(intent[boundary.end():]):
+    if re.search(r"(?:^|(?<=[.!?;])\s+)(?:on|upon|after)\s+"
+                 r"(?:receiving|receipt\s+of)\b", intent[boundary.end():], re.I):
         return None
     # A command alternative may describe the screen explicitly when the
     # physical activation is the first clause. Keep the entire original

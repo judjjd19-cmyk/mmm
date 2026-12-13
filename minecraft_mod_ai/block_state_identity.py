@@ -288,13 +288,18 @@ def _choose_aliases(router, group):
     bounded = group.get("identity_basis") == "bounded_numeric_storage"
     canonical_candidates = group.get("canonical_candidates", group["stored_names"])
     candidates = [name for name in names if name not in group["stored_names"]]
-    properties = {"canonical": {"type": "string", "enum": canonical_candidates},
-                  "aliases": membership_schema(candidates)}
-    if bounded:
-        properties["storage_witness"] = {"type": "integer",
-            "enum": [r["index"] for r in group["stored_records"]]}
-    schema = {"type": "object", "properties": properties,
-              "required": list(properties), "additionalProperties": False}
+    def branch(survivors, alias_names):
+        properties = {"canonical": {"type": "string", "enum": survivors},
+                      "aliases": membership_schema(alias_names)}
+        if bounded:
+            properties["storage_witness"] = {"type": "integer",
+                "enum": [r["index"] for r in group["stored_records"]]}
+        return {"type": "object", "properties": properties,
+                "required": list(properties), "additionalProperties": False}
+    branches = ([branch([name], [alias for alias in candidates if alias != name])
+                 for name in canonical_candidates] if bounded
+                else [branch(canonical_candidates, candidates)])
+    schema = branches[0] if len(branches) == 1 else {"anyOf": branches}
     context = group
     answer = router.generate_structured_data("planner", [
         {"role": "system", "content": (
@@ -315,9 +320,8 @@ def _choose_aliases(router, group):
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         data_name="resolve_block_scalar_identity_" + _digest(context)[:20], parameters=schema)
     Draft202012Validator(schema).validate(answer)
-    aliases = selected_members(candidates, answer["aliases"])
-    if answer["canonical"] in aliases:
-        raise ValueError("BLOCK_STATE_IDENTITY_SELF_ALIAS")
+    alias_names = [name for name in candidates if not bounded or name != answer["canonical"]]
+    aliases = selected_members(alias_names, answer["aliases"])
     return {"canonical": answer["canonical"] if aliases else "KEEP_SEPARATE",
             "aliases": aliases,
             **({"storage_witness": answer["storage_witness"]} if bounded else {})}

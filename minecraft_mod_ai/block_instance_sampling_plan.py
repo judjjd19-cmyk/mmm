@@ -110,6 +110,18 @@ def receipt_matches(row, receipt):
                        else _receipt(row, receipt["block"]))
 
 
+def extend_sampling_read_edges(original, updated, receipt):
+    """Retain physical ownership when adding approved reads on that owner."""
+    if not receipt_matches(original, receipt):
+        raise ValueError("BLOCK_INSTANCE_SAMPLING_BEHAVIOR_DRIFT")
+    if (any(original.get(k) != updated.get(k)
+            for k in (set(original) | set(updated)) - {"state_reads"})
+            or not set(original.get("state_reads", ())) <= set(updated.get("state_reads", ()))):
+        raise ValueError("BLOCK_INSTANCE_SAMPLING_READ_EXTENSION_INVALID")
+    return (_group_receipt(updated, receipt_blocks(receipt)) if "blocks" in receipt
+            else _receipt(updated, receipt["block"]))
+
+
 def _choose_group(router, row, candidates, *, delegated=None):
     from .model_finite_selection import membership_schema, selected_members
     ids = sorted(candidates)

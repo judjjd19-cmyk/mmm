@@ -142,15 +142,37 @@ def _validate_decision(row, group, decision, plan):
             raise ValueError("PLACED_STATE_CONSUMER_UNBOUND")
         return
     if (mode not in modes or pos not in POSITIONS
-            or (mode != "create" and pos != "callback_block")
-            or (row["behavior_id"] in group["sampled"] and reads)):
+            or (mode != "create" and pos != "callback_block")):
         raise ValueError("PLACED_STATE_OCCURRENCE_MODE_INVALID")
 
 
 def _choose(router, plan, group, row):
     modes = _eligible(row, group, plan)
     if row["behavior_id"] in group["sampled"]:
-        return {"mode": "update", "position": "callback_block", "reads": []}
+        # The selected physical owner is already fixed. Complete the
+        # read ABI before the callback body is authored: growth/processing
+        # may need sibling state that the provisional writer never listed.
+        from .model_finite_selection import membership_schema, selected_members
+        fields = sorted(set(group["fields"]) - set(row.get("state_reads", ())))
+        if not fields:
+            return {"mode": "update", "position": "callback_block", "reads": []}
+        schema = {"type": "object", "properties": {"reads": membership_schema(fields)},
+                  "required": ["reads"], "additionalProperties": False}
+        answer = router.generate_structured_data("planner", [
+            {"role": "system", "content": (
+                "The physical instance and recurring occurrence are already approved. "
+                "Select every additional field of THIS SAME placed instance that "
+                "must be read to evaluate its original guards or compute its next value. "
+                "A relative update needs its old value. Include a field only when the "
+                "source operation needs it; do not select unrelated fields. "
+                "No additional write, occurrence, type or owner can be created.")},
+            {"role": "user", "content": json.dumps({
+                "behavior": row, "fields": group["declarations"],
+                "same_instance_lifecycle": group["rows"]}, ensure_ascii=False)}],
+            data_name="select_placed_sampled_reads_" + row["behavior_id"], parameters=schema)
+        Draft202012Validator(schema).validate(answer)
+        return {"mode": "update", "position": "callback_block",
+                "reads": selected_members(fields, answer["reads"])}
     if not modes:
         if _state_names(row) & set(group["fields"]):
             raise ValueError("PLACED_STATE_CONSUMER_SOURCE_REQUIRED: " + row["behavior_id"])
@@ -238,15 +260,14 @@ def _validate_receipts(plan):
 
 
 def bind_placed_instance_state(router, plan):
-    if plan.request_scope.get(KEY):
-        _validate_receipts(plan)
-        return plan
-    groups = _groups(plan)
+    previous = _validate_receipts(plan)
+    groups = [g for g in _groups(plan) if g["requirement_id"] not in previous]
     if not groups or router is None:
         return plan
     scope = deepcopy(plan.request_scope)
-    receipts = {}
+    receipts = deepcopy(previous)
     rows = {r["behavior_id"]: r for r in scope["behavior_requirements"]}
+    from .block_instance_sampling_plan import KEY as SAMPLING_KEY, extend_sampling_read_edges
     for group in groups:
         decisions = {}
         for row in group["rows"]:
@@ -254,7 +275,12 @@ def bind_placed_instance_state(router, plan):
             _validate_decision(row, group, decision, plan)
             target = rows[row["behavior_id"]]
             if decision["reads"]:
+                before = deepcopy(target)
                 target["state_reads"] = list(dict.fromkeys([*target.get("state_reads", ()), *decision["reads"]]))
+                if row["behavior_id"] in group["sampled"]:
+                    sampled = scope[SAMPLING_KEY]
+                    sampled[row["behavior_id"]] = extend_sampling_read_edges(
+                        before, target, sampled[row["behavior_id"]])
             if decision["mode"] in {"create", "remove"}:
                 # Perform the checked physical mutation before any other
                 # declared native effect (e.g. input/output item transfer).

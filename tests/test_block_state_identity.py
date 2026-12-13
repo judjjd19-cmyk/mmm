@@ -123,7 +123,7 @@ def test_mixed_numeric_provisional_storage_uses_one_lossless_field():
         def generate_structured_data(self, *args, **kwargs):
             assert kwargs["parameters"]["properties"]["canonical"]["enum"] == ["progress"]
             return {"canonical": "progress", "aliases": {
-                "progress": False, "completed_percent": True}, "storage_witness": 0}
+                "completed_percent": True}, "storage_witness": 0}
     result = reconcile_block_state_identity(Resolve(), plan)
     assert result.structured_sections["state_model"]["specification"]["variables"] == [first]
     assert all(row["state_writes"] == ["progress"] for row in result.request_scope["behavior_requirements"])
