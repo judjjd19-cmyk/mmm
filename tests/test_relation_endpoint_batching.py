@@ -17,7 +17,10 @@ def test_endpoint_batch_schema_covers_cross_feature_targets(monkeypatch):
         source_ids = [x["entity_id"] for x in payload["source_entities"]]
         target_ids = [x["entity_id"] for x in payload["target_entities"]]
         assert "ordinary_edges" not in payload
-        assert "node_16" in target_ids
+        if source_ids != ["node_16"]:
+            assert "node_16" in target_ids
+        else:
+            assert "node_16" not in target_ids  # only a self-edge would be possible
         calls.append(source_ids)
         result = {"relations": [
             {"source_id": "node_0", "target_id": "node_16", "relation_type": "requires"}
