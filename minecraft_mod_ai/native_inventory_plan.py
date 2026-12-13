@@ -15,6 +15,7 @@ KEY = "native_inventory_transaction_contracts"
 BINDING = KEY + "_json"
 OPERATIONS = ("consume_held", "consume_inventory", "grant_inventory")
 INVENTORY_WRITE_NAMES = frozenset({"player.inventory", "player_inventory"})
+DELIVERIES = ("inventory_only", "overflow_drop")
 
 
 def _candidates(plan):
@@ -46,10 +47,17 @@ def _slot_selection(scope, bid, operations):
     return None
 
 
-def _receipt(row, operations, slot_selection=None):
+def _receipt(row, operations, slot_selection=None, delivery=None):
+    if delivery is not None and (delivery not in DELIVERIES or "grant_inventory" not in operations):
+        raise ValueError("NATIVE_INVENTORY_DELIVERY_CONTRACT_INVALID")
     return {"source_sha256": _digest(_source(row)), "requirement_id": row["requirement_id"],
             "operations": operations,
-            **({"slot_selection": slot_selection} if slot_selection else {})}
+            **({"slot_selection": slot_selection} if slot_selection else {}),
+            **({"delivery": delivery} if delivery is not None else {})}
+
+
+def _grant_method(plan):
+    return "stageInventoryGrantOrDrop" if plan.get("delivery") == "overflow_drop" else "stageInventoryGrant"
 
 
 def _validate_ops(ops):
@@ -71,7 +79,8 @@ def checked_inventory_plan(plan):
     for bid, entry in saved.items():
         _validate_ops(entry["operations"])
         if entry != _receipt(candidates[bid], entry["operations"],
-                             _slot_selection(plan.request_scope, bid, entry["operations"])):
+                             _slot_selection(plan.request_scope, bid, entry["operations"]),
+                             entry.get("delivery")):
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
     return saved
 
@@ -89,14 +98,34 @@ def bind_inventory_plan(router, plan, version):
         # The source partition already proves an explicit native inventory
         # output. Do not ask a second model to omit that mandatory effect.
         if break_owner(plan.request_scope, bid) is not None:
-            result[bid] = _receipt(row, ["grant_inventory"])
+            # A completed native removal cannot be undone by refusing an
+            # output because the receiver's inventory is full.
+            result[bid] = _receipt(row, ["grant_inventory"], delivery="overflow_drop")
             continue
         if bid in old:
-            result[bid] = old[bid]
+            previous = old[bid]
+            if "grant_inventory" not in previous["operations"] or "delivery" in previous:
+                result[bid] = previous
+                continue
+            schema = {"type": "object", "properties": {
+                "delivery": {"type": "string", "enum": list(DELIVERIES)}},
+                "required": ["delivery"], "additionalProperties": False}
+            answer = router.generate_structured_data("planner", [
+                {"role": "system", "content": (
+                    "Bind the existing output's capacity policy. overflow_drop only if the "
+                    "approved effect allows delivery of excess output as item entities; "
+                    "inventory_only requires sufficient inventory before committing. "
+                    "Do not change inputs, counts or output identities.")},
+                {"role": "user", "content": json.dumps({"behavior": row}, ensure_ascii=False)}],
+                data_name="bind_native_output_delivery_" + bid, parameters=schema)
+            Draft202012Validator(schema).validate(answer)
+            result[bid] = _receipt(row, previous["operations"], previous.get("slot_selection"),
+                                   answer["delivery"])
             continue
         from .model_finite_selection import membership_schema, selected_members
-        schema = {"type": "object", "properties": {"operations": membership_schema(OPERATIONS)},
-                  "required": ["operations"], "additionalProperties": False}
+        schema = {"type": "object", "properties": {"operations": membership_schema(OPERATIONS),
+                      "delivery": {"type": "string", "enum": list(DELIVERIES)}},
+                  "required": ["operations", "delivery"], "additionalProperties": False}
         response = router.generate_structured_data("planner", [
             {"role": "system", "content": (
                 "Classify the ORIGINAL server effect's mandatory player inventory transfers. "
@@ -105,15 +134,18 @@ def bind_inventory_plan(router, plan, version):
                 "(not another matching item elsewhere), consume_inventory for requested ingredient "
                 "stacks in main inventory, grant_inventory for item outputs delivered to inventory. "
                 "Each selected operation may transfer a typed list of stacks. All selected inputs "
-                "and outputs form one atomic transaction; insufficient input or capacity rejects "
-                "without consumption, output or canonical state change. Do not select a mutation "
+                "and outputs form one atomic transaction. Insufficient input rejects without changes. "
+                "Choose overflow_drop only for an output explicitly allowed to become item entities "
+                "when inventory capacity is insufficient, otherwise inventory_only. "
+                "Do not select a mutation "
                 "for a read-only display, inventory check, passive observation, equipment change, "
                 "world-only drop or unrelated action. Do not invent item IDs, Java or counts.")},
             {"role": "user", "content": json.dumps({"behavior": row}, ensure_ascii=False)}],
             data_name="select_native_inventory_transaction_" + bid, parameters=schema)
         Draft202012Validator(schema).validate(response)
         ops = selected_members(OPERATIONS, response["operations"])
-        result[bid] = _receipt(row, ops, _slot_selection(plan.request_scope, bid, ops))
+        result[bid] = _receipt(row, ops, _slot_selection(plan.request_scope, bid, ops),
+                               answer["delivery"] if "grant_inventory" in ops else None)
     if result == old:
         return plan
     return replace(plan, request_scope={**deepcopy(plan.request_scope), KEY: result})
@@ -142,7 +174,7 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     for bid, receipt in data.items():
         _validate_ops(receipt["operations"])
         row = rows.get(bid)
-        if row is None or receipt != _receipt(row, receipt["operations"], receipt.get("slot_selection")) or not receipt["operations"]:
+        if row is None or receipt != _receipt(row, receipt["operations"], receipt.get("slot_selection"), receipt.get("delivery")) or not receipt["operations"]:
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
         if receipt.get("slot_selection"):
             plans = json.loads(bindings.get("source_ui_behavior_plan_json") or "{}")
@@ -205,7 +237,7 @@ def render_inventory_stages(router, scoped, *, frame, backend, data_name):
                 expression = (owner + ".stageSelectedInventoryConsume(" + value + ", "
                               + action_owner + ".selectionSlots(" + parameters[index][1] + "))")
             else:
-                method = "stageInventoryConsume" if op == "consume_inventory" else "stageInventoryGrant"
+                method = "stageInventoryConsume" if op == "consume_inventory" else _grant_method(plan)
                 expression = owner + "." + method + "(" + value + ")"
         result.append("if (!(" + expression + ")) return false;")
     return result
@@ -260,7 +292,8 @@ def strip_host_guards(source, frame):
     if len(methods) != 1:
         raise ValueError("NATIVE_INVENTORY_MEMBER_DRIFT")
     owner = frame["host_inventory_transaction"]["state_owner"]
-    names = {"stageHeldConsume", "stageInventoryConsume", "stageSelectedInventoryConsume", "stageInventoryGrant", "commitInventoryStage"}
+    names = {"stageHeldConsume", "stageInventoryConsume", "stageSelectedInventoryConsume",
+             "stageInventoryGrant", "stageInventoryGrantOrDrop", "commitInventoryStage"}
     def identity(text):
         return class_body_token_identity("void guard() {" + text + "}")
     guards = [n for n in methods[0].child_by_field_name("body").named_children
@@ -320,9 +353,10 @@ def verify_inventory_handlers(source, plans, events, api, *, placed=()):
         statements=effect.child_by_field_name("body").named_children
         guards=[]
         for i,n in enumerate(statements):
-            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"stageSelectedInventoryConsume", "commitInventoryStage"})
+            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"stageSelectedInventoryConsume", "stageInventoryGrantOrDrop", "commitInventoryStage"})
             if name: guards.append((i,name))
         expected=[("stageSelectedInventoryConsume" if op == "consume_inventory" and plan.get("slot_selection")
+                   else _grant_method(plan) if op == "grant_inventory"
                    else names[op]) for op in plan["operations"]]+["commitInventoryStage"]
         if [name for _,name in guards]!=expected:
             raise ValueError("NATIVE_INVENTORY_STAGE_ORDER_DRIFT")

@@ -62,9 +62,19 @@ def source_catalogue(sections, requirement):
         elif isinstance(value, list):
             for i, child in enumerate(value):
                 visit(child, path + "[" + str(i) + "]")
+    # Only execution-authority records; asset descriptions and save-format
+    # details do not establish an independent callback.
+    allowed = {
+        "behavior_contract": {"actors", "entry_conditions", "outputs", "success_postconditions", "ordering_and_timing"},
+        "algorithm": {"steps", "branches", "iterations"},
+        "integration": {"entry_points", "responsibilities", "interfaces"},
+        "state_model": {"updates", "transitions"},
+        "resources_and_ui": {"interactions"},
+        "verification": {"success_cases", "failure_cases"},
+    }
     for section, data in sorted(sections.items()):
         for concern, rows in sorted(data.get("specification", {}).items()):
-            if isinstance(rows, list):
+            if concern in allowed.get(section, ()) and isinstance(rows, list):
                 for i, row in enumerate(rows):
                     if isinstance(row, dict) and row.get("source_requirement_id") == requirement:
                         visit(row, section + "." + concern + "[" + str(i) + "]")
@@ -79,10 +89,9 @@ def decision_schema(effect, catalogue):
         "required": ["end", "owner"], "additionalProperties": False}
     witness = {"type": "object", "properties": {
         "ref": {"type": "string", "enum": sorted(catalogue)},
-        "start": {"type": "integer", "minimum": 0},
-        "end": {"type": "integer", "minimum": 1},
+        "quote": {"type": "string", "minLength": 1, "maxLength": 1024},
         "role": {"type": "string", "enum": ["activation", "condition", "effect"]}},
-        "required": ["ref", "start", "end", "role"], "additionalProperties": False}
+        "required": ["ref", "quote", "role"], "additionalProperties": False}
     return {"anyOf": [
         {"type": "object", "properties": {"backend": {"const": RETAIN}},
          "required": ["backend"], "additionalProperties": False},
@@ -115,7 +124,9 @@ def project(original, catalogue, decision):
         raise ValueError("SOURCE_OPERATION_PARTITION_INCOMPLETE")
     evidence, roles = [], set()
     for row in decision["witnesses"]:
-        quote = slice_tokens(catalogue[row["ref"]], row["start"], row["end"])
+        quote = row["quote"]
+        if not quote.strip() or quote not in catalogue[row["ref"]]:
+            raise ValueError("SOURCE_OPERATION_WITNESS_UNGROUNDED")
         roles.add(row["role"])
         evidence.append((row["role"], row["ref"], quote))
     if not {"activation", "effect"} <= roles or len(evidence) != len(set(evidence)):

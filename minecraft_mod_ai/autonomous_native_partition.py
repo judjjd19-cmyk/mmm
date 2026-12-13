@@ -105,19 +105,19 @@ def validate_partitions(plan):
 
 
 def _author(router, original, catalogue, peers, declarations, event):
-    from .fixed_template_generation import generate_fixed_template_value
+    from .fixed_template_generation import generate_fixed_planner_value
     schema = decision_schema(original["effects"], catalogue)
     # This fixed compiler task never changes with the user's vocabulary,
     # entity identifiers, language, or the previous failure's prompt.
     context = {"operation": original, "effect_tokens": list(enumerate(tokens(original["effects"]))),
-               "source_fields": {ref: list(enumerate(tokens(value))) for ref, value in catalogue.items()},
+               "source_fields": catalogue,
                "same_requirement_operations": peers, "state_declarations": declarations,
                "available_native_event": event,
                "backends": {
                    RETAIN: "One existing occurrence suffices; no independent removed-instance output.",
                    GRANT: "Independent completed block removal, detached state read, player inventory output.",
                    RESTORE: "Same, plus restore the underlying substrate of an approved above-target placement."}}
-    return generate_fixed_template_value(router, "planner", (
+    return generate_fixed_planner_value(router, (
         {"role": "system", "content": (
             "Compile the existing operation into the supplied execution ports. "
             "Retain unless the approved source requires an independent removed-instance player output "
@@ -125,12 +125,12 @@ def _author(router, original, catalogue, peers, declarations, event):
             "from the approved source, not vocabulary or examples. For a split, assign every effect "
             "token in order to original, native, or both (shared guards); each end is exclusive. "
             "Do not drop conditions, negations, quantities or effects. Select exact source-field "
-            "token spans establishing the native activation and output, plus relevant conditions. "
+            "quotes establishing the native activation and output, plus relevant conditions. "
             "Choose the substrate backend only when the approved source calls for it. "
             "The host owns callback, storage, actor and transaction code. No Java or new text.")},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-    ), response_schema=schema, enable_tools=False,
-        description="Compile source effect intervals into executable event ports")
+    ), response_schema=schema,
+        validate_planner_value=lambda value: project(original, catalogue, value))
 
 
 def partition_autonomous_breaks(plan, router=None, *, author=None):

@@ -3,8 +3,8 @@
 Only actual main/offhand inventory slots participate. Every item and
 component comparison uses the target's ItemStack API. The caller must
 stage ALL transfers, validate canonical writes, then commit before any
-checked physical block transition. No implicit item drop or creative
-duplication is admitted by this backend.
+checked physical block transition. Overflow is a separate explicit delivery
+port; ordinary grants remain inventory-only.
 """
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ MEMBERS = r'''
 private static final ThreadLocal<$mmmInventoryTransaction> $mmmInventoryActive = new ThreadLocal<>();
 
 private static final class $mmmInventoryTransaction {
+    final net.minecraft.server.level.ServerPlayer player;
     final net.minecraft.world.entity.player.Inventory inventory;
+    final java.util.List<net.minecraft.world.item.ItemStack> overflow = new java.util.ArrayList<>();
+    final java.util.List<net.minecraft.world.entity.item.ItemEntity> spawned = new java.util.ArrayList<>();
     final int selected;
     final int[] slots;
     final net.minecraft.world.item.ItemStack[] original, staged;
@@ -25,6 +28,7 @@ private static final class $mmmInventoryTransaction {
     }
 
     $mmmInventoryTransaction(net.minecraft.server.level.ServerPlayer player) {
+        this.player = player;
         inventory = player.getInventory();
         selected = inventory.getSelectedSlot();
         int size = net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE;
@@ -71,7 +75,7 @@ private static final class $mmmInventoryTransaction {
         return remaining == 0;
     }
 
-    boolean grant(net.minecraft.world.item.ItemStack wanted) {
+    boolean grant(net.minecraft.world.item.ItemStack wanted, boolean allowOverflow) {
         if (wanted == null || wanted.isEmpty() || wanted.getCount() <= 0) return false;
         int remaining = wanted.getCount();
         // Merge compatible stacks first, then fill empty non-equipment slots.
@@ -91,7 +95,35 @@ private static final class $mmmInventoryTransaction {
                 remaining -= amount;
             }
         }
-        return remaining == 0;
+        if (remaining == 0) return true;
+        if (!allowOverflow || wanted.getMaxStackSize() <= 0) return false;
+        int limit = wanted.getMaxStackSize();
+        // Bound one synchronous transaction's world allocations without
+        // modifying the requested count or silently discarding any unit.
+        if ((remaining + (long) limit - 1L) / limit > 256 - overflow.size()) return false;
+        while (remaining > 0) {
+            int count = Math.min(remaining, limit);
+            overflow.add(wanted.copyWithCount(count));
+            remaining -= count;
+        }
+        return true;
+    }
+
+    boolean publishOverflow() {
+        for (var stack : overflow) {
+            var item = new net.minecraft.world.entity.item.ItemEntity(
+                    player.level(), player.getX(), player.getY(), player.getZ(), stack.copy());
+            item.setDefaultPickUpDelay();
+            // Remember every attempted entity before publication so a later
+            // failed spawn or exception cannot leave an earlier partial drop.
+            spawned.add(item);
+            if (!player.level().addFreshEntity(item)) return false;
+        }
+        return true;
+    }
+
+    void discardOverflow() {
+        for (var item : spawned) item.discard();
     }
 }
 
@@ -162,7 +194,14 @@ public static boolean stageHeldConsume(net.minecraft.world.InteractionHand hand,
 public static boolean stageInventoryGrant(java.util.List<net.minecraft.world.item.ItemStack> requested) {
     var t = $mmmOpenInventory();
     if (t.failed || requested == null || requested.isEmpty()) return t.reject();
-    for (var stack : requested) if (!t.grant(stack)) return t.reject();
+    for (var stack : requested) if (!t.grant(stack, false)) return t.reject();
+    return true;
+}
+
+public static boolean stageInventoryGrantOrDrop(java.util.List<net.minecraft.world.item.ItemStack> requested) {
+    var t = $mmmOpenInventory();
+    if (t.failed || requested == null || requested.isEmpty()) return t.reject();
+    for (var stack : requested) if (!t.grant(stack, true)) return t.reject();
     return true;
 }
 
@@ -189,11 +228,15 @@ public static synchronized boolean runInventoryCallback(
     try {
         if (!operation.getAsBoolean() || !transaction.committed || !transaction.matches(transaction.staged))
             return false;
+        // Deliver overflow only after every checked effect and canonical
+        // write succeeded. Failed publication rolls back this transaction.
+        if (!transaction.publishOverflow() || !transaction.matches(transaction.staged)) return false;
         accepted = true;
         return true;
     } finally {
         try {
             if (!accepted) {
+                transaction.discardOverflow();
                 transaction.restore(transaction.original);
                 $mmmState.clear();
                 $mmmState.putAll(previousGlobal);
@@ -208,7 +251,8 @@ public static synchronized boolean runInventoryCallback(
 '''
 
 HOST_METHODS = frozenset({"runInventoryCallback", "stageInventoryConsume",
-    "stageHeldConsume", "stageSelectedInventoryConsume", "stageInventoryGrant", "commitInventoryStage"})
+    "stageHeldConsume", "stageSelectedInventoryConsume", "stageInventoryGrant",
+    "stageInventoryGrantOrDrop", "commitInventoryStage"})
 
 
 def bind_inventory_runtime(body, enabled):
