@@ -16,6 +16,7 @@ from hashlib import sha256
 
 from .request_record_ownership import SOURCE_REQUIREMENT, same_action_source, source_trigger_identity
 from .source_occurrence_integrity import occurrence_family
+from .source_open_submit_clauses import effect_partition, explicit_selection_operand
 
 PARTITION = "source_interaction_partition"
 _SPLIT = re.compile(r";\s*|(?<=[.!?])\s+|\n+")
@@ -43,8 +44,13 @@ def _opening(clause):
 def _inputs(clause):
     # Only explicit identifier-shaped operands in the actual submit clause.
     # Generic prose such as "chosen recipe" is not a named Java parameter.
-    return list(dict.fromkeys(name for name in _SELECTED.findall(clause)
+    named = list(dict.fromkeys(name for name in _SELECTED.findall(clause)
                               if "_" in name or any(ch.isupper() for ch in name[1:])))
+    if not named:
+        inferred = explicit_selection_operand(clause)
+        if inferred is not None:
+            named.append(inferred)
+    return named
 
 
 def partition_candidates(record):
@@ -56,9 +62,10 @@ def partition_candidates(record):
     opening = [key for key, clause in clauses.items() if _opening(clause)]
     submit = [key for key, clause in clauses.items()
               if occurrence_family(clause) is None and _SUBMIT.search(clause)]
-    if not any(int(n) < int(o) < int(s) for n in native for o in opening for s in submit):
-        return None
-    return clauses, native, opening, submit
+    if any(int(n) < int(o) < int(s) for n in native for o in opening for s in submit):
+        return clauses, native, opening, submit
+    split = effect_partition(record, occurrence_family)
+    return (split["clauses"], ["0"], ["1"], ["2"]) if split else None
 
 
 def _open_intent(opening):
@@ -77,9 +84,18 @@ def apply_partition(record, decision):
     if (decision.get("decision") != "partition" or n not in native or o not in opening
             or s not in submit or not int(n) < int(o) < int(s)):
         raise ValueError("INTERACTION_PARTITION_BOUNDARY_INVALID")
+    split = effect_partition(record, occurrence_family)
+    if split is not None and clauses != split["clauses"]:
+        split = None
     selected = decision.get("input")
-    if selected != "" and selected not in _inputs(clauses[s]):
+    available = _inputs(clauses[s])
+    if selected != "" and selected not in available:
         raise ValueError("INTERACTION_PARTITION_INPUT_UNGROUNDED")
+    if split is not None and available:
+        if selected == "" and len(available) == 1:
+            selected = available[0]
+        if selected not in available:
+            raise ValueError("INTERACTION_PARTITION_SELECTION_INPUT_REQUIRED")
     original_json = _json(record)
     receipt = {"original_json": original_json,
                "original_sha256": sha256(original_json.encode()).hexdigest(),
@@ -88,10 +104,16 @@ def apply_partition(record, decision):
     common = {SOURCE_REQUIREMENT: record[SOURCE_REQUIREMENT]}
     # Opening is an independent effect. The complete original server action
     # is carried ONLY by the submitted row, not copied into both callbacks.
+    opening_intent = _open_intent(clauses[o])
+    if split is not None:
+        opening_intent = split["opening_effect"] + "\n" + opening_intent
     world = {**common, "trigger": clauses[n],
-             "server_action": {"intent": _open_intent(clauses[o]), "inputs": []},
+             "server_action": {"intent": opening_intent, "inputs": []},
              "client_feedback": clauses[o], PARTITION: {**receipt, "part": "open"}}
     action = deepcopy(record["server_action"])
+    if split is not None:
+        action = ({**action, "intent": split["submission_effect"]}
+                  if isinstance(action, Mapping) else split["submission_effect"])
     ui = {**common, "trigger": clauses[s], "server_action": action,
           "client_feedback": deepcopy(record["client_feedback"]),
           PARTITION: {**receipt, "part": "submit"}}
@@ -159,37 +181,46 @@ def partition_interactions(router, sections, identifiers, *, budget=None):
             output.append(deepcopy(row))
             continue
         clauses, native, opening, submit = candidates
-        fields = {
-            "decision": {"type": "string", "enum": ["keep", "partition"]},
-            "native": {"type": "string", "enum": ["", *native]},
-            "opening": {"type": "string", "enum": ["", *opening]},
-            "submission": {"type": "string", "enum": ["", *submit]},
-            "input": {"type": "string", "enum": ["", *dict.fromkeys(
-                name for key in submit for name in _inputs(clauses[key]))]},
-        }
-        schema = {"type": "object", "properties": fields, "required": list(fields),
-                  "additionalProperties": False}
-        if budget is not None:
-            budget.consume("source_interaction_partition")
-        choice = generate_fixed_template_value(
-            router, "planner", (
-                {"role": "system", "content": (
-                    "The original record may combine a physical world activation with "
-                    "a later independent client submission. Select partition ONLY when "
-                    "the native occurrence opens an interface and the entire supplied "
-                    "server transaction happens AFTER the later explicit submission, "
-                    "not on native activation. If the physical action itself must mutate "
-                    "gameplay, or there are multiple submitted transactions, select keep. "
-                    "Choose only exact native, opening and submission clause IDs from "
-                    "the supplied source. If that submission explicitly sends a named "
-                    "selected identifier, select its existing name from input choices. "
-                    "Do not create additional gameplay effects, arguments, or source clauses.")},
-                {"role": "user", "content": _json({"source": row, "clauses": clauses})},
-            ), response_schema=schema, enable_tools=False,
-            output_token_ceiling=effective_structured_output_token_ceiling(schema),
-            description="Separate source-owned world-open and client-submit occurrences",
-        )
-        Draft202012Validator(schema).validate(choice)
+        split = effect_partition(row, occurrence_family)
+        if split is not None and clauses == split["clauses"]:
+            # Unique source coordinates own this split, not another model choice.
+            names = _inputs(clauses["2"])
+            if len(names) > 1:
+                raise ValueError("INTERACTION_PARTITION_SELECTION_INPUT_AMBIGUOUS")
+            choice = {"decision": "partition", "native": "0", "opening": "1",
+                      "submission": "2", "input": names[0] if names else ""}
+        else:
+            fields = {
+                "decision": {"type": "string", "enum": ["keep", "partition"]},
+                "native": {"type": "string", "enum": ["", *native]},
+                "opening": {"type": "string", "enum": ["", *opening]},
+                "submission": {"type": "string", "enum": ["", *submit]},
+                "input": {"type": "string", "enum": ["", *dict.fromkeys(
+                    name for key in submit for name in _inputs(clauses[key]))]},
+            }
+            schema = {"type": "object", "properties": fields, "required": list(fields),
+                      "additionalProperties": False}
+            if budget is not None:
+                budget.consume("source_interaction_partition")
+            choice = generate_fixed_template_value(
+                router, "planner", (
+                    {"role": "system", "content": (
+                        "The original record may combine a physical world activation with "
+                        "a later independent client submission. Select partition ONLY when "
+                        "the native occurrence opens an interface and the entire supplied "
+                        "server transaction happens AFTER the later explicit submission, "
+                        "not on native activation. If the physical action itself must mutate "
+                        "gameplay, or there are multiple submitted transactions, select keep. "
+                        "Choose only exact native, opening and submission clause IDs from "
+                        "the supplied source. If that submission explicitly sends a named "
+                        "selected identifier, select its existing name from input choices. "
+                        "Do not create additional gameplay effects, arguments, or source clauses.")},
+                    {"role": "user", "content": _json({"source": row, "clauses": clauses})},
+                ), response_schema=schema, enable_tools=False,
+                output_token_ceiling=effective_structured_output_token_ceiling(schema),
+                description="Separate source-owned world-open and client-submit occurrences",
+            )
+            Draft202012Validator(schema).validate(choice)
         parts = apply_partition(row, choice)
         output.extend(parts)
         if len(parts) == 1:

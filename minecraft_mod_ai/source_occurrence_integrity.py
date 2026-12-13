@@ -63,6 +63,24 @@ _EVENT_MARKERS = {
     "dimension_change": ("afterplayerchangelevel", "afterplayerchangeworld", "playerchangedimension"),
     "player_respawn": ("afterplayerrespawn", "afterplayercopy", "playerrespawn"),
 }
+# Exact inspected SAMs for the split block-use ABI in Fabric 26.2.
+_BLOCK_EVENT_OWNER = "net.fabricmc.fabric.api.event.player.BlockEvents"
+_BLOCK_EVENT_PARAMS = (
+    "net.minecraft.world.level.block.state.BlockState",
+    "net.minecraft.world.level.Level", "net.minecraft.core.BlockPos",
+    "net.minecraft.world.entity.player.Player",
+)
+_BLOCK_HIT = "net.minecraft.world.phys.BlockHitResult"
+_MODERN_BLOCK_USE = {
+    _BLOCK_EVENT_OWNER + "#USE_WITHOUT_ITEM": (
+        "useWithoutItem", (*_BLOCK_EVENT_PARAMS, _BLOCK_HIT)),
+    _BLOCK_EVENT_OWNER + "#USE_ITEM_ON": (
+        "useItemOn", ("net.minecraft.world.item.ItemStack", *_BLOCK_EVENT_PARAMS,
+                      "net.minecraft.world.InteractionHand", _BLOCK_HIT)),
+}
+_HELD_ITEM = re.compile(r"\b(?:holding|held item|held stack|item in hand)\b", re.I)
+_EMPTY_HAND = re.compile(r"\b(?:empty[- ]hand(?:ed)?|without (?:an? )?item)\b", re.I)
+
 _UI_WORDS = re.compile(
     r"\b(?:confirm(?:s|ed)?|click(?:s|ed)?|press(?:es|ed)?|choose(?:s)?|select(?:s|ed)?|"
     r"purchase(?:s|d)?|buy|buys|sell|sells|submit(?:s|ted)?|command|button|menu|gui|dialog)\b"
@@ -96,11 +114,13 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
         text = str(behavior.get("trigger") or "")
     else:
         text = str(behavior or "")
-    primary = re.split(r"[;\n]", text, maxsplit=1)[0]
+    primary = re.split(r"[;\n]|(?<=[.!?])\s+", text, maxsplit=1)[0]
     primary = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", primary)
     if _explicit_ui_activation(primary):
         return None
-    if _BLOCK_USE.search(primary) and not _UI_TARGET.search(primary):
+    physical = _BLOCK_USE.search(primary)
+    # A later guard or screen description is not the primary action's target.
+    if physical and not _UI_TARGET.search(primary[:physical.end()]):
         return "block_use"
     # Do not read a historical resource adjective or a world prerequisite
     # as the activation of an explicitly named UI control.
@@ -128,6 +148,18 @@ def inspected_event_matches_original(behavior: Mapping, event: Mapping | str) ->
         event_id = str(event.get("event_id") or "")
     else:
         event_id = str(event)
+    if event_id in _MODERN_BLOCK_USE:
+        if family != "block_use":
+            return False
+        trigger = str(behavior.get("trigger") or "")
+        if (event_id.endswith("#USE_WITHOUT_ITEM") and _HELD_ITEM.search(trigger)
+                or event_id.endswith("#USE_ITEM_ON") and _EMPTY_HAND.search(trigger)):
+            return False
+        method, parameters = _MODERN_BLOCK_USE[event_id]
+        return (not isinstance(event, Mapping) or (
+            event.get("method") == method
+            and tuple(event.get("parameters") or ()) == parameters
+            and event.get("return_type") == "net.minecraft.world.InteractionResult"))
     normalized = event_id.casefold().replace("_", "").replace("$", ".")
     return any(marker in normalized for marker in _EVENT_MARKERS[family])
 
