@@ -110,16 +110,13 @@ def test_empty_sparse_relations_still_review_every_possible_block_entity_host(mo
         payload = kw["selector_context"]
         if "physical_host_selection" in payload:
             selection = payload["physical_host_selection"]
-            return {"mode": "existing_blocks", "blocks": ["terminal"],
+            seen.extend((selection["type"]["entity_id"], row["entity_id"])
+                        for row in selection["candidate_blocks"])
+            return {"blocks": {row["entity_id"]: row["entity_id"] == "terminal"
+                               for row in selection["candidate_blocks"]},
                     "witness": next(iter(selection["witnesses"]))}
-        if "edge_adjudication" not in payload:
-            return {"relations": []}
-        rows = payload["edge_adjudication"]
-        seen.extend((row["source_id"], row["target_id"]) for row in rows)
-        assert "physical host" in kw["instruction"]
-        assert all(len(alias) < 10 for alias in payload["evidence_catalog"])
-        return {row["candidate_id"]: ("accepted:" + next(iter(row["evidence"]))
-                    if row["target_id"] == "terminal" else "not_required") for row in rows}
+        assert "edge_adjudication" not in payload, "physical hosts must have exactly one reviewer"
+        return {"relations": []}
     monkeypatch.setattr(runtime, "_relation_selector", select)
     monkeypatch.setattr(runtime, "deterministic_model_map", lambda _r, ids, fn, **kw: [fn(i) for i in ids])
     result, _ = runtime._run_relations(object(), "design/content_relation", context, {}, None)
@@ -175,9 +172,12 @@ def test_saved_empty_relation_graph_reopens_physical_host_review(monkeypatch):
               "_relation_audit": "obsolete-audit"}
     original = Plan(design, quote, {"requirements": [{"requirement_id": "r", "statement": quote}]})
     monkeypatch.setattr(parallel, "deterministic_model_map", lambda _r, ids, fn, **kw: [fn(i) for i in ids])
-    monkeypatch.setattr(runtime, "_relation_selector", lambda *a, **kw: {
-        row["candidate_id"]: "accepted:" + next(iter(row["evidence"]))
-        for row in kw["selector_context"]["edge_adjudication"]})
+    def select(*args, **kw):
+        selection = kw["selector_context"]["physical_host_selection"]
+        return {"blocks": {row["entity_id"]: row["entity_id"] == "terminal"
+                           for row in selection["candidate_blocks"]},
+                "witness": next(iter(selection["witnesses"]))}
+    monkeypatch.setattr(runtime, "_relation_selector", select)
     restored = restore_saved_content_relations(object(), original).content_design
     assert design["_content_relations"] == []
     assert restored["_relation_audit"] == audit_identity(restored)
