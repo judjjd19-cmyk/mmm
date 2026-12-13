@@ -621,8 +621,10 @@ def compile_request_feature_jobs(
                     *json.loads(bindings[key]), open_path])), separators=(",", ":"))
             implementation_requirements += (
                 " For each source_action_open_bindings_json native occurrence, use the exact "
-                f"materialized {package_name}.AuthoredActionOpen method with the server player, "
-                "after its original native guards. Opening a form must not execute the submitted "
+                f"materialized {package_name}.AuthoredActionOpen method after its original native guards. "
+                "For a physical_target, pass the actual clicked BlockPos from the inspected callback, "
+                "never the player's current position or a client-selected coordinate. "
+                "Opening a form must not execute the submitted "
                 "transaction. Only the separately registered UI action executes that transaction."
             )
         if common_records:

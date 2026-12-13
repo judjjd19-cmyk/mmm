@@ -64,6 +64,39 @@ public final class AuthoredActionTransport {{
         }};
     }}
 
+    private record Completed(String fingerprint, int code) {{}}
+    private static final java.util.Map<net.minecraft.server.level.ServerPlayer,
+            java.util.LinkedHashMap<String, Completed>> completed = new java.util.WeakHashMap<>();
+
+    private static String fingerprint(Request request) {{
+        try {{
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest((request.action() + "\\n" + request.encoded())
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }} catch (java.security.NoSuchAlgorithmException impossible) {{
+            throw new IllegalStateException(impossible);
+        }}
+    }}
+
+    private static int submitOnce(Request request, net.minecraft.server.level.ServerPlayer player) {{
+        var history = completed.computeIfAbsent(player, ignored -> new java.util.LinkedHashMap<>());
+        String fingerprint = fingerprint(request);
+        var old = history.get(request.requestId());
+        if (old != null) return old.fingerprint().equals(fingerprint) ? old.code() : 0;
+        int code = 0;
+        var source = player.createCommandSourceStack();
+        if (permitted(request.action(), source)
+                && request.encoded().length() <= MAX_TOKENS
+                && request.encoded().matches("[A-Za-z0-9_ -]*")) {{
+            var tokens = request.encoded().isEmpty() ? java.util.List.<String>of()
+                : java.util.Arrays.asList(request.encoded().split(" ", -1));
+            code = AuthoredActions.submitEncoded(request.action(), source, tokens);
+        }}
+        history.put(request.requestId(), new Completed(fingerprint, code));
+        if (history.size() > 128) history.remove(history.keySet().iterator().next());
+        return code;
+    }}
+
     private static boolean registered;
     public static synchronized void register() {{
         if (registered) return;
@@ -73,16 +106,8 @@ public final class AuthoredActionTransport {{
             var player = context.player();
             // No client-supplied actor, permission level, function or world.
             if (!ServerPlayNetworking.canSend(player, Result.TYPE)) return;
-            if (!request.requestId().matches("[0-9a-f-]{{36}}")) return;
-            int code = 0;
-            var source = player.createCommandSourceStack();
-            if (permitted(request.action(), source)
-                    && request.encoded().length() <= MAX_TOKENS
-                    && request.encoded().matches("[A-Za-z0-9_ -]*")) {{
-                var tokens = request.encoded().isEmpty() ? java.util.List.<String>of()
-                    : java.util.Arrays.asList(request.encoded().split(" ", -1));
-                code = AuthoredActions.submitEncoded(request.action(), source, tokens);
-            }}
+            if (!request.requestId().matches("[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}")) return;
+            int code = submitOnce(request, player);
             ServerPlayNetworking.send(player, new Result(request.requestId(), code));
         }});
         registered = true;

@@ -2416,6 +2416,16 @@ def compose_first_pass_java(
                 purpose=purpose, require_effect=True,
             )
         elif host_mode and unit_event and owned_behavior_id and kind == "method":
+            if selected_host_unit.get("host_effect_behavior") and bindings.get("source_action_open_bindings_json"):
+                from .source_action_open_transport import render_physical_open_effect
+                opening = render_physical_open_effect(
+                    owned_behavior, unit_event, parts["parameters"], callback_api_index,
+                    json.loads(bindings["source_action_open_bindings_json"]), package=package_name)
+                if opening is not None:
+                    from .construction_source_repair import validate_generated_java_source
+                    parts["source"] = validate_generated_java_source(
+                        frame["prefix"] + opening + frame["suffix"], frame, frame["prefix"], frame["suffix"])
+                    return
             # The small coder chooses semantic operations and expression
             # values. The host compiles all statement/control-flow syntax;
             # effects can never emit a callback result or return statement.

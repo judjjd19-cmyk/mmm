@@ -48,8 +48,12 @@ def _validate_input(row, raw):
     return result
 
 
-def render_action_dispatch_java(plan, *, package):
+def render_action_dispatch_java(plan, *, package, physical_open_actions=()):
     actions = action_bindings(plan)
+    physical = ", ".join(_lit(name) for name in sorted(set(physical_open_actions)))
+    open_guard = (f"        if (java.util.Set.of({physical}).contains(action) "
+                  "&& !AuthoredActionOpen.authorized(action, actor)) return 0;\n"
+                  if physical else "")
     normalizers, invocations, commands, decoders, text_inputs = [], [], [], [], []
     for action in actions:
         identity = _lit(action["id"])
@@ -107,7 +111,7 @@ public final class AuthoredActions {{
 
     public static int invoke(String action, Object actor, java.util.Map<String, Object> inputs) {{
         if (actor == null) throw new IllegalArgumentException("server actor required");
-        var values = normalize(action, inputs);
+{open_guard}        var values = normalize(action, inputs);
         switch (action) {{
 {chr(10).join(invocations)}
             default: throw new IllegalArgumentException("unknown action");

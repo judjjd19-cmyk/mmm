@@ -1315,8 +1315,11 @@ def validate_typed_plan_generation_contract(
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):
         from .typed_action_java import render_action_dispatch_java
+        from .source_action_open_transport import partitioned_action_bindings
+        physical = [row["action_id"] for row in partitioned_action_bindings(
+            raw_plan, config.get("typed_plan_structured_sections", {})) if row["physical_target"]]
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"] = (
-            render_action_dispatch_java(raw_plan, package=package_name))
+            render_action_dispatch_java(raw_plan, package=package_name, physical_open_actions=physical))
         from .typed_action_transport import render_action_transport_java
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"] = (
             render_action_transport_java(raw_plan, package=package_name, mod_id=mod_id))
@@ -1533,7 +1536,11 @@ def generate_typed_plan_module(
         from .typed_action_java import render_action_dispatch_java
         action_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"
         _assert_host_owned_or_absent(root, action_path, marker="// MMM:TYPED_ACTION_DISPATCH_OWNER")
-        files[action_path] = render_action_dispatch_java(raw_plan, package=package_name)
+        from .source_action_open_transport import partitioned_action_bindings
+        physical = [row["action_id"] for row in partitioned_action_bindings(
+            raw_plan, config.get("typed_plan_structured_sections", {})) if row["physical_target"]]
+        files[action_path] = render_action_dispatch_java(
+            raw_plan, package=package_name, physical_open_actions=physical)
         from .typed_action_transport import render_action_transport_java
         transport_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"
         _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
