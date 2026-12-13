@@ -75,7 +75,8 @@ def _validate_ops(ops):
 def _conversion_ports(plan):
     from .conversion_action_view import conversion_action_views, conversion_port_receipt
     views = conversion_action_views(getattr(plan, "typed_plan_ir", {}),
-        plan.structured_sections, getattr(plan, "content_design", {}), plan.request_scope)
+        plan.structured_sections, getattr(plan, "content_design", {}), plan.request_scope,
+        include_player_effects=False)
     return {view["behavior_id"]: conversion_port_receipt(action, view)
             for action, view in views.items()}
 
@@ -232,6 +233,7 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
             expected = _slot_selection({"source_ui_behavior_plan": plans}, bid, receipt["operations"])
             if receipt["slot_selection"] != expected:
                 raise ValueError("NATIVE_INVENTORY_SELECTION_SOURCE_DRIFT")
+        effects = None
         if receipt.get("conversion"):
             from .conversion_action_view import conversion_port_receipt
             conversion = receipt["conversion"]
@@ -240,13 +242,19 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
             if (not view or view["behavior_id"] != bid
                     or conversion_port_receipt(conversion["action_id"], view) != conversion):
                 raise ValueError("NATIVE_CONVERSION_RUNTIME_PORT_DRIFT")
+            effects = view.get("player_effects")
         # No arbitrary native effect may share the reversible inventory
         # backend. Dedicated reversible participants are required first.
         # Native inventory aliases are the same platform-owned collection,
         # not a new unmaterialized state writer.
-        if set(row.get("runtime_state_writes") or ()) - ({"block.state"} | INVENTORY_WRITE_NAMES):
+        writes = set(row.get("runtime_state_writes") or ())
+        if effects and "block.state" in writes:
+            raise ValueError("NATIVE_CONVERSION_WORLD_PLAYER_PARTICIPANT_REQUIRED: " + bid)
+        owned = set(effects["write_owners"]) if effects else set()
+        if writes - ({"block.state"} | INVENTORY_WRITE_NAMES | owned):
             raise ValueError("NATIVE_INVENTORY_UNSUPPORTED_SIDE_EFFECT: " + bid)
-        result[bid] = {**receipt, "state_owner": model}
+        result[bid] = {**receipt, "state_owner": model,
+                       **({"player_effects": effects} if effects else {})}
     return result
 
 
@@ -284,9 +292,13 @@ def conversion_inventory_stages(plan, parameters, runtime_inputs):
     inputs = package + ".AuthoredActionTransport.conversionInputs(" + ", ".join(
         (action, source, key, slots, table)) + ")"
     output = package + ".AuthoredActionTransport.conversionOutput(" + ", ".join((action, key, table)) + ")"
-    return ["if (!(" + owner + ".stageSelectedInventoryConsume(" + inputs + ", "
-            + package + ".AuthoredActions.selectionSlots(" + slots + ")))) return false;",
-            "if (!(" + owner + "." + _grant_method(plan) + "(" + output + "))) return false;"]
+    stages = ["if (!(" + owner + ".stageSelectedInventoryConsume(" + inputs + ", "
+              + package + ".AuthoredActions.selectionSlots(" + slots + ")))) return false;",
+              "if (!(" + owner + "." + _grant_method(plan) + "(" + output + "))) return false;"]
+    if plan.get("player_effects"):
+        effect = package + ".AuthoredActionTransport.conversionEffects(" + ", ".join((action, key, table)) + ")"
+        stages.append("if (!(" + owner + ".stagePlayerEffects(" + action + ", " + effect + "))) return false;")
+    return stages
 
 
 def render_inventory_stages(router, scoped, *, frame, backend, data_name):
@@ -378,7 +390,7 @@ def strip_host_guards(source, frame):
         raise ValueError("NATIVE_INVENTORY_MEMBER_DRIFT")
     owner = frame["host_inventory_transaction"]["state_owner"]
     names = {"stageHeldConsume", "stageInventoryConsume", "stageSelectedInventoryConsume",
-             "stageInventoryGrant", "stageInventoryGrantOrDrop", "commitInventoryStage"}
+             "stageInventoryGrant", "stageInventoryGrantOrDrop", "stagePlayerEffects", "commitInventoryStage"}
     def identity(text):
         return class_body_token_identity("void guard() {" + text + "}")
     guards = [n for n in methods[0].child_by_field_name("body").named_children
@@ -438,11 +450,12 @@ def verify_inventory_handlers(source, plans, events, api, *, placed=()):
         statements=effect.child_by_field_name("body").named_children
         guards=[]
         for i,n in enumerate(statements):
-            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"stageSelectedInventoryConsume", "stageInventoryGrantOrDrop", "commitInventoryStage"})
+            name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"stageSelectedInventoryConsume", "stageInventoryGrantOrDrop", "stagePlayerEffects", "commitInventoryStage"})
             if name: guards.append((i,name))
         expected=[("stageSelectedInventoryConsume" if op == "consume_inventory" and plan.get("slot_selection")
                    else _grant_method(plan) if op == "grant_inventory"
-                   else names[op]) for op in plan["operations"]]+["commitInventoryStage"]
+                   else names[op]) for op in plan["operations"]]+(
+                       ["stagePlayerEffects"] if plan.get("player_effects") else [])+["commitInventoryStage"]
         if [name for _,name in guards]!=expected:
             raise ValueError("NATIVE_INVENTORY_STAGE_ORDER_DRIFT")
         commit=guards[-1][0]

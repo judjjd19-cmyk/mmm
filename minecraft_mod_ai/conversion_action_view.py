@@ -123,10 +123,45 @@ def preview_registration(event, behavior_id, condition, compiled, produced):
     return "\n".join(lines)
 
 
+def _player_effect_members(views):
+    cases = []
+    for action, view in sorted(views.items()):
+        policy = view.get("player_effects")
+        if not policy:
+            continue
+        rows = []
+        for key, row in sorted(policy["rows"].items()):
+            values = (str(row["food"]), json.dumps(row["status"]), str(row["duration"]),
+                      str(row["amplifier"]), str(row["cooldown"]))
+            rows.append("                case " + json.dumps(key) + " -> new AuthoredStateModel.PlayerEffectPlan("
+                        + ", ".join(values) + ");")
+        cases.append("            case " + json.dumps(action) + " -> switch (key) {\n"
+                     + "\n".join(rows) + "\n                default -> null;\n            };")
+    if not cases:
+        return "", ""
+    return (r'''
+    private static AuthoredStateModel.PlayerEffectPlan playerEffectPlan(String action, String key) {
+        return switch (action) {
+@EFFECT_CASES@
+            default -> null;
+        };
+    }
+
+    public static AuthoredStateModel.PlayerEffectPlan conversionEffects(String action, String key,
+            java.util.Map<?,?> data) {
+        if (exactConversion(action, key, data) == null) return null;
+        return playerEffectPlan(action, key);
+    }
+'''.replace("@EFFECT_CASES@", "\n".join(cases)),
+        "var effects = playerEffectPlan(action, key);\n"
+        "        if (effects != null && !AuthoredStateModel.playerEffectsReady(player, action, effects)) return false;")
+
+
 def render_view_members(views, *, mod_id, physical_actions=()):
     """Compile immutable row ports and paged, live server queries."""
     if not views:
         return ""
+    effect_members, effect_ready = _player_effect_members(views)
     cases = []
     for aid, view in sorted(views.items()):
         rows = []
@@ -253,6 +288,7 @@ def render_view_members(views, *, mod_id, physical_actions=()):
             if (quantity == 1) remaining.remove(item);
             else remaining.put(item, quantity - 1);
         }
+        @EFFECT_READY@
         return remaining.isEmpty();
     }
 
@@ -314,7 +350,8 @@ def render_view_members(views, *, mod_id, physical_actions=()):
             String selected = slots(player, row, table.slotLimit());
             if (selected == null) continue;
             var input = java.util.Map.<String,Object>of(table.keyField(), row.id(), table.slotField(), selected);
-            if (AuthoredSourceActions.previewSourceAction(query.action(), source, input))
+            if (authorizedInputs(query.action(), source, input)
+                    && AuthoredSourceActions.previewSourceAction(query.action(), source, input))
                 result.add(new Option(row.id(), row.result(), selected));
         }
         return new View(query.action(), query.requestId(), end < table.rows().size() ? end : 0,
@@ -332,7 +369,7 @@ def render_view_members(views, *, mod_id, physical_actions=()):
             subscribe(query, player);
         });
     }
-'''.replace("@CASES@", "\n".join(cases)).replace("@QUERY@", json.dumps(mod_id + ":action_view_query")).replace("@VIEW@", json.dumps(mod_id + ":action_view")).replace("@PHYSICAL@", check) + subscription_members(views, mod_id)
+'''.replace("@CASES@", "\n".join(cases)).replace("@QUERY@", json.dumps(mod_id + ":action_view_query")).replace("@VIEW@", json.dumps(mod_id + ":action_view")).replace("@PHYSICAL@", check) .replace("@EFFECT_READY@", effect_ready) + effect_members + subscription_members(views, mod_id)
 
 
 def augment_transport(source, views, *, mod_id, physical_actions=()):

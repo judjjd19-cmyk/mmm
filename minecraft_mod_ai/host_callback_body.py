@@ -972,7 +972,8 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         from .native_inventory_plan import INVENTORY_WRITE_NAMES
         # The staged transaction owns both accepted names of the same
         # physical inventory. Never generate an additional native mutation.
-        runtime_targets = tuple(t for t in runtime_targets if t not in INVENTORY_WRITE_NAMES)
+        native_owned = INVENTORY_WRITE_NAMES | set((inventory.get("player_effects") or {}).get("write_owners", {}))
+        runtime_targets = tuple(t for t in runtime_targets if t not in native_owned)
     statements = []
     semantic_statements = []
     verified_calls = verified_callback_choices(scoped, frame, predicate=False)
@@ -1032,12 +1033,18 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
             collector = frame.get("host_runtime_mutation_receipts")
             if collector is not None:
                 for name in dict.fromkeys(frame["host_behavior_contract"].get("runtime_state_writes", ())):
-                    if name not in INVENTORY_WRITE_NAMES:
+                    if name not in native_owned:
                         continue
+                    # A participant is committed by the same synchronous
+                    # transaction. Preserve the actual staged statement for
+                    # each source-owned non-inventory effect.
+                    player_owned = name not in INVENTORY_WRITE_NAMES
                     collector.append({"behavior_id": frame["host_behavior_contract"]["behavior_id"],
                         "state_name": name,
-                        "verified_signature": inventory["state_owner"] + "#commitInventoryStage()",
-                        "statement": commit, "guarded_boolean": True})
+                        "verified_signature": inventory["state_owner"] + (
+                            "#stagePlayerEffects(java.lang.String," + inventory["state_owner"] + ".PlayerEffectPlan)"
+                            if player_owned else "#commitInventoryStage()"),
+                        "statement": stages[-1] if player_owned else commit, "guarded_boolean": True})
         completed.append(f"return {receipt_name};")
         source = frame["prefix"] + "\n".join(completed) + frame["suffix"]
         if rejected_compiler_member is not None and _same_compiled_member(

@@ -21,6 +21,7 @@ private static final class $mmmInventoryTransaction {
     final int[] slots;
     final net.minecraft.world.item.ItemStack[] original, staged;
     boolean committed, failed;
+    $mmmPlayerEffectStage playerEffects;
 
     boolean reject() {
         failed = true;
@@ -210,6 +211,9 @@ public static boolean commitInventoryStage() {
     if (t.failed || !t.matches(t.original)) return t.reject();
     t.restore(t.staged);
     t.committed = true;
+    // Publish all reversible overflow before the terminal world operation.
+    // A failed spawn must never occur after an irreversible block write.
+    if (!t.publishOverflow() || !t.matches(t.staged)) return t.reject();
     return true;
 }
 
@@ -228,20 +232,27 @@ public static synchronized boolean runInventoryCallback(
     try {
         if (!operation.getAsBoolean() || !transaction.committed || !transaction.matches(transaction.staged))
             return false;
-        // Deliver overflow only after every checked effect and canonical
-        // write succeeded. Failed publication rolls back this transaction.
-        if (!transaction.publishOverflow() || !transaction.matches(transaction.staged)) return false;
+        // Native player effects are an independent reversible participant.
+        // World-mutating conversions cannot use this late participant until
+        // their world write has its own rollback contract.
+        if (transaction.playerEffects != null && !transaction.playerEffects.apply()) return false;
         accepted = true;
         return true;
     } finally {
         try {
             if (!accepted) {
-                transaction.discardOverflow();
-                transaction.restore(transaction.original);
-                $mmmState.clear();
-                $mmmState.putAll(previousGlobal);
-                $mmmScopedState.clear();
-                $mmmScopedState.putAll(previousScoped);
+                try {
+                    if (transaction.playerEffects != null) transaction.playerEffects.rollback();
+                } finally {
+                    try { transaction.discardOverflow(); }
+                    finally {
+                        transaction.restore(transaction.original);
+                        $mmmState.clear();
+                        $mmmState.putAll(previousGlobal);
+                        $mmmScopedState.clear();
+                        $mmmScopedState.putAll(previousScoped);
+                    }
+                }
             }
         } finally {
             $mmmInventoryActive.remove();
@@ -252,10 +263,13 @@ public static synchronized boolean runInventoryCallback(
 
 HOST_METHODS = frozenset({"runInventoryCallback", "stageInventoryConsume",
     "stageHeldConsume", "stageSelectedInventoryConsume", "stageInventoryGrant",
-    "stageInventoryGrantOrDrop", "commitInventoryStage"})
+    "stageInventoryGrantOrDrop", "stagePlayerEffects", "commitInventoryStage"})
 
 
 def bind_inventory_runtime(body, enabled):
     if type(enabled) is not bool:
         raise ValueError("NATIVE_INVENTORY_RUNTIME_FLAG_INVALID")
-    return body + ("\n\n" + MEMBERS if enabled else "")
+    if not enabled:
+        return body
+    from .player_effect_runtime import player_effect_members
+    return body + "\n\n" + MEMBERS + "\n" + player_effect_members()
