@@ -1187,6 +1187,9 @@ def compile_authored_design(
         # rather than asking the behavior model to create a second writer.
         plan = bind_clock_owned_state(router, plan, adapter.minecraft_version)
         plan = bind_worksheet_occurrence_contracts(plan)
+        # An occurrence migration may retire obsolete behavior aliases.
+        # Reinstall the exact clock authority's aliases after that migration.
+        plan = bind_clock_owned_state(router, plan, adapter.minecraft_version)
         from .block_state_identity import restore_block_state_alias_bindings
         plan = restore_block_state_alias_bindings(plan)
         from .construction_owned_source_remainders import (

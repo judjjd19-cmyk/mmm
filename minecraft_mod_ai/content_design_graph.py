@@ -1138,6 +1138,49 @@ def compile_content_graph(
                 entities[eid]["source_clauses"].append(clause)
         owned.append(context)
 
+    # Inventory items do not provide a placed-instance receiver. Complete
+    # the physical material catalogue from the exact native/clock source
+    # obligations BEFORE assigning relations, properties and registry facts.
+    # The block-only pass cannot invent a screen or an item as a substitute.
+    for rid, physical in host_constraints.get("physical_instance_obligations", {}).items():
+        original = next((ctx for ctx in owned if ctx["requirement_id"] == rid), None)
+        if original is None:
+            raise SlotFillError("CONTENT_PHYSICAL_SOURCE_OWNER_UNKNOWN: " + rid)
+        candidates = [{"entity_id": node["entity_id"], "kind": node["kind"], "role": node["role"]}
+                      for node in entities.values()]
+        context = {
+            "requirement_id": rid, "requirement": original["requirement"],
+            "design_context": {"source_section": "physical_instance_lifetime",
+                               "source_concern": "registered_block_owners",
+                               "approved_occurrences": physical["occurrences"],
+                               "source_records": physical["source_records"],
+                               "policy": ("Identify the complete set of concrete custom placed block types "
+                                          "needed to actually create, observe, grow/update, and remove the "
+                                          "persisted instances. Reuse existing IDs for the same block. "
+                                          "An inventory item alone is not a placed block. "
+                                          "Do not register vanilla substrates as new mod blocks. "
+                                          "If the actual source needs only native world objects, "
+                                          "do not invent a custom object.")},
+            "allowed_content_kinds": ["block"], "minimum_entity_count": 0,
+            "existing_content_entities": candidates,
+        }
+        nodes = _author_content_entity_records(records, context)
+        for node in nodes:
+            if node["kind"] != "block":
+                raise SlotFillError("CONTENT_PHYSICAL_NONBLOCK_OWNER: " + rid)
+            eid = _collision_safe_entity_id(node, rid, entities)
+            if eid not in entities:
+                entities[eid] = {**node, "entity_id": eid, "requirement_refs": [],
+                                 "source_clauses": [], "implementation_obligations": []}
+            entry = entities[eid]
+            if rid not in entry["requirement_refs"]:
+                entry["requirement_refs"].append(rid)
+            if node["role"] not in entry["implementation_obligations"]:
+                entry["implementation_obligations"].append(node["role"])
+            clause = _authored_requirement_source_clause(original)
+            if clause not in entry["source_clauses"]:
+                entry["source_clauses"].append(clause)
+
     runtime_conversions = {}
     _materialize_authored_resource_definitions(
         entities,

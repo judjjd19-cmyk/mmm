@@ -210,6 +210,43 @@ RESOURCES_AND_UI_OWNED_CONCERNS = frozenset({
 })
 
 
+def physical_instance_obligations(sections, requirement_ids):
+    """Project actual native block/clock endpoints from approved worksheets.
+
+    This is not a second discovery of every content kind. A feature that
+    combines native block actions and autonomous clock operations needs its
+    physical lifetime resolved separately from its inventory-item catalogue.
+    Vanilla-only interactions may return no NEW block.
+    """
+    from .source_ui_actions import native_interactions
+    from .compound_runtime_interactions import runtime_occurrence_family
+    grouped = {}
+    for row in native_interactions(sections, requirement_ids=requirement_ids):
+        parent = row.get(SOURCE_REQUIREMENT)
+        family = runtime_occurrence_family(row)
+        if family in {"block_use", "block_attack", "block_break", "sampled_world_clock"}:
+            grouped.setdefault(parent, {}).setdefault(family, []).append(row)
+    result = {}
+    for parent, groups in grouped.items():
+        if ("sampled_world_clock" not in groups
+                or not {"block_use", "block_attack", "block_break"}.intersection(groups)):
+            continue
+        related = []
+        for section, concerns in {
+            "persistence": ("stored_state", "load_behavior"),
+            "algorithm": ("steps", "branches", "atomic_mutations"),
+            "behavior_contract": ("entry_conditions", "outputs", "ordering_and_timing"),
+            "resources_and_ui": ("registries", "data_resources"),
+        }.items():
+            available = active_concern_records(sections, section)
+            for concern in concerns:
+                related.extend({"record_ref": f"{section}.{concern}[{i}]", "record": deepcopy(row)}
+                               for i, row in enumerate(available.get(concern, ()))
+                               if isinstance(row, Mapping) and row.get(SOURCE_REQUIREMENT) == parent)
+        result[parent] = {"occurrences": groups, "source_records": related}
+    return result
+
+
 def content_request_catalog(
     structured_sections: Mapping[str, Any],
     *,
@@ -254,6 +291,11 @@ def content_request_catalog(
                                        "record": deepcopy(record)})
     if owner_rows:
         host_constraints["resource_execution_behaviors"] = owner_rows
+    if request_scope and request_scope.get("requirements"):
+        identifiers = {r["requirement_id"] for r in request_scope["requirements"]}
+        physical = physical_instance_obligations(structured_sections, identifiers)
+        if physical:
+            host_constraints["physical_instance_obligations"] = physical
     gameplay_requirements = _gameplay_content_requirements(
         structured_sections, requested_prompt=requested_prompt,
     )
