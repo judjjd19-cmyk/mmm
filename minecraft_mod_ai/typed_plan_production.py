@@ -1317,10 +1317,13 @@ def validate_typed_plan_generation_contract(
         from .typed_action_java import render_action_dispatch_java
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"] = (
             render_action_dispatch_java(raw_plan, package=package_name))
+        from .typed_action_transport import render_action_transport_java
+        files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"] = (
+            render_action_transport_java(raw_plan, package=package_name, mod_id=mod_id))
         from .typed_action_client import render_action_client_java
         files[f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"] = render_action_client_java(
             raw_plan, package=package_name, mod_id=mod_id,
-            minecraft_version=str(config.get("minecraft_version") or ""))
+            minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True)
     from .source_action_open_transport import render_action_open_files
     files.update(render_action_open_files(
         raw_plan, config.get("typed_plan_structured_sections", {}),
@@ -1531,12 +1534,23 @@ def generate_typed_plan_module(
         action_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"
         _assert_host_owned_or_absent(root, action_path, marker="// MMM:TYPED_ACTION_DISPATCH_OWNER")
         files[action_path] = render_action_dispatch_java(raw_plan, package=package_name)
+        from .typed_action_transport import render_action_transport_java
+        transport_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"
+        _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
+        files[transport_path] = render_action_transport_java(raw_plan, package=package_name, mod_id=info.mod_id)
         from .typed_action_client import render_action_client_java
         action_client_path = f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"
         _assert_host_owned_or_absent(root, action_client_path, marker="// MMM:TYPED_ACTION_CLIENT_OWNER")
         files[action_client_path] = render_action_client_java(
             raw_plan, package=package_name, mod_id=info.mod_id,
-            minecraft_version=str(config.get("minecraft_version") or ""))
+            minecraft_version=str(config.get("minecraft_version") or ""), packet_transport=True)
+    else:
+        # A retained initializer can still reference the previous owner.
+        transport_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"
+        if (root / transport_path).exists():
+            _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
+            files[transport_path] = (f"package {package_name};\n// MMM:TYPED_ACTION_TRANSPORT_OWNER\n"
+                                     "public final class AuthoredActionTransport { public static void register() {} }\n")
     from .source_action_open_transport import render_action_open_files, retired_action_open_source
     open_files = render_action_open_files(
         raw_plan, config.get("typed_plan_structured_sections", {}),
@@ -1773,6 +1787,10 @@ def generate_typed_plan_module(
     )
     retired_network_paths = _retire_obsolete_network_artifacts(root, package_name, files)
     if action_bindings(raw_plan):
+        ensure_main_initializer_call(
+            info, import_line=f"import {package_name}.AuthoredActionTransport",
+            call_line="AuthoredActionTransport.register()", marker="typed-action-packet-transport",
+        )
         ensure_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionsClient")
     open_client_path = f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionOpenClient.java"
     if open_client_path in files:

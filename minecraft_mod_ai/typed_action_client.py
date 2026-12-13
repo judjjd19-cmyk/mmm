@@ -6,7 +6,7 @@ from .typed_action_contract import action_bindings
 from .typed_action_java import _lit
 
 
-def render_action_client_java(plan, *, package, mod_id, minecraft_version):
+def render_action_client_java(plan, *, package, mod_id, minecraft_version, packet_transport=False):
     if str(minecraft_version) != "26.2":
         raise ValueError(
             "ACTION_CLIENT_TARGET_UNSUPPORTED: requires checked Minecraft 26.2 GUI ABI"
@@ -40,7 +40,7 @@ def render_action_client_java(plan, *, package, mod_id, minecraft_version):
         definitions.append(
             f"            case {_lit(action['id'])} -> new Input[]{{{', '.join(inputs)}}};"
         )
-    return f"""package {package};
+    source = f"""package {package};
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -261,3 +261,70 @@ public final class AuthoredActionsClient implements ClientModInitializer {{
     }}
 }}
 """
+
+    if packet_transport:
+        source = _packet_client(source)
+    return source
+
+
+def _packet_client(source):
+    """Swap only the transport; all typed controls and fields stay identical."""
+    def replace_exact(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError("ACTION_PACKET_CLIENT_TEMPLATE_DRIFT")
+        source = source.replace(old, new)
+    replace_exact(
+        "    public void onInitializeClient() {",
+        """    public void onInitializeClient() {
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.registerGlobalReceiver(
+            AuthoredActionTransport.Result.TYPE, (payload, context) ->
+                context.client().execute(() -> {
+                    var screen = context.client().gui.screen();
+                    if (screen instanceof Form form) form.receive(payload);
+                }));""")
+    replace_exact(
+        '        private String error = "";',
+        """        private String error = "";
+        private String pendingRequest;
+        private int pendingTicks;
+
+        private void receive(AuthoredActionTransport.Result result) {
+            if (!result.requestId().equals(pendingRequest)) return;
+            pendingRequest = null;
+            error = result.code() > 0 ? "Action completed" : "Server rejected action";
+        }
+        @Override public void tick() {
+            super.tick();
+            if (pendingRequest != null && ++pendingTicks >= 200) {
+                pendingRequest = null;
+                error = "No server result received; check current inventory/state before retrying";
+            }
+        }""")
+    replace_exact(
+        """            save();
+            try {
+                String command = AuthoredActions.commandFromText(action, raw);
+                var connection = minecraft.getConnection();
+                if (connection == null) { error = "Not connected to a server"; return; }
+                connection.sendCommand(command);
+                error = "Request sent";
+            } catch (IllegalArgumentException invalid) { error = "Check the input values and allowed ranges"; }""",
+        """            if (pendingRequest != null) return;
+            save();
+            try {
+                String encoded = AuthoredActionTransport.encodeText(action, raw);
+                if (!net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.canSend(
+                        AuthoredActionTransport.Request.TYPE)) {
+                    error = "Server does not support action transport"; return;
+                }
+                pendingRequest = java.util.UUID.randomUUID().toString();
+                pendingTicks = 0;
+                net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(
+                    new AuthoredActionTransport.Request(action, pendingRequest, encoded));
+                error = "Waiting for server result";
+            } catch (IllegalArgumentException | IllegalStateException invalid) {
+                pendingRequest = null;
+                error = "Check the input values and server connection";
+            }""")
+    return source
