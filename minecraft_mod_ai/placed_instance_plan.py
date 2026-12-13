@@ -160,11 +160,16 @@ def _choose(router, plan, group, row):
         choices.append("outside")
     from .model_finite_selection import membership_schema, selected_members
     fields = sorted(group["fields"])
-    schema = {"type": "object", "properties": {
-        "mode": {"type": "string", "enum": choices},
-        "position": {"type": "string", "enum": list(POSITIONS)},
-        "reads": membership_schema(fields)},
-        "required": ["mode", "position", "reads"], "additionalProperties": False}
+    branches = []
+    for mode in choices:
+        properties = {"mode": {"type": "string", "enum": [mode]}}
+        if mode == "create":
+            properties["position"] = {"type": "string", "enum": list(POSITIONS)}
+        if mode != "outside":
+            properties["reads"] = membership_schema(fields)
+        branches.append({"type": "object", "properties": properties,
+                         "required": list(properties), "additionalProperties": False})
+    schema = {"anyOf": branches}
     answer = router.generate_structured_data("planner", [
         {"role": "system", "content": (
             "Assign the physical lifetime of the approved placed instance, not a gameplay "
@@ -185,7 +190,9 @@ def _choose(router, plan, group, row):
                                  if r.get("entity_id") in group["blocks"]]}, ensure_ascii=False)}],
         data_name="select_placed_instance_lifetime_" + row["behavior_id"], parameters=schema)
     Draft202012Validator(schema).validate(answer)
-    answer = {**answer, "reads": selected_members(fields, answer["reads"])}
+    mode = answer["mode"]
+    answer = {"mode": mode, "position": answer.get("position", "callback_block"),
+              "reads": selected_members(fields, answer["reads"]) if mode != "outside" else []}
     _validate_decision(row, group, answer, plan)
     return answer
 

@@ -123,10 +123,10 @@ def test_alias_decision_uses_real_router_and_retains_canonical_receipt():
              "stored_names": ["stored"]}
     router = Router({"canonical": "stored", "aliases": {"alias": True, "other": False}})
     assert _choose_aliases(router, group) == {"canonical": "stored", "aliases": ["alias"]}
-    router.answer = {"canonical": "KEEP_SEPARATE", "aliases": {"alias": False, "other": False}}
+    router.answer = {"canonical": "stored", "aliases": {"alias": False, "other": False}}
     assert _choose_aliases(router, group) == {"canonical": "KEEP_SEPARATE", "aliases": []}
     router.answer = {"canonical": "KEEP_SEPARATE", "aliases": {"alias": True, "other": False}}
-    with pytest.raises(ValueError, match="BLOCK_STATE_ALIAS_DECISION_INVALID"):
+    with pytest.raises(StructuredOutputValidationError):
         _choose_aliases(router, group)
 
 

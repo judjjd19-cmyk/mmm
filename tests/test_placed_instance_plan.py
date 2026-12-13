@@ -26,12 +26,14 @@ class Choose:
             return {"blocks": {key: key in self.blocks
                                for key in parameters["properties"]["blocks"]["properties"]}}
         row = json.loads(messages[-1]["content"])["behavior"]
-        ports = parameters["properties"]["reads"]["properties"]
+        branches = {b["properties"]["mode"]["enum"][0]: b["properties"]
+                    for b in parameters["anyOf"]}
         if row["behavior_id"] == self.prefix + "_create":
+            ports = branches["create"]["reads"]["properties"]
             return {"mode": "create", "position": self.position, "reads": {key: False for key in ports}}
         if row["behavior_id"] == self.prefix + "_remove":
-            return {"mode": "remove", "position": "callback_block",
-                    "reads": {key: key == self.fields[0] for key in ports}}
+            ports = branches["remove"]["reads"]["properties"]
+            return {"mode": "remove", "reads": {key: key == self.fields[0] for key in ports}}
         raise AssertionError(data_name)
 
 

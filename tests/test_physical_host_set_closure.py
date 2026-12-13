@@ -89,8 +89,7 @@ def test_multiple_hosts_require_each_proof_and_reject_factory_collision(monkeypa
     ('existing_blocks', ['bench', 'press'], True),
     ('owned_block', [], True),
     ('unresolved', [], False),
-    ('existing_blocks', [], False),
-    ('owned_block', ['press'], False),
+    ('owned_block', ['press'], True),
 ])
 def test_empty_edge_adjudication_requires_separate_physical_owner_decision(monkeypatch, mode, hosts, accepted):
     from copy import deepcopy
@@ -115,9 +114,12 @@ def test_empty_edge_adjudication_requires_separate_physical_owner_decision(monke
         assert payload['type']['entity_id'] == 'storage'
         from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
         assert_atomic_model_schema(kw["response_schema"], surface="physical-host-set")
-        ports = kw["response_schema"]["properties"]["blocks"]["properties"]
-        return {'mode': mode, 'blocks': {key: key in hosts for key in ports},
-                'witness': next(iter(payload['witnesses']))}
+        props = kw["response_schema"]["properties"]
+        witness = next(iter(payload['witnesses']))
+        if "blocks" in props:
+            return {'blocks': {key: key in hosts for key in props["blocks"]["properties"]},
+                    'witness': witness}
+        return {'disposition': mode, 'witness': witness}
 
     monkeypatch.setattr(runtime, '_relation_selector', choose)
     if not accepted:
@@ -129,9 +131,9 @@ def test_empty_edge_adjudication_requires_separate_physical_owner_decision(monke
                                                          entities=entities, pair_contexts=pairs)
         assert {r['target_id'] for r in edges} == set(hosts)
         assert all(r['relation_evidence']['attachment'] == 'physical_block_entity_host' for r in edges)
-        assert contracts['storage']['mode'] == mode
+        assert contracts['storage']['mode'] == ("existing_blocks" if hosts else mode)
         assert contracts['storage']['blocks'] == sorted(hosts)
-    assert len(calls) == 1
+    assert len(calls) == (1 if hosts else 2)
     assert (entities, candidates, pairs) == before
 
 
@@ -162,9 +164,12 @@ def test_partial_host_projection_is_replaced_by_complete_selection(monkeypatch, 
         assert {row["entity_id"] for row in selection["candidate_blocks"]} == {"bench", "press", "panel"}
         from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
         assert_atomic_model_schema(kwargs["response_schema"], surface="physical-host-set")
-        ports = kwargs["response_schema"]["properties"]["blocks"]["properties"]
-        return {"mode": mode, "blocks": {key: key in hosts for key in ports},
-                "witness": next(iter(selection["witnesses"]))}
+        props = kwargs["response_schema"]["properties"]
+        witness = next(iter(selection["witnesses"]))
+        if "blocks" in props:
+            return {"blocks": {key: key in hosts for key in props["blocks"]["properties"]},
+                    "witness": witness}
+        return {"disposition": mode, "witness": witness}
 
     monkeypatch.setattr(runtime, "_relation_selector", choose)
     args = (object(), {}, {}, prior, candidates)
@@ -178,5 +183,5 @@ def test_partial_host_projection_is_replaced_by_complete_selection(monkeypatch, 
         assert {row["target_id"] for row in edges[1:]} == set(hosts)
         assert all(row["relation_evidence"]["attachment"] == "physical_block_entity_host" for row in edges[1:])
         assert contracts["storage"]["blocks"] == sorted(hosts)
-    assert len(calls) == 1
+    assert len(calls) == (1 if hosts else 2)
     assert prior == before
