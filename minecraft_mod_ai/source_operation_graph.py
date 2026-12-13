@@ -89,7 +89,8 @@ def decision_schema(effect, catalogue):
         "required": ["end", "owner"], "additionalProperties": False}
     witness = {"type": "object", "properties": {
         "ref": {"type": "string", "enum": sorted(catalogue)},
-        "quote": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "quote": {"type": "string", "minLength": 1,
+                  "maxLength": max((len(value) for value in catalogue.values()), default=1)},
         "role": {"type": "string", "enum": ["activation", "condition", "effect"]}},
         "required": ["ref", "quote", "role"], "additionalProperties": False}
     return {"anyOf": [
@@ -137,3 +138,24 @@ def project(original, catalogue, decision):
                               for role, ref, quote in evidence)
     identity = "behavior_" + digest([original["behavior_id"], SCHEMA, decision])[:20]
     return retained, native, identity, decision["backend"] == RESTORE
+
+
+def assemble_decision(backend, owners, catalogue, spans):
+    """Build the full interval decision from bounded, host-indexed ports.
+
+    No model copies prose, emits Java, supplies a source identity or
+    specifies the final partition length. Every token already has one port.
+    """
+    if backend == RETAIN:
+        return {"backend": RETAIN}
+    if backend not in BACKENDS or not owners or any(x not in {"O", "N", "B"} for x in owners):
+        raise ValueError("SOURCE_OPERATION_PORT_INVALID")
+    labels = {"O": "original", "N": "native", "B": "both"}
+    segments = []
+    for index, owner in enumerate(owners):
+        if index + 1 == len(owners) or owners[index + 1] != owner:
+            segments.append({"end": index + 1, "owner": labels[owner]})
+    witnesses = [{"role": row["role"], "ref": row["ref"],
+                  "quote": slice_tokens(catalogue[row["ref"]], row["start"], row["end"])}
+                 for row in spans]
+    return {"backend": backend, "segments": segments, "witnesses": witnesses}

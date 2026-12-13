@@ -136,8 +136,10 @@ def test_inventory_decisions_use_real_router_and_replay_receipts():
            "effects": "Consume the held input and deliver the output to inventory."}
     plan = AuthoredPlan("original", "design", request_scope={"behavior_requirements": [row]},
         structured_sections={"state_model": {"specification": {"variables": []}}})
-    router = Router({"operations": {key: key != "consume_inventory" for key in OPERATIONS}})
+    router = Router({"operations": {key: key != "consume_inventory" for key in OPERATIONS},
+                     "delivery": "inventory_only"})
     updated = bind_inventory_plan(router, plan, "26.2")
     assert checked_inventory_plan(updated)["transfer"]["operations"] == ["consume_held", "grant_inventory"]
+    assert checked_inventory_plan(updated)["transfer"]["delivery"] == "inventory_only"
     assert bind_inventory_plan(router, updated, "26.2") is updated
     assert len(router.requests) == 1
