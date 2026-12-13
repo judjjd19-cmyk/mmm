@@ -25,11 +25,15 @@ class HostJavaConstructionError(ValueError):
     """A host-assembled compilation unit did not satisfy the target contract."""
 
 
-def _repair_runtime_bindings(spec, receipts):
+def _repair_runtime_bindings(spec, receipts, context=None):
     from .runtime_mutation_author import RuntimeRepairBindings
 
-    return RuntimeRepairBindings(json.loads(spec.get("bindings", {}).get(
-        "runtime_state_bindings_json") or "{}"), receipts)
+    bindings = spec.get("bindings", {})
+    context = context or {}
+    return RuntimeRepairBindings(json.loads(bindings.get(
+        "runtime_state_bindings_json") or "{}"), receipts,
+        feature_bindings=bindings,
+        target_context={k: context[k] for k in ("project_root", "target") if k in context})
 
 
 def _runtime_value_verification_behaviors(spec, behaviors, *, package):
@@ -915,7 +919,7 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             "api_evidence": prompt["inspected_target_api"],
             "prerequisite_api": prompt["materialized_prerequisite_api"],
             "state_access": state_access, "behaviors": behaviors,
-            "runtime_state_bindings": _repair_runtime_bindings(spec, receipts),
+            "runtime_state_bindings": _repair_runtime_bindings(spec, receipts, context),
             "registry_collection_writes": json.loads(
                 spec.get("bindings", {}).get("registry_collection_writes_json") or "{}"),
             "source_platform_records": spec.get("bindings", {}).get("source_platform_records_json") or "[]",

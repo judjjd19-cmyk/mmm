@@ -8,6 +8,29 @@ from .host_callback_body import author_callback_body
 from .java_region_parser import _text
 
 
+def _restore_transaction_frame(frame, bindings, behaviors, prerequisite_api):
+    """Re-derive the first-pass transaction authority for compiler repair."""
+    feature = getattr(bindings, "feature_bindings", {})
+    if not feature:
+        return
+    from .native_inventory_plan import resolve_inventory_bindings
+    from .placed_instance_dispatch import resolve_placed_receipts
+    from .host_timed_block_operation import materialized_timer_owners
+
+    contracts = frame.get("host_state_access", ())
+    identity = frame["host_behavior_contract"]["behavior_id"]
+    inventories = resolve_inventory_bindings(feature, behaviors, contracts)
+    owners = materialized_timer_owners({
+        **getattr(bindings, "target_context", {}),
+        "host_verified_prerequisite_api": prerequisite_api,
+    })
+    placed = resolve_placed_receipts(feature, behaviors, owners, contracts)
+    if identity in placed:
+        frame["host_placed_instance"] = placed[identity]
+    if identity in inventories:
+        frame["host_inventory_transaction"] = inventories[identity]
+
+
 def _prepare_native_repair(api, task, frame, predicate):
     receipts = []
     if not predicate and task["assigned_behavior"].get("runtime_state_writes"):
@@ -15,6 +38,14 @@ def _prepare_native_repair(api, task, frame, predicate):
         frame["host_verified_runtime_mutation_candidates"] = bind_runtime_mutation_catalog(
             api, task, frame)
         frame["host_runtime_mutation_receipts"] = receipts
+        placed = frame.get("host_placed_instance")
+        if placed is not None and placed["mode"] in {"create", "remove"}:
+            from .host_verified_callback_ops import _callback_parameters
+            from .placed_instance_dispatch import native_block_candidates
+            runtime_names = {r["name"] for r in frame.get("host_runtime_value_inputs", ())}
+            inputs = [(kind, name) for kind, name in _callback_parameters(frame)
+                      if name not in runtime_names]
+            frame["host_placed_native_candidates"] = native_block_candidates(api, inputs, placed)
     return receipts
 
 
@@ -146,6 +177,7 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
     types = [kind for kind, _ in parameters]
     from .construction_file_api_evidence import FileAPIEvidence
     api = FileAPIEvidence(symbols, target_path=target_path, owner="")
+    _restore_transaction_frame(frame, runtime_state_bindings, behaviors, prerequisite_api)
     if selected.get("state_reads") or not predicate and selected.get("state_writes"):
         from .host_callback_state_context import bind_callback_state_context
         bind_callback_state_context(frame, api)

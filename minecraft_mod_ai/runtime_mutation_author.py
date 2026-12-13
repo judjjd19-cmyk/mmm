@@ -15,9 +15,11 @@ from collections.abc import Mapping, Sequence
 class RuntimeRepairBindings(dict):
     """Existing runtime bindings plus the draft proof owned by their repair."""
 
-    def __init__(self, bindings, mutation_receipts):
+    def __init__(self, bindings, mutation_receipts, *, feature_bindings=None, target_context=None):
         super().__init__(bindings)
         self.mutation_receipts = mutation_receipts
+        self.feature_bindings = dict(feature_bindings or {})
+        self.target_context = dict(target_context or {})
 
 
 def _mutation_page_item(identifier, item):
