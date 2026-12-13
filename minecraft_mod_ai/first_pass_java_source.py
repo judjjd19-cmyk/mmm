@@ -1145,7 +1145,14 @@ def compose_first_pass_java(
                 from .host_tick_activation import select_sampled_activation
                 projection = next((value for value in registry_collection_writes.values()
                                    if value["behavior_id"] == behavior_id), None)
-                if projection is None:
+                from .block_instance_day_cadence import daily_mode, require_daily_clock
+                day_mode = daily_mode(row, event)
+                if day_mode is not None:
+                    require_daily_clock(symbol_index)
+                    if projection is not None:
+                        raise ValueError("BLOCK_INSTANCE_DAILY_PROJECTION_CONFLICT")
+                    sampling = day_mode
+                elif projection is None:
                     sampling = select_sampled_activation(router, row, event, runtime_inputs)
                 else:
                     from .registry_collection_state import projection_activation
@@ -2030,6 +2037,11 @@ def compose_first_pass_java(
                 target_path=spec["target_path"],
             )
             setup = ""
+            from .block_instance_day_cadence import daily_mode, render_daily_guard
+            day_behavior = next((row for row in behaviors
+                                 if row["behavior_id"] == host_unit["host_handler_behavior"]), None)
+            if day_behavior is not None and daily_mode(day_behavior, unit_event) is not None:
+                setup = render_daily_guard(day_behavior, unit_event, inputs)
             if unit_event.get("provenance") == "host_timed_block_operation":
                 operation = json.dumps(unit_event["operation"])
                 setup = f"if (!{operation}.equals({inputs[4]})) return false;\n"

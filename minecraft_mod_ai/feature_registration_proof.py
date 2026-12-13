@@ -183,6 +183,8 @@ def validate_registered_event_sources(
                 for call in registration_calls
                 for current in markers
             ):
+                from .block_instance_day_cadence import verify_daily_guard
+                verify_daily_guard(source, behavior, event, handler)
                 found = True
                 break
         if not found:

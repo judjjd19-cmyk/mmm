@@ -425,5 +425,9 @@ def registered_block_runtime_events(source, behaviors, context, spec, source_con
     from .host_prerequisite_api import read_prerequisite_apis
     verified = {**context, "host_verified_prerequisite_api": read_prerequisite_apis(
         context, target_path=spec["target_path"], source_context=source_context)}
-    return [*verify_timed_operation_wiring(source, behaviors, verified),
-            *materialized_sampling_events(bindings, behaviors, materialized_timer_owners(verified)).values()]
+    sampled = materialized_sampling_events(bindings, behaviors, materialized_timer_owners(verified))
+    from .block_instance_day_cadence import daily_mode, require_daily_clock
+    for row in behaviors:
+        if row["behavior_id"] in sampled and daily_mode(row, sampled[row["behavior_id"]]) is not None:
+            require_daily_clock(context.get("symbols") or {})
+    return [*verify_timed_operation_wiring(source, behaviors, verified), *sampled.values()]

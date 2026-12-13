@@ -51,6 +51,10 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
     if not _sampled_event(selected_event):
         # A non-tick occurrence executes each time its actual event fires.
         return "while_true"
+    from .block_instance_day_cadence import daily_mode
+    mode = daily_mode(behavior, selected_event)
+    if mode is not None:
+        return mode
     runtime_inputs = () if runtime_inputs is None else runtime_inputs
     if (not isinstance(runtime_inputs, (list, tuple))
             or any(not isinstance(row, Mapping) for row in runtime_inputs)):
