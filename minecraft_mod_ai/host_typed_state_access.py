@@ -8,7 +8,7 @@ from copy import deepcopy
 from .java_region_parser import _parse, _text
 from .construction_type_contracts import class_simple_name
 
-_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot"})
+_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "runPlacedState"})
 
 
 def render_typed_state_accessors(variables) -> str:

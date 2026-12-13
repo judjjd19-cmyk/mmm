@@ -56,7 +56,8 @@ def _registry_members(count):
             }});
 
 '''
-    return source + HISTORY_REGISTRY_MEMBERS
+    from .placed_instance_state_runtime import registry_members
+    return source + HISTORY_REGISTRY_MEMBERS + registry_members(count)
 
 
 def _instance_method(count, timed):

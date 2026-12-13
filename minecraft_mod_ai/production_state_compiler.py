@@ -111,6 +111,7 @@ def render_production_state_java(
     package_name: str,
     symbol: str = "AuthoredStateModel",
     ui_deliveries: Mapping[str, Any] | None = None,
+    placed_fields: Sequence[str] = (),
 ) -> str:
     """Render one complete state owner class from canonical structured authority."""
 
@@ -182,6 +183,8 @@ def render_production_state_java(
             members.append(projections)
 
     body = "\n\n".join(members)
+    from .placed_instance_state_runtime import bind_state_runtime
+    body = bind_state_runtime(body, placed_fields, specification["variables"])
     indented = "\n".join(
         ("    " + line if line else "")
         for line in body.splitlines()

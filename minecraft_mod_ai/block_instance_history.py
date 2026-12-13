@@ -73,9 +73,10 @@ HISTORY_LOAD = '''            mmmInstanceHistory.clear();
 
 def with_instance_history(entity_members):
     """Extend the same deterministic save/load hooks, never duplicate them."""
-    source = HISTORY_ENTITY_MEMBERS + entity_members
-    for anchor, body in (("            super.saveAdditional(output);\n", HISTORY_SAVE),
-                         ("            super.loadAdditional(input);\n", HISTORY_LOAD)):
+    from .placed_instance_state_runtime import ENTITY_MEMBERS, SAVE, LOAD
+    source = HISTORY_ENTITY_MEMBERS + ENTITY_MEMBERS + entity_members
+    for anchor, body in (("            super.saveAdditional(output);\n", HISTORY_SAVE + SAVE),
+                         ("            super.loadAdditional(input);\n", HISTORY_LOAD + LOAD)):
         if source.count(anchor) != 1:
             raise ValueError("BLOCK_INSTANCE_HISTORY_PERSISTENCE_MOLD_DRIFT")
         source = source.replace(anchor, anchor + body, 1)
