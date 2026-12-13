@@ -1315,6 +1315,11 @@ def compile_authored_design(
         plan = finalize_source_ui_behavior_scope(plan, package=base.spec.package_name)
         from .native_inventory_plan import bind_inventory_plan
         plan = bind_inventory_plan(router, plan, adapter.minecraft_version)
+        # The exact conversion data and inventory ABI are now frozen.
+        # Lower independent native player effects before feature authoring.
+        if adapter.minecraft_version == "26.2":
+            from .conversion_player_effects import bind_player_effect_contracts
+            plan = bind_player_effect_contracts(router, plan)
         # The finalized, same-requirement owner is now available. It can
         # account for a shared source envelope without treating its raw
         # text as an extra callback. Never do this before the owner exists.

@@ -12,7 +12,7 @@ from copy import deepcopy
 from .action_view_subscription import server_members as subscription_members
 
 
-def conversion_action_views(typed_plan, sections, design, scope):
+def conversion_action_views(typed_plan, sections, design, scope, *, include_player_effects=True):
     from .source_ui_actions_java import _source_actions
     from .source_recipe_collection import runtime_conversion_record
     from .runtime_data_record_views import direct_record_view, conversion_table_from_record
@@ -75,6 +75,9 @@ def conversion_action_views(typed_plan, sections, design, scope):
                        "key_parameter": list(inputs).index(key) + 1,
                        "slot_parameter": list(inputs).index(slot) + 1,
                        "rows": deepcopy(table)}
+        if include_player_effects:
+            from .conversion_player_effects import attach_player_effects
+            result[aid] = attach_player_effects(aid, result[aid], scope, behavior)
     return result
 
 
