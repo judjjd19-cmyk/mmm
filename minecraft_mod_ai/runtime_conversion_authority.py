@@ -86,6 +86,37 @@ def _author(router, *, record, index, requirement, related):
     return extend_conversion_table(fixed, _source_data_from_nodes(tree))
 
 
+def _related_source_records(sections, rid):
+    """Runtime partition/alias migrations must not change data authorship.
+
+    The original interaction receipt owns its source text. Derived open
+    and submit rows are execution projections of that one source, not
+    independent opportunities to choose new metadata.
+    """
+    from .source_interaction_partition import PARTITION
+    result = {}
+    for section in ("behavior_contract", "algorithm", "integration", "resources_and_ui"):
+        for concern, rows in sections.get(section, {}).get("specification", {}).items():
+            if not isinstance(rows, list) or concern in ("assets", "data_resources"):
+                continue
+            accepted = {}
+            for row in rows:
+                if not isinstance(row, dict) or row.get("source_requirement_id") != rid:
+                    continue
+                receipt = row.get(PARTITION)
+                if receipt is not None:
+                    raw = receipt["original_json"]
+                    if hashlib.sha256(raw.encode()).hexdigest() != receipt["original_sha256"]:
+                        raise ValueError("RUNTIME_CONVERSION_INTERACTION_SOURCE_DRIFT")
+                    row = json.loads(raw)
+                    if row.get("source_requirement_id") != rid:
+                        raise ValueError("RUNTIME_CONVERSION_INTERACTION_OWNER_DRIFT")
+                accepted.setdefault(digest(row), deepcopy(row))
+            if accepted:
+                result[section + "." + concern] = list(accepted.values())
+    return result
+
+
 def bind_conversion_authorities(router, plan, *, author=None):
     from .source_recipe_collection import _base_runtime_conversion_record
     from .source_owner_inference_cache import infer_shared_source_owner
@@ -104,13 +135,7 @@ def bind_conversion_authorities(router, plan, *, author=None):
         record = _base_runtime_conversion_record(resources[index], index, design)
         rid = record["source_requirement_id"]
         requirement = requirements[rid]
-        related = {
-            section + "." + concern: [deepcopy(row) for row in rows
-                if isinstance(row, dict) and row.get("source_requirement_id") == rid]
-            for section in ("behavior_contract", "algorithm", "state_model", "integration", "resources_and_ui")
-            for concern, rows in plan.structured_sections.get(section, {}).get("specification", {}).items()
-            if isinstance(rows, list) and concern not in ("assets", "data_resources")
-        }
+        related = _related_source_records(plan.structured_sections, rid)
         old = previous.get(key)
         identity = source_identity(record, index)
         context_sha = digest([identity, requirement, related])
