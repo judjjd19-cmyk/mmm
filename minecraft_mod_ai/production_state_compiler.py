@@ -102,6 +102,10 @@ def normalize_structured_state_section(
         ],
     }
     validate_structured_state_section(result_specification)
+    from .placed_instance_state_runtime import validate_fields
+    placed_fields = validate_fields(section.get("placed_instance_fields", ()), result_specification["variables"])
+    if placed_fields:
+        normalized_section["placed_instance_fields"] = list(placed_fields)
     return normalized_section
 
 
@@ -184,7 +188,7 @@ def render_production_state_java(
 
     body = "\n\n".join(members)
     from .placed_instance_state_runtime import bind_state_runtime
-    body = bind_state_runtime(body, placed_fields, specification["variables"])
+    body = bind_state_runtime(body, placed_fields or normalized.get("placed_instance_fields", ()), specification["variables"])
     indented = "\n".join(
         ("    " + line if line else "")
         for line in body.splitlines()
@@ -209,7 +213,9 @@ def compile_production_state_section(plan: AuthoredPlan) -> dict[str, Any]:
     raw_state = structured.get("state_model")
     if not isinstance(raw_state, Mapping):
         return {}
-    return normalize_structured_state_section(raw_state)
+    from .placed_instance_plan import placed_fields
+    fields = placed_fields(plan)
+    return normalize_structured_state_section({**raw_state, **({"placed_instance_fields": fields} if fields else {})})
 
 
 __all__ = [

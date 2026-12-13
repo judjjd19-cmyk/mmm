@@ -557,7 +557,11 @@ def _persistence_files(
 ) -> dict[str, str]:
     normalized_state = normalize_structured_state_section(section)
     state_variables = normalized_state["specification"]["variables"]
-    state_names = _state_variable_names(section)
+    placed = set(normalized_state.get("placed_instance_fields", ()))
+    state_names = tuple(name for name in _state_variable_names(section) if name not in placed)
+    if placed and any(row.get(key) in placed for row in config.get("migrations", ())
+                      for key in ("source_key", "destination_key")):
+        raise ValueError("PLACED_STATE_EXPLICIT_SAVE_MIGRATION_REQUIRED")
     player_state_names = tuple(
         str(row["name"]).strip()
         for row in state_variables
@@ -618,7 +622,7 @@ def _persistence_files(
                 if name not in selected:
                     selected.append(name)
         transfer_state_names = tuple(selected)
-    if not state_names:
+    if not state_names and not placed:
         raise ValueError(
             "TYPED_STATE_STORE_VARIABLES_REQUIRED: persistent state requires "
             "canonical state_model.variables."

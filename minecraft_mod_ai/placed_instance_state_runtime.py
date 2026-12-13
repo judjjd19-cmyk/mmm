@@ -134,6 +134,15 @@ public static synchronized <T> boolean runPlacedState(
             $mmmScopedState.computeIfAbsent(entry.getKey(), key -> new java.util.HashMap<>())
                     .put(identity, entry.getValue());
         }
+        // Defaults are already approved canonical declarations. A create
+        // operation need not redundantly write every default-valued field.
+        if ("create".equals(mode)) {
+            for (String name : fields) {
+                Object initial = $mmmState.get(name);
+                if (initial != null) $mmmScopedState.computeIfAbsent(name, key -> new java.util.HashMap<>())
+                        .put(identity, initial);
+            }
+        }
         boolean applied = operation.getAsBoolean();
         T after = locate.get();
         if (!applied) {

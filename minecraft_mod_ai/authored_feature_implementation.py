@@ -73,6 +73,10 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_
     requirement_ids = tuple(requirement_ids or (rid,))
     from .block_instance_sampling_plan import bind_feature_sampling_contracts
     bind_feature_sampling_contracts(plan, bindings, requirement_ids)
+    from .placed_instance_plan import BINDING as PLACED_BINDING, feature_placed_bindings
+    placed = feature_placed_bindings(plan, requirement_ids)
+    if placed:
+        bindings[PLACED_BINDING] = json.dumps(placed, sort_keys=True, separators=(",", ":"))
     callbacks = [{**source_ui_callback(row, package=package_name), "source_ui_record": deepcopy(row)}
                  for requirement_id in requirement_ids
                  for row in _source_ui_records(plan, requirement_id)]

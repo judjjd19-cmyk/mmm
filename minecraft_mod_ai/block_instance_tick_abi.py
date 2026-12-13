@@ -70,7 +70,10 @@ def _instance_method(count, timed):
         block = "BLOCK" if count == 1 else "BLOCK_" + str(i)
         invoke += (f"            if (actual.getBlock() == {block}) {{\n"
                    f"                {event_field(i, count)}.invoker().tick(entity, serverLevel, pos, actual);\n"
-                   + ("                INSTANCE_TICK_ALL.invoker().tick(entity, serverLevel, pos, actual);\n"
+                   + ("                if (serverLevel.getBlockEntity(pos) != entity) return;\n"
+                      "                actual = serverLevel.getBlockState(pos);\n"
+                      f"                if (actual.getBlock() != {block}) return;\n"
+                      "                INSTANCE_TICK_ALL.invoker().tick(entity, serverLevel, pos, actual);\n"
                       if count > 1 else "")
                    + "                return;\n            }\n")
     return invoke + "        }\n\n"
