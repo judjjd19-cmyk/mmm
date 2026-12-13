@@ -86,7 +86,8 @@ def history_contract(behavior, event, activation, runtime_inputs):
     # Version the semantic contract; unrelated generated source changes do not
     # reset history, but a change to the observation, trigger or effects does.
     identity = {"schema": "mmm/block-instance-history-v1", "behavior": behavior,
-                "event": {key: event.get(key) for key in ("event_id", "block_id", "parameters")},
+                "event": {key: event.get(key) for key in ("event_id", "block_id", "parameters", "block_ids")
+                          if key != "block_ids" or key in event},
                 "activation": activation, "runtime_inputs": runtime_inputs}
     key = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
                                     allow_nan=False, separators=(",", ":")).encode()).hexdigest()

@@ -46,17 +46,23 @@ def _candidate_blocks(plan):
 
 def _eligible_behaviors(plan):
     names = _canonical_block_names(plan)
-    # Only an existing independent sampled occurrence contract may enter this
-    # backend. Neither content names nor new trigger vocabulary select it.
-    sampled = {receipt.get("behavior_id") for receipt in
-               plan.request_scope.get("source_ui_behavior_plan", {}).values()
-               if receipt.get("occurrence", {}).get("family") == "sampled_world_clock"}
+    # The block-scoped data port, not a gameplay theme, requires an instance.
+    # Preserve pinned and native occurrences. New unbound observations must
+    # select a complete exact set using the closed semantic choice below.
+    from .source_occurrence_integrity import occurrence_family
+    from .source_behavior_presentation import presentation_behavior_ids
+    from .host_action_occurrence import select_original_player_action
+    receipts = {r.get("behavior_id"): r for r in
+                plan.request_scope.get("source_ui_behavior_plan", {}).values()}
+    client = presentation_behavior_ids(plan.request_scope)
     return {row["behavior_id"]: row for row in plan.request_scope.get("behavior_requirements", ())
             if row.get("source_status", "grounded") == "grounded"
-            and row.get("trigger") and not row.get("event_binding")
-            and row["behavior_id"] in sampled
-            and names.intersection((*row.get("state_reads", ()), *row.get("state_writes", ())))}
-
+            and row.get("trigger") and not row.get("event_binding") and not row.get("source_site_ref")
+            and row["behavior_id"] not in client
+            and names.intersection((*row.get("state_reads", ()), *row.get("state_writes", ())))
+            and (receipts.get(row["behavior_id"], {}).get("occurrence", {}).get("family") == "sampled_world_clock"
+                 or (row["behavior_id"] not in receipts and occurrence_family(row) is None
+                     and select_original_player_action(row) is None))}
 
 def _owned_blocks(row, catalogue):
     return {key: item for key, item in catalogue.items()
@@ -78,6 +84,52 @@ def _receipt(row, block):
     return {"behavior_sha256": _behavior_hash(row), "requirement_id": row["requirement_id"], "block": block}
 
 
+def _group_receipt(row, blocks):
+    return {"behavior_sha256": _behavior_hash(row), "requirement_id": row["requirement_id"],
+            "blocks": sorted(blocks)}
+
+
+def receipt_blocks(receipt):
+    if not isinstance(receipt, dict):
+        raise ValueError("BLOCK_INSTANCE_SAMPLING_RECEIPT_INVALID")
+    if "blocks" in receipt:
+        blocks = receipt["blocks"]
+        if (not isinstance(blocks, list) or any(not isinstance(v, str) or not v for v in blocks)
+                or blocks != sorted(set(blocks)) or "SOURCE_REQUIRED" in blocks or "block" in receipt):
+            raise ValueError("BLOCK_INSTANCE_SAMPLING_RECEIPT_INVALID")
+        return tuple(blocks)
+    block = receipt.get("block")
+    if not isinstance(block, str) or not block:
+        raise ValueError("BLOCK_INSTANCE_SAMPLING_RECEIPT_INVALID")
+    return () if block == "SOURCE_REQUIRED" else (block,)
+
+
+def receipt_matches(row, receipt):
+    blocks = receipt_blocks(receipt)
+    return receipt == (_group_receipt(row, blocks) if "blocks" in receipt
+                       else _receipt(row, receipt["block"]))
+
+
+def _choose_group(router, row, candidates):
+    schema = {"type": "object", "properties": {"blocks": {"type": "array",
+              "items": {"type": "string", "enum": sorted(candidates)}, "uniqueItems": True,
+              "maxItems": len(candidates)}}, "required": ["blocks"], "additionalProperties": False}
+    answer = router.generate_structured_data("planner", [
+        {"role": "system", "content": (
+            "Select the COMPLETE set of existing registered block types whose individual placed "
+            "instances must be evaluated by the original recurring state observation. A separate "
+            "activation/condition contract will implement its timing. Select [] if this is an exact "
+            "random/scheduled tick, interaction, placement, destruction, UI, lifecycle event, "
+            "world-wide aggregate, or cannot independently be evaluated on each instance. "
+            "Only actual approved block types may be selected. Include every eligible type, "
+            "not an illustrative example. Do not invent Java or block IDs.")},
+        {"role": "user", "content": json.dumps({"behavior": row, "approved_blocks": list(candidates.values())},
+                                              ensure_ascii=False)}],
+        data_name="select_block_instance_sampling_group_" + row["behavior_id"], parameters=schema)
+    Draft202012Validator(schema).validate(answer)
+    return sorted(answer["blocks"])
+
+
 def bind_sampling_plan(router, plan, version):
     if not re.fullmatch(r"26\.(?:1|2)(?:\.[0-9]+)?", version):
         return plan
@@ -90,10 +142,13 @@ def bind_sampling_plan(router, plan, version):
         if not candidates:
             continue
         old = prior.get(identity)
-        if old and old.get("block") in {"SOURCE_REQUIRED", *candidates} and old == _receipt(row, old["block"]):
+        if old and receipt_matches(row, old) and set(receipt_blocks(old)) <= candidates.keys():
             result[identity] = old
             continue
-        result[identity] = _receipt(row, _choose(router, row, candidates))
+        legacy = any(r.get("behavior_id") == identity for r in
+                     plan.request_scope.get("source_ui_behavior_plan", {}).values())
+        result[identity] = (_receipt(row, _choose(router, row, candidates)) if legacy and len(candidates) == 1
+                            else _group_receipt(row, _choose_group(router, row, candidates)))
     if result == prior:
         return plan
     return replace(plan, request_scope={**plan.request_scope, KEY: result})
@@ -105,11 +160,12 @@ def checked_sampling_plan(plan):
     result = {}
     for identity, receipt in plan.request_scope.get(KEY, {}).items():
         row = rows.get(identity)
-        if row is None or not isinstance(receipt, dict) or receipt != _receipt(row, receipt.get("block")):
+        if row is None or not receipt_matches(row, receipt):
             raise ValueError("BLOCK_INSTANCE_SAMPLING_BEHAVIOR_DRIFT: " + identity)
-        if receipt["block"] == "SOURCE_REQUIRED":
+        blocks = receipt_blocks(receipt)
+        if not blocks:
             continue
-        if receipt["block"] not in _owned_blocks(row, catalogue):
+        if not set(blocks) <= _owned_blocks(row, catalogue).keys():
             raise ValueError("BLOCK_INSTANCE_SAMPLING_CONTENT_OWNER_DRIFT: " + identity)
         result[identity] = deepcopy(receipt)
     return result
@@ -124,19 +180,40 @@ def extend_sampling_artifacts(plan, modules, facts, *, host_sets, make_module, m
     reverse = {block: owner for owner, blocks in host_sets.items() for block in blocks}
     existing = {module.module_id for module in modules}
     new_modules, new_facts = [], []
-    for block in sorted({row["block"] for row in selected.values()} - set(reverse)):
-        owner = sampling_entity_id(block)
+    groups = {receipt_blocks(row) for row in selected.values()}
+    # Allocate complete multi-host sets first. Singleton listeners can reuse
+    # their own field on a shared registry; nonidentical overlapping groups
+    # may not borrow an ALL event that would fire for unintended hosts.
+    for blocks in sorted(groups, key=lambda group: (-len(group), group)):
+        known = {reverse[b] for b in blocks if b in reverse}
+        if known:
+            if (len(known) != 1 or any(b not in reverse for b in blocks)
+                    or (len(blocks) > 1 and {b for b, owner in reverse.items()
+                                              if owner in known} != set(blocks))):
+                raise ValueError("BLOCK_INSTANCE_SAMPLING_GROUP_CONFLICT: " + ",".join(blocks))
+            continue
+        owner = sampling_entity_id(blocks[0]) if len(blocks) == 1 else "mmm_instance_" + _digest(blocks)[:20]
         if owner in existing:
             raise ValueError("BLOCK_INSTANCE_SAMPLING_AUXILIARY_ID_COLLISION: " + owner)
-        reqs = sorted({row["requirement_id"] for row in selected.values() if row["block"] == block})
+        existing.add(owner)
+        reqs = sorted({row["requirement_id"] for row in selected.values()
+                       if set(receipt_blocks(row)) & set(blocks)})
         new_modules.append(make_module(owner, "block_entity", {"requirement_refs": reqs,
-            "implementation_obligations": ["Materialize the exact registered block's instance lifecycle."]}))
-        new_facts.extend((make_fact(owner + ".exists", fact_type.BLOCK_ENTITY_EXISTS, owner,
-                                    parent_requirement=reqs[0], source_clause="Host-owned instance sampling lifecycle"),
-                          make_fact(owner + ".host", fact_type.CONTENT_RELATION, owner, block,
-                                    {"relation": "requires"}, parent_requirement=reqs[0])))
+            "implementation_obligations": ["Materialize the exact registered blocks' instance lifecycle."]}))
+        new_facts.append(make_fact(owner + ".exists", fact_type.BLOCK_ENTITY_EXISTS, owner,
+                                    parent_requirement=reqs[0], source_clause="Host-owned instance sampling lifecycle"))
+        for i, block in enumerate(blocks):
+            reverse[block] = owner
+            value = {"relation": "requires"}
+            if len(blocks) > 1:
+                value["relation_evidence"] = {"contract": "mmm/block-instance-sampling-host-v1",
+                    "attachment": "physical_block_entity_host", "host_entity": owner,
+                    "host_block": block, "host_blocks": list(blocks),
+                    "source_clause": "Host-owned instance sampling lifecycle"}
+            new_facts.append(make_fact(owner + (".host" if len(blocks) == 1 else ".host." + str(i)),
+                                       fact_type.CONTENT_RELATION, owner, block, value,
+                                       parent_requirement=reqs[0]))
     return (*modules, *new_modules), (*facts, *new_facts)
-
 
 def bind_feature_sampling_contracts(plan, bindings, requirement_ids):
     receipts = {key: row for key, row in checked_sampling_plan(plan).items()

@@ -809,10 +809,13 @@ def bind_inspected_behavior_occurrences(router, plan):
         scope, plan.structured_sections).values()}
     from .source_behavior_presentation import presentation_behavior_ids
     client_owned = presentation_behavior_ids(scope)
+    from .block_instance_sampling_plan import checked_sampling_plan
+    instance_owned = set(checked_sampling_plan(plan))
     changed = False
     for behavior in behaviors:
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
                 or behavior.get("behavior_id") in client_owned
+                or behavior.get("behavior_id") in instance_owned
                 or behavior.get("behavior_id") in ui_events
                 or behavior.get("source_site_ref")
                 or behavior.get("source_status") == "source_preserved_unresolved"

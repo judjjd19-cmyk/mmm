@@ -30,7 +30,11 @@ def is_block_instance_tick(event):
     owner = event.get("event_owner", "")
     field = event.get("event_field", "")
     return (event.get("provenance") == PROVENANCE
-            and bool(re.fullmatch(r"INSTANCE_TICK(?:_[0-9]+)?", field))
+            and bool(re.fullmatch(r"INSTANCE_TICK(?:_[0-9]+|_ALL)?", field))
+            and (field != "INSTANCE_TICK_ALL" or (
+                isinstance(event.get("block_ids"), list) and len(event["block_ids"]) > 1
+                and all(isinstance(value, str) and value for value in event["block_ids"])
+                and event["block_ids"] == sorted(set(event["block_ids"]))))
             and event.get("event_id") == owner + "#" + field
             and event.get("event_interface") == owner + ".InstanceTickListener"
             and event.get("method") == "tick" and event.get("return_type") == "void"
@@ -41,8 +45,11 @@ def _registry_members(count):
     declarations = ", ".join(kind + " v" + str(i) for i, kind in enumerate(PARAMETERS))
     names = ", ".join("v" + str(i) for i in range(len(PARAMETERS)))
     source = f"    @FunctionalInterface\n    public interface InstanceTickListener {{\n        void tick({declarations});\n    }}\n\n"
-    for i in range(count):
-        source += f'''    public static final net.fabricmc.fabric.api.event.Event<InstanceTickListener> {event_field(i, count)} =
+    fields = [event_field(i, count) for i in range(count)]
+    if count > 1:
+        fields.append("INSTANCE_TICK_ALL")
+    for field in fields:
+        source += f'''    public static final net.fabricmc.fabric.api.event.Event<InstanceTickListener> {field} =
         net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
             InstanceTickListener.class, listeners -> ({names}) -> {{
                 for (InstanceTickListener listener : listeners) listener.tick({names});
@@ -62,7 +69,9 @@ def _instance_method(count, timed):
         block = "BLOCK" if count == 1 else "BLOCK_" + str(i)
         invoke += (f"            if (actual.getBlock() == {block}) {{\n"
                    f"                {event_field(i, count)}.invoker().tick(entity, serverLevel, pos, actual);\n"
-                   "                return;\n            }\n")
+                   + ("                INSTANCE_TICK_ALL.invoker().tick(entity, serverLevel, pos, actual);\n"
+                      if count > 1 else "")
+                   + "                return;\n            }\n")
     return invoke + "        }\n\n"
 
 

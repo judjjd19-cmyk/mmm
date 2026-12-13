@@ -1246,6 +1246,9 @@ def compile_authored_design(
         plan = reconcile_cross_scope_state_dependencies(router, plan)
         from .source_behavior_presentation import author_behavior_execution_owners
         plan = author_behavior_execution_owners(router, plan, adapter=adapter)
+        # Freeze instance execution before generic event selection.
+        from .block_instance_sampling_plan import bind_sampling_plan
+        plan = bind_sampling_plan(router, plan, adapter.minecraft_version)
         plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
         plan = finalize_source_ui_behavior_scope(plan, package=base.spec.package_name)

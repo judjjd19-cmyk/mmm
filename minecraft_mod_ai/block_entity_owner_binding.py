@@ -11,11 +11,19 @@ def _physical_relation(fact, blocks, entities):
             and fact.value.get("relation") in {"requires", "attached_to"})
 
 
-def _proved_physical_host(proof):
-    return (isinstance(proof, dict) and proof.get("contract") == "mmm/content-edge-adjudication-v4"
-            and proof.get("attachment") == "physical_block_entity_host"
-            and isinstance(proof.get("source_clause"), str) and proof["source_clause"].strip())
-
+def _proved_physical_host(proof, fact=None):
+    if (not isinstance(proof, dict) or proof.get("attachment") != "physical_block_entity_host"
+            or not isinstance(proof.get("source_clause"), str) or not proof["source_clause"].strip()):
+        return False
+    if proof.get("contract") == "mmm/content-edge-adjudication-v4":
+        return True
+    if proof.get("contract") != "mmm/block-instance-sampling-host-v1" or fact is None:
+        return False
+    blocks = proof.get("host_blocks")
+    return (isinstance(blocks, list) and len(blocks) > 1
+            and all(isinstance(b, str) for b in blocks) and blocks == sorted(set(blocks))
+            and proof.get("host_entity") == fact.subject and proof.get("host_block") == fact.object
+            and fact.object in blocks)
 
 def resolve_block_entity_host_sets(facts):
     """Resolve a type's exact physical host set, preserving legacy single edges.
@@ -28,16 +36,21 @@ def resolve_block_entity_host_sets(facts):
     entities = {f.subject for f in facts if f.fact_type == FactType.BLOCK_ENTITY_EXISTS}
     candidates = {}
     proofs = {}
+    sampling_sets = {}
     for fact in facts:
         if not _physical_relation(fact, blocks, entities):
             continue
         candidates.setdefault(fact.subject, set()).add(fact.object)
         proof = fact.value.get("relation_evidence")
-        if _proved_physical_host(proof):
+        if _proved_physical_host(proof, fact):
             proofs.setdefault(fact.subject, set()).add(fact.object)
+            if proof["contract"] == "mmm/block-instance-sampling-host-v1":
+                sampling_sets.setdefault(fact.subject, set()).add(tuple(proof["host_blocks"]))
     result = {}
     reverse = {}
     for entity, attached in sorted(candidates.items()):
+        if entity in sampling_sets and sampling_sets[entity] != {tuple(sorted(attached))}:
+            raise ValueError("BLOCK_ENTITY_SAMPLING_HOST_SET_DRIFT: " + entity)
         if len(attached) > 1 and proofs.get(entity) != attached:
             raise ValueError("BLOCK_ENTITY_ATTACHMENT_AMBIGUOUS: " + entity)
         for block in sorted(attached):
