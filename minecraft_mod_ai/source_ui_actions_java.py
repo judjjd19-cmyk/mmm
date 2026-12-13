@@ -95,6 +95,24 @@ public final class AuthoredSourceActions {{
     private AuthoredSourceActions() {{}}
 
 {chr(10).join(declarations)}
+    // Read-only predicate registration is separate from every effect event.
+    @FunctionalInterface
+    public interface PreviewListener {{
+        boolean matches(net.minecraft.commands.CommandSourceStack source, java.util.Map<String,Object> inputs);
+    }}
+    private static final java.util.Map<String, PreviewListener> previews = new java.util.HashMap<>();
+    public static void registerPreview(String action, PreviewListener listener) {{
+        if (previews.putIfAbsent(action, listener) != null)
+            throw new IllegalStateException("source action preview already registered");
+    }}
+    public static boolean previewSourceAction(String action, net.minecraft.commands.CommandSourceStack source,
+            java.util.Map<String,Object> inputs) {{
+        var listener = previews.get(action);
+        if (listener == null || source == null) return false;
+        try {{ return listener.matches(source, AuthoredActions.normalize(action, inputs)); }}
+        catch (IllegalArgumentException rejected) {{ return false; }}
+    }}
+
     public static int invokeSourceAction(String action, Object actor, java.util.Map<String, Object> inputs) {{
         if (!(actor instanceof net.minecraft.commands.CommandSourceStack source))
             throw new IllegalArgumentException("server command source required");

@@ -1322,7 +1322,9 @@ def validate_typed_plan_generation_contract(
             render_action_dispatch_java(raw_plan, package=package_name, physical_open_actions=physical))
         from .typed_action_transport import render_action_transport_java
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"] = (
-            render_action_transport_java(raw_plan, package=package_name, mod_id=mod_id))
+            render_action_transport_java(raw_plan, package=package_name, mod_id=mod_id,
+                                         views=config.get("typed_conversion_action_views", {}),
+                                         physical_actions=physical))
         from .typed_action_client import render_action_client_java
         files[f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"] = render_action_client_java(
             raw_plan, package=package_name, mod_id=mod_id,
@@ -1544,7 +1546,9 @@ def generate_typed_plan_module(
         from .typed_action_transport import render_action_transport_java
         transport_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActionTransport.java"
         _assert_host_owned_or_absent(root, transport_path, marker="// MMM:TYPED_ACTION_TRANSPORT_OWNER")
-        files[transport_path] = render_action_transport_java(raw_plan, package=package_name, mod_id=info.mod_id)
+        files[transport_path] = render_action_transport_java(
+            raw_plan, package=package_name, mod_id=info.mod_id,
+            views=config.get("typed_conversion_action_views", {}), physical_actions=physical)
         from .typed_action_client import render_action_client_java
         action_client_path = f"src/client/java/{package_name.replace('.', '/')}/AuthoredActionsClient.java"
         _assert_host_owned_or_absent(root, action_client_path, marker="// MMM:TYPED_ACTION_CLIENT_OWNER")

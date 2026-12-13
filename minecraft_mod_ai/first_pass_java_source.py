@@ -2058,6 +2058,20 @@ def compose_first_pass_java(
                            if entry["name"] == name)
             statement = (unit_event["event_owner"] + "."
                          + unit_event["event_field"] + ".register(this::" + handler + ");")
+            preview_views = json.loads(bindings.get("source_conversion_action_views_json") or "{}")
+            aid = unit_event.get("action_id")
+            if aid in preview_views:
+                bid = preview_views[aid]["behavior_id"]
+                if (not unit_event["event_owner"].endswith(".AuthoredSourceActions")
+                        or bid != host_unit.get("host_required_behavior")
+                        or bid in placed_plans or bid in clock_histories or bid in value_histories
+                        or any(bid in (v["start"], v["completion"]) for v in timer_plans.values())):
+                    raise ValueError("ACTION_VIEW_OCCURRENCE_NOT_READ_ONLY")
+                from .conversion_action_view import preview_registration
+                condition = "matchesBehavior" + hashlib.sha256(bid.encode()).hexdigest()[:20]
+                statement += "\n" + preview_registration(
+                    unit_event, bid, condition, callback_values.get(bid),
+                    value_producers.get(bid, ()))
             parts["source"] = frame["prefix"] + statement + frame["suffix"]
             return
         if host_mode and host_unit.get("host_condition_method"):

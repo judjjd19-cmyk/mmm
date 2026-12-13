@@ -605,6 +605,13 @@ def compile_request_feature_jobs(
             "Use the existing content owner classes; do not duplicate their registrations. "
             "Client presentation behavior owned by a separate client job is not a common callback."
         )
+        from .conversion_action_view import conversion_action_views
+        views = {key: row for key, row in conversion_action_views(
+            plan.typed_plan_ir, plan.structured_sections, plan.content_design, plan.request_scope).items()
+                 if row["requirement_id"] in member_ids}
+        if views:
+            bindings["source_conversion_action_views_json"] = json.dumps(
+                views, ensure_ascii=False, sort_keys=True)
         from .source_action_open_transport import partitioned_action_bindings
         open_bindings = [row for row in partitioned_action_bindings(
             plan.typed_plan_ir, plan.structured_sections)

@@ -296,6 +296,9 @@ def _compile_new_authored_modules(
             "structured state_model authority."
         )
 
+    from .conversion_action_view import conversion_action_views
+    action_views = conversion_action_views(validated_plan, plan.structured_sections,
+                                           plan.content_design, plan.request_scope)
     program_symbol = "AuthoredProgram"
     program_path = (
         f"src/main/java/{package_name.replace('.', '/')}/{program_symbol}.java"
@@ -311,6 +314,7 @@ def _compile_new_authored_modules(
             "typed_plan_capabilities": deepcopy(bound_capabilities),
             "typed_plan_state_section": state_section,
             "typed_plan_structured_sections": deepcopy(plan.structured_sections),
+            "typed_conversion_action_views": action_views,
             "typed_clock_state_policies": deepcopy(plan.request_scope.get("clock_owned_state_policies", {})),
             "typed_ui_recipient_bindings": deepcopy(plan.content_design.get(RECIPIENT_BINDING_KEY, {})),
             "typed_ui_asset_partitions": deepcopy(plan.content_design.get(PARTITION_KEY, {})),

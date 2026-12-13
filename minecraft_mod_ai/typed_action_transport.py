@@ -10,7 +10,7 @@ import json
 from .typed_action_contract import action_bindings
 
 
-def render_action_transport_java(plan, *, package, mod_id):
+def render_action_transport_java(plan, *, package, mod_id, views=None, physical_actions=()):
     bindings = {row["config"]["action"]["id"]: row["config"]
                 for row in plan.get("event_bindings", ())
                 if "action" in row.get("config", {})}
@@ -21,7 +21,7 @@ def render_action_transport_java(plan, *, package, mod_id):
         identity = json.dumps(action["id"])
         level = permissions[bindings[action["id"]].get("permission_level", 0)]
         cases.append(f"            case {identity} -> Commands.hasPermission(Commands.{level}).test(source);")
-    return f"""package {package};
+    source = f"""package {package};
 
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -125,3 +125,6 @@ public final class AuthoredActionTransport {{
     }}
 }}
 """
+
+    from .conversion_action_view import augment_transport
+    return augment_transport(source, views or {}, mod_id=mod_id, physical_actions=physical_actions)
