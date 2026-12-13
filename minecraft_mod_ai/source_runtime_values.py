@@ -246,7 +246,7 @@ def _authored_configuration_records(source_records, source_name, behavior):
     return [entry for _, entry in sorted(ranked, key=lambda pair: -pair[0])[:14]]
 
 
-def render_runtime_value_dispatch(slots, callback_arguments: str):
+def render_runtime_value_dispatch(slots, callback_arguments: str, *, unhandled=None):
     """Host-only Java local declarations and the matching argument references."""
     statements, names = [], []
     seen = set()
@@ -265,6 +265,9 @@ def render_runtime_value_dispatch(slots, callback_arguments: str):
             + " = this." + plan["name"] + "("
             + callback_arguments + ");"
         )
+        if plan.get("nullable_runtime_source") is True:
+            rejected = "return" + (" " + unhandled if unhandled else "") + ";"
+            statements.append(f"if ({local_name} == null) {rejected}")
     return statements, names
 
 
@@ -1327,6 +1330,36 @@ def _reachable_handler_nodes(raw, body):
 
     return walk(body)[0]
 
+def _verify_nullable_source_guard(raw, handler, local_name):
+    """A nullable producer must be rejected before any consumer is called."""
+    from .java_region_parser import _text
+
+    body = handler.child_by_field_name("body")
+    if body is None:
+        raise ValueError("SOURCE_RUNTIME_VALUE_NULL_GUARD_MISSING: " + local_name)
+    statements = [node for node in body.named_children
+                  if node.type not in {"line_comment", "block_comment"}]
+    matches = []
+    for index, node in enumerate(statements):
+        if node.type != "local_variable_declaration":
+            continue
+        for child in node.named_children:
+            if child.type == "variable_declarator":
+                name = child.child_by_field_name("name")
+                if name is not None and _text(raw, name) == local_name:
+                    matches.append(index)
+    if len(matches) != 1 or matches[0] + 1 >= len(statements):
+        raise ValueError("SOURCE_RUNTIME_VALUE_NULL_GUARD_MISSING: " + local_name)
+    guard = statements[matches[0] + 1]
+    condition = guard.child_by_field_name("condition")
+    consequence = guard.child_by_field_name("consequence")
+    if (guard.type != "if_statement" or condition is None or consequence is None
+            or re.sub(r"\s+", "", _text(raw, condition)) != "(" + local_name + "==null)"
+            or consequence.type != "return_statement"
+            or guard.child_by_field_name("alternative") is not None):
+        raise ValueError("SOURCE_RUNTIME_VALUE_NULL_GUARD_MISSING: " + local_name)
+
+
 def verify_materialized_runtime_values(
         source: str, behaviors, *, required_manifest=None, required_plans=None,
         derived_plans=None, registry_collection_writes=None,
@@ -1559,6 +1592,8 @@ def verify_materialized_runtime_values(
                             "SOURCE_RUNTIME_VALUE_ORIGINAL_CONTENT_CHANGED: "
                             + source_name)
             local_name = runtime_value_local(behavior_id, source_name)
+            if required is not None and original_plan.get("nullable_runtime_source") is True:
+                _verify_nullable_source_guard(raw, handler, local_name)
             if (required is not None
                     and original_plan.get("provenance") in {
                         "model_authored_configuration_unverified",

@@ -16,6 +16,8 @@ from .host_rule_provenance import observation_words
 from .java_operation_ir import parameter_types
 
 _PLAYER = "net.minecraft.world.entity.player.Player"
+_SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
+_COMMAND_SOURCE = "net.minecraft.commands.CommandSourceStack"
 _INVENTORY = "net.minecraft.world.entity.player.Inventory"
 _LEVEL = "net.minecraft.world.level.Level"
 _HIT = "net.minecraft.world.phys.BlockHitResult"
@@ -43,7 +45,7 @@ _VANILLA_BLOCK_TERMS = {"tilled soil": "farmland"}
 _METHOD_NAMES = {
     "getBlockPos", "getBlockState", "getBlock", "dimension", "identifier",
     "location", "asLong", "getInventory", "getContainerSize", "getItem",
-    "getKey", "getCount", "isEmpty",
+    "getKey", "getCount", "isEmpty", "getPlayer", "copy",
 }
 
 
@@ -265,3 +267,57 @@ def inventory_ingredient_snapshot(behavior, name, params, symbols, records, requ
                     ingredient_source_record_ref=record_ref,
                     ingredient_ids_sha256=hashlib.sha256(json.dumps(
                         ids, separators=(",", ":")).encode()).hexdigest())
+
+
+def inventory_contents_snapshot(behavior, name, params, symbols, required_type, planner=None):
+    """Read a complete detached slot snapshot through the real callback actor.
+
+    Copy every actual ItemStack, including empty slots and component data.
+    A command actor must resolve to its own ServerPlayer through the inspected
+    API; a server console cannot impersonate a player. No count-only
+    projection may erase component or slot information.
+    """
+    words = observation_words(name)
+    allowed = {"player", "s", "interacting", "authenticated", "server",
+               "inventory", "contents", "native", "observation", "full",
+               "complete", "snapshot", "all", "slot", "slots", "item",
+               "items", "stack", "stacks", "components", "component", "nbt",
+               "data", "count", "counts"}
+    if (not {"player", "inventory", "contents"} <= words
+            or words - allowed or required_type not in (None, "java.util.List")
+            or name in (behavior.get("runtime_state_writes") or ())):
+        return None
+    abi = _NativeProjectionAbi(params, symbols, planner)
+    if not abi.valid:
+        return None
+    direct = [row for row in abi.params if _PLAYER in abi.planner.ancestors(row["type"])]
+    command = [row for row in abi.params
+               if _COMMAND_SOURCE in abi.planner.ancestors(row["type"])]
+    if len(direct) + len(command) != 1:
+        return None
+    if direct:
+        actor, actor_type = direct[0]["name"], direct[0]["type"]
+    else:
+        source = command[0]
+        player = abi.method(source["type"], "getPlayer", {_SERVER_PLAYER})
+        if player is None or _PLAYER not in abi.planner.ancestors(_SERVER_PLAYER):
+            return None
+        actor, actor_type = source["name"] + ".getPlayer()", _SERVER_PLAYER
+    if not (abi.method(actor_type, "getInventory", {_INVENTORY})
+            and abi.method(_INVENTORY, "getContainerSize", {"int"})
+            and abi.method(_INVENTORY, "getItem", {_STACK}, ("int",))
+            and abi.method(_STACK, "copy", {_STACK})):
+        return None
+    local = "__mmmInventorySlot"
+    while local in {row["name"] for row in abi.params}:
+        local += "_"
+    inv = actor + ".getInventory()"
+    # Null is an unavailable observation, not a fabricated empty inventory.
+    # The host handler checks it before predicates and effects.
+    expression = (
+        f"({actor} == null ? null : java.util.stream.IntStream.range(0, "
+        f"{inv}.getContainerSize()).mapToObj({local} -> "
+        f"{inv}.getItem({local}).copy()).toList())")
+    return {**abi.plan(expression, {}, [_STACK],
+                      native_projection="detached_player_inventory_slots"),
+            "java_type": "java.util.List", "nullable_runtime_source": True}

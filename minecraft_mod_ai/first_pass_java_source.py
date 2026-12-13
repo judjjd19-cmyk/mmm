@@ -2046,7 +2046,8 @@ def compose_first_pass_java(
                 host_unit["host_handler_behavior"], ())
             from .source_runtime_values import render_runtime_value_dispatch
             source_calls, source_names = render_runtime_value_dispatch(
-                produced, callback_arguments)
+                produced, callback_arguments,
+                unhandled=results.get("unhandled") if results else None)
             inputs.extend(source_names)
             arguments = ", ".join(inputs)
             setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")

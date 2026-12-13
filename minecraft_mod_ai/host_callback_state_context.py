@@ -62,32 +62,47 @@ _BLOCK_ENTITIES = ("net.minecraft.world.level.block.entity.BlockEntity", "net.mi
 
 
 def _direct_block_identity(api, inputs, targets):
-    """A direct coordinate or hit result belongs to the callback's verified world."""
+    """Use the actual callback world and one verified coordinate identity.
+
+    Some inspected block-use callbacks provide both BlockPos and a hit
+    result. The two ports may describe the same block, but are never
+    interchangeable without a runtime equality check.
+    """
     world = _identity(api, inputs, "world")
     if world is None:
         return None
     positions, hits = _BLOCK_POSITIONS, _BLOCK_HITS
-    if len(targets) != 1:
-        return None
-    kind, target = targets[0]
-    position = target
-    if kind in hits:
-        getter = _getter(api, kind, ("getBlockPos",), positions)
-        if getter is None:
+    if len(targets) == 2:
+        direct = [(kind, name) for kind, name in targets if kind in positions]
+        indirect = [(kind, name) for kind, name in targets if kind in hits]
+        if len(direct) != 1 or len(indirect) != 1:
             return None
-        position, kind = f"{target}.{getter[0]}()", getter[1]
-    packed = _getter(api, kind, ("asLong",), ("long",))
-    if packed is None:
+        targets = direct + indirect
+    elif len(targets) != 1:
         return None
     receiver, dimension_getter = world
-    guard = f"{receiver} == null || {target} == null"
-    if position != target:
-        guard += f" || {position} == null"
+    guards = [f"{receiver} == null"]
+    reads = []
+    for kind, target in targets:
+        position = target
+        guards.append(f"{target} == null")
+        if kind in hits:
+            getter = _getter(api, kind, ("getBlockPos",), positions)
+            if getter is None:
+                return None
+            position, kind = f"{target}.{getter[0]}()", getter[1]
+            guards.append(f"{position} == null")
+        packed = _getter(api, kind, ("asLong",), ("long",))
+        if packed is None:
+            return None
+        reads.append(f"{position}.{packed[0]}()")
+    if len(reads) == 2:
+        guards.append(f"{reads[0]} != {reads[1]}")
+    guard = " || ".join(guards)
     return (
-        f'({guard} ? null : {receiver}.{dimension_getter} + ":" + {position}.{packed[0]}())',
+        f'({guard} ? null : {receiver}.{dimension_getter} + ":" + {reads[0]})',
         "toString()",
     )
-
 
 def _block_entity_receiver(api, inputs):
     """Accept an actual inspected BlockEntity subtype, never a name match."""
