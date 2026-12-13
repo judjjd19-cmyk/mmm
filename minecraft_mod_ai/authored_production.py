@@ -1094,6 +1094,8 @@ def compile_authored_design(
         raise ValueError("TYPED_PLAN_REQUIRED: AuthoredPlan must contain Typed PlanIR.")
     from .content_relation_adjudication import restore_saved_content_relations
     plan = restore_saved_content_relations(router, plan)
+    from .source_recipe_collection import repair_saved_runtime_conversions
+    plan = repair_saved_runtime_conversions(router, plan)
     structured = normalize_structured_sections(plan.structured_sections)
     from .source_interaction_partition import validate_partition_rows
     validate_partition_rows(structured.get("resources_and_ui", {}).get("specification", {}).get("interactions", ()))

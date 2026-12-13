@@ -22,6 +22,66 @@ _RECIPE_ITEM_KINDS = {"item", "block"}
 _VANILLA_ITEM_ID = re.compile(r"minecraft:[a-z0-9_./-]+\Z")
 
 
+def _repair_conversion_inputs(router, row, original_requirement, catalogue, resolved, *,
+                              registry_records=(), execution_behaviors=(),
+                              progress=None, checkpoint=None):
+    from .conversion_dependencies import repair_material_frontier
+    from .fixed_template_generation import generate_fixed_template_value
+    from .token_budgeted_text import token_budgeted_array
+    from jsonschema import Draft202012Validator
+    roots = {name for name, item in catalogue.items()
+             if item.get("kind") in _RECIPE_ITEM_KINDS}
+
+    def choose_inputs(index, blocked, choices):
+        owner, kind, old_inputs, output, details = blocked
+        if not choices:
+            raise ValueError("MATERIAL_CONVERSION_BASE_MATERIAL_REQUIRED: " + output)
+        ingredients = {"type": "string", "enum": choices}
+        schema = {"type": "object", "properties": {"ingredients": (
+            {"type": "array", "items": ingredients, "minItems": 1,
+             "maxItems": 1 if kind == "smelting_recipe" else 9}
+            if owner == "vanilla_recipe" else token_budgeted_array(ingredients, min_items=1))},
+            "required": ["ingredients"], "additionalProperties": False}
+        context = {"original_requirement": original_requirement,
+                   "exact_source_record": dict(row),
+                   "source_registry_definitions": list(registry_records),
+                   "source_execution_behaviors": list(execution_behaviors),
+                   "blocked_result": output, "result_role": catalogue.get(output),
+                   "original_inputs": old_inputs, "runtime_details": details,
+                   "available_materials": {name: catalogue.get(name, {"entity_id": name})
+                                           for name in choices},
+                   "other_conversions": resolved}
+        key = "material-frontier-v1:" + sha256(json.dumps(
+            [context, schema], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        answer = (progress or {}).get(key)
+        if answer is None:
+            answer = generate_fixed_template_value(
+                router, "planner", (
+                    {"role": "system", "content": (
+                        "Repair the input ports of ONE unreachable item conversion. "
+                        "Its result, execution owner, other conversions and metadata "
+                        "are fixed. Select only the actual materials required by "
+                        "the original source from the available material IDs. "
+                        "Preserve the requested quantity through repeated IDs. "
+                        "Do not substitute the result for an input, invent a "
+                        "registry identity or replace a required distinct material "
+                        "with an unrelated one. A guarded runtime conversion must "
+                        "remain guarded. This is a material dependency repair, "
+                        "not a new feature or code generation.")},
+                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+                ), response_schema=schema, enable_tools=False,
+                description="Resolve unreachable material producer inputs")
+            Draft202012Validator(schema).validate(answer)
+            if checkpoint is not None:
+                checkpoint(key, answer)
+            elif isinstance(progress, dict):
+                progress[key] = answer
+        Draft202012Validator(schema).validate(answer)
+        return answer["ingredients"]
+
+    return repair_material_frontier(resolved, roots, choose_inputs)
+
+
 def materialize_recipe_collection(
     row: Mapping, original_requirement: str,
     entities: Mapping[str, Mapping], *,
@@ -196,68 +256,16 @@ def materialize_recipe_collection(
         router, row, source, entities, pending_items, proposed,
         progress=progress, checkpoint=checkpoint,
     )
-    # Settle material identity first, then resolve bootstrap dependencies.
-    # A valid registry ID is not proof that a result can ever be obtained.
-    from .conversion_dependencies import repair_material_frontier
-    from .fixed_template_generation import generate_fixed_template_value
-    from .token_budgeted_text import token_budgeted_array
-    from jsonschema import Draft202012Validator
+    # Bind all material identities before freezing their conversion edges.
     resolved = [(owner, kind, [aliases.get(item, item) for item in ingredients],
                  aliases.get(output, output), details)
                 for owner, kind, ingredients, output, details in proposed]
     catalogue = {**entities, **{name: item for name, item in pending_items.items()
                                 if name not in aliases}}
-    roots = {name for name, item in catalogue.items()
-             if item.get("kind") in _RECIPE_ITEM_KINDS}
-
-    def choose_inputs(index, blocked, choices):
-        owner, kind, old_inputs, output, details = blocked
-        if not choices:
-            raise ValueError("MATERIAL_CONVERSION_BASE_MATERIAL_REQUIRED: " + output)
-        ingredients = {"type": "string", "enum": choices}
-        schema = {"type": "object", "properties": {"ingredients": (
-            {"type": "array", "items": ingredients, "minItems": 1,
-             "maxItems": 1 if kind == "smelting_recipe" else 9}
-            if owner == "vanilla_recipe" else token_budgeted_array(ingredients, min_items=1))},
-            "required": ["ingredients"], "additionalProperties": False}
-        context = {"original_requirement": original_requirement,
-                   "exact_source_record": dict(row),
-                   "source_registry_definitions": list(registry_records),
-                   "source_execution_behaviors": list(execution_behaviors),
-                   "blocked_result": output, "result_role": catalogue.get(output),
-                   "original_inputs": old_inputs, "runtime_details": details,
-                   "available_materials": {name: catalogue.get(name, {"entity_id": name})
-                                           for name in choices},
-                   "other_conversions": resolved}
-        key = "material-frontier-v1:" + sha256(json.dumps(
-            [context, schema], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        answer = (progress or {}).get(key)
-        if answer is None:
-            answer = generate_fixed_template_value(
-                router, "planner", (
-                    {"role": "system", "content": (
-                        "Repair the input ports of ONE unreachable item conversion. "
-                        "Its result, execution owner, other conversions and metadata "
-                        "are fixed. Select only the actual materials required by "
-                        "the original source from the available material IDs. "
-                        "Preserve the requested quantity through repeated IDs. "
-                        "Do not substitute the result for an input, invent a "
-                        "registry identity or replace a required distinct material "
-                        "with an unrelated one. A guarded runtime conversion must "
-                        "remain guarded. This is a material dependency repair, "
-                        "not a new feature or code generation.")},
-                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-                ), response_schema=schema, enable_tools=False,
-                description="Resolve unreachable material producer inputs")
-            Draft202012Validator(schema).validate(answer)
-            if checkpoint is not None:
-                checkpoint(key, answer)
-            elif isinstance(progress, dict):
-                progress[key] = answer
-        Draft202012Validator(schema).validate(answer)
-        return answer["ingredients"]
-
-    resolved, _repairs = repair_material_frontier(resolved, roots, choose_inputs)
+    resolved, _repairs = _repair_conversion_inputs(
+        router, row, original_requirement, catalogue, resolved,
+        registry_records=registry_records, execution_behaviors=execution_behaviors,
+        progress=progress, checkpoint=checkpoint)
     recipes = []
     signatures = set()
     for owner, kind, ingredients, output, details in resolved:
@@ -376,3 +384,62 @@ def runtime_conversion_record(row, index, design):
     return {**row, "runtime_conversion_table": values,
             **({"runtime_conversion_table_complete": False,
                 "runtime_conversion_details": details} if details else {})}
+
+
+def repair_saved_runtime_conversions(router, plan):
+    """Repair only unreachable saved runtime conversion ports.
+
+    Saved typed proposals bypass content graph authoring. Reuse the same
+    constructive graph compiler before lowering them, keeping existing item
+    registrations and the stable recipe identities used by saved consumers.
+    """
+    from dataclasses import replace
+    from copy import deepcopy
+    from .conversion_dependencies import material_frontier
+
+    tables = plan.content_design.get("_runtime_item_conversions", {})
+    if not tables:
+        return plan
+    spec = plan.structured_sections.get("resources_and_ui", {}).get("specification", {})
+    resources = spec.get("data_resources", ())
+    catalogue = {item["entity_id"]: item
+                 for item in plan.content_design.get("_content_entities", ())
+                 if item.get("kind") in _RECIPE_ITEM_KINDS}
+    requirements = {item["requirement_id"]: item for item in plan.request_scope.get("requirements", ())}
+    updated = deepcopy(tables)
+    changes = []
+    for key, table in tables.items():
+        index = int(key)
+        if not 0 <= index < len(resources):
+            raise ValueError("RUNTIME_CONVERSION_SOURCE_RECORD_UNAVAILABLE")
+        record = resources[index]
+        # Validate the exact original owner and every existing port before
+        # making any new material decision.
+        runtime_conversion_record(record, index, plan.content_design)
+        resolved = [("runtime_action", "crafting_recipe", list(item["ingredients"]),
+                     item["result"], item.get("runtime_details", ""))
+                    for item in table]
+        roots = set(catalogue) - {row[3] for row in resolved}
+        available, pending = material_frontier(resolved, roots)
+        if not any(resolved[i][3] not in available for i in pending):
+            continue
+        req = requirements[record["source_requirement_id"]]
+        source = req.get("statement") or req.get("source_span", {}).get("text")
+        registry = [item for item in spec.get("registries", ())
+                    if item.get("source_requirement_id") == req["requirement_id"]]
+        behavior = [item for item in plan.request_scope.get("behavior_requirements", ())
+                    if item.get("requirement_id") == req["requirement_id"]]
+        fixed, repairs = _repair_conversion_inputs(
+            router, record, source, catalogue, resolved,
+            registry_records=registry, execution_behaviors=behavior)
+        for repair in repairs:
+            ordinal = repair["index"]
+            updated[key][ordinal]["ingredients"] = fixed[ordinal][2]
+            changes.append({"record_ref": "resources_and_ui.data_resources[" + key + "]",
+                            "recipe_id": table[ordinal]["recipe_id"], **repair})
+    if not changes:
+        return plan
+    content = {**plan.content_design, "_runtime_item_conversions": updated,
+               "_runtime_conversion_repairs": [
+                   *plan.content_design.get("_runtime_conversion_repairs", ()), *changes]}
+    return replace(plan, content_design=content)

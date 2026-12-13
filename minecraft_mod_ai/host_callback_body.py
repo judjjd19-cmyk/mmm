@@ -968,7 +968,10 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                        if effect_receipt else ())
     inventory = frame.get("host_inventory_transaction") if effect_receipt else None
     if inventory:
-        runtime_targets = tuple(t for t in runtime_targets if t != "player.inventory")
+        from .native_inventory_plan import INVENTORY_WRITE_NAMES
+        # The staged transaction owns both accepted names of the same
+        # physical inventory. Never generate an additional native mutation.
+        runtime_targets = tuple(t for t in runtime_targets if t not in INVENTORY_WRITE_NAMES)
     statements = []
     semantic_statements = []
     verified_calls = verified_callback_choices(scoped, frame, predicate=False)
@@ -1026,11 +1029,14 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
             # anywhere other than these exact host-lowered guards.
             frame = {**frame, "host_native_transaction_guards": [*stages, commit]}
             collector = frame.get("host_runtime_mutation_receipts")
-            if collector is not None and "player.inventory" in frame["host_behavior_contract"].get("runtime_state_writes", ()):
-                collector.append({"behavior_id": frame["host_behavior_contract"]["behavior_id"],
-                    "state_name": "player.inventory",
-                    "verified_signature": inventory["state_owner"] + "#commitInventoryStage()",
-                    "statement": commit, "guarded_boolean": True})
+            if collector is not None:
+                for name in dict.fromkeys(frame["host_behavior_contract"].get("runtime_state_writes", ())):
+                    if name not in INVENTORY_WRITE_NAMES:
+                        continue
+                    collector.append({"behavior_id": frame["host_behavior_contract"]["behavior_id"],
+                        "state_name": name,
+                        "verified_signature": inventory["state_owner"] + "#commitInventoryStage()",
+                        "statement": commit, "guarded_boolean": True})
         completed.append(f"return {receipt_name};")
         source = frame["prefix"] + "\n".join(completed) + frame["suffix"]
         if rejected_compiler_member is not None and _same_compiled_member(

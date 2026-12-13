@@ -14,6 +14,7 @@ from .source_behavior_presentation import presentation_behavior_ids
 KEY = "native_inventory_transaction_contracts"
 BINDING = KEY + "_json"
 OPERATIONS = ("consume_held", "consume_inventory", "grant_inventory")
+INVENTORY_WRITE_NAMES = frozenset({"player.inventory", "player_inventory"})
 
 
 def _candidates(plan):
@@ -146,7 +147,7 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         # backend. Dedicated reversible participants are required first.
         # Native inventory aliases are the same platform-owned collection,
         # not a new unmaterialized state writer.
-        if set(row.get("runtime_state_writes") or ()) - {"block.state", "player.inventory", "player_inventory"}:
+        if set(row.get("runtime_state_writes") or ()) - ({"block.state"} | INVENTORY_WRITE_NAMES):
             raise ValueError("NATIVE_INVENTORY_UNSUPPORTED_SIDE_EFFECT: " + bid)
         result[bid] = {**receipt, "state_owner": model}
     return result
