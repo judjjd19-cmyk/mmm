@@ -39,7 +39,9 @@ def _typed_program_path(package_name: str) -> str:
     )
 
 
-def _state_lifecycle_files(package_name: str) -> dict[str, str]:
+def _state_lifecycle_files(package_name: str, policies=None, sections=None) -> dict[str, str]:
+    from .clock_owned_state import render_clock_lifecycle
+    members, registration = render_clock_lifecycle(policies or {}, sections or {})
     path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredStateLifecycle.java"
     return {path: f'''package {package_name};
 
@@ -47,11 +49,11 @@ def _state_lifecycle_files(package_name: str) -> dict[str, str]:
 public final class AuthoredStateLifecycle {{
     private static boolean registered;
     private AuthoredStateLifecycle() {{}}
-    public static synchronized void register() {{
+{members}    public static synchronized void register() {{
         if (registered) return;
         registered = true;
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(
-                server -> AuthoredStateModel.clearScopedState());
+                server -> AuthoredStateModel.clearScopedState());{registration}
     }}
 }}
 '''}
@@ -1431,7 +1433,8 @@ def validate_typed_plan_generation_contract(
             package_name=package_name,
             ui_deliveries=named_ui,
         )
-        files.update(_state_lifecycle_files(package_name))
+        files.update(_state_lifecycle_files(package_name,
+            config.get("typed_clock_state_policies", {}), structured))
 
     # Fail before Gradle's expensive compile/bootstrap if a typed HOST
     # renderer leaks Minecraft client-only classes into the common source set.
@@ -1734,7 +1737,8 @@ def generate_typed_plan_module(
             package_name=package_name,
             ui_deliveries=named_ui,
         )
-        lifecycle = _state_lifecycle_files(package_name)
+        lifecycle = _state_lifecycle_files(package_name,
+            config.get("typed_clock_state_policies", {}), structured)
         for path in lifecycle:
             _assert_host_owned_or_absent(root, path, marker="// MMM:TYPED_STATE_LIFECYCLE_OWNER")
         files.update(lifecycle)

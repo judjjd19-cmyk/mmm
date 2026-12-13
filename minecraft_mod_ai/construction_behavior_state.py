@@ -180,6 +180,11 @@ def _validate_replayed_binding(reference, binding, variables):
     if _runtime_owned_state_reference(reference, variables) and kind != "world_state":
         raise ValueError("BEHAVIOR_STATE_NATIVE_RUNTIME_OWNER_NOT_SCALAR: " + reference)
     if kind == "canonical_state":
+        if binding.get("clock_owner_policy") is not None:
+            from .clock_owned_state import alias_is_valid
+            if not alias_is_valid(reference, binding, variables):
+                raise ValueError("CLOCK_STATE_ALIAS_AUTHORITY_DRIFT: " + reference)
+            return
         targets = _canonical_targets(reference, variables)
         if len(targets) != 1 or binding.get("state_name") != targets[0]:
             raise ValueError("BEHAVIOR_STATE_CANONICAL_MEANING_UNPROVEN: " + reference)

@@ -608,10 +608,13 @@ def _preflight_production_construction(
     from .host_fabric_callback_abi import callback_interfaces
     from .host_callback_state_context import (
         _BASE_TYPES, _IDS, _KEYS, _LEVELS, _PLAYERS, _SOURCES, _TEAMS,
+        _BLOCK_POSITIONS, _BLOCK_HITS, _BLOCK_ENTITIES,
     )
+    from .clock_owned_state import SERVER, CONSTANTS
     indexed = context["symbols"]
     owners = set((*_IDS, *_KEYS, *_LEVELS, *_PLAYERS, *_SOURCES, *_TEAMS,
-                  *_BASE_TYPES.values()))
+                  *_BASE_TYPES.values(), *_BLOCK_POSITIONS, *_BLOCK_HITS, *_BLOCK_ENTITIES,
+                  SERVER, CONSTANTS))
     queue = list(owners)
     while queue:
         scope_owner = queue.pop()

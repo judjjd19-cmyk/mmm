@@ -154,12 +154,14 @@ def _worksheet_state_authority(plan):
     from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
     sections = plan.structured_sections
     variables = sections.get("state_model", {}).get("specification", {}).get("variables", ())
+    clocks = plan.request_scope.get("clock_owned_state_policies", {})
     resources = sections.get("resources_and_ui", {}).get("specification", {}).get("data_resources", ())
     return {
         "schema": "mmm/behavior-state-access-v1",
         "supported_owner_scopes": list(CALLBACK_STATE_SCOPE_CHOICES),
-        "variables": [{key: row[key] for key in ("name", "owner", "type", "domain",
-                                                 "source_requirement_id") if key in row}
+        "variables": [{**{key: row[key] for key in ("name", "owner", "type", "domain",
+                                                 "source_requirement_id") if key in row},
+                       **({"write_authority": "host_clock_only"} if row["name"] in clocks else {})}
                       for row in variables if isinstance(row, dict)],
         "resources": [{"record_ref": f"resources_and_ui.data_resources[{index}]",
                        **{key: row[key] for key in ("kind", "owner", "purpose", "source_requirement_id")

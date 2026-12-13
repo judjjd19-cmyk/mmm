@@ -311,6 +311,7 @@ def _compile_new_authored_modules(
             "typed_plan_capabilities": deepcopy(bound_capabilities),
             "typed_plan_state_section": state_section,
             "typed_plan_structured_sections": deepcopy(plan.structured_sections),
+            "typed_clock_state_policies": deepcopy(plan.request_scope.get("clock_owned_state_policies", {})),
             "typed_ui_recipient_bindings": deepcopy(plan.content_design.get(RECIPIENT_BINDING_KEY, {})),
             "typed_ui_asset_partitions": deepcopy(plan.content_design.get(PARTITION_KEY, {})),
             "typed_behavior_presentation_records": presentation_records(plan),
@@ -1169,6 +1170,8 @@ def compile_authored_design(
     # Repair saved plans without re-authoring unrelated gameplay semantics.
     from .authored_ui_action_repair import repair_authored_ui_action_plan
     plan = repair_authored_ui_action_plan(router, plan, minecraft_version=adapter.minecraft_version)
+    from .clock_owned_state import bind_clock_owned_state
+    plan = bind_clock_owned_state(router, plan, adapter.minecraft_version)
     design["authored_plan"] = plan.to_dict()
 
     # The conversational plan preserves the user's source without making
@@ -1180,6 +1183,9 @@ def compile_authored_design(
         from dataclasses import replace
         from .construction_planner import bind_behavior_scope, bind_worksheet_occurrence_contracts
         plan = bind_worksheet_occurrence_contracts(plan)
+        # Worksheet changes can invalidate old aliases. Restore the exact
+        # host-reconciled clock identity before behavior state planning.
+        plan = bind_clock_owned_state(router, plan, adapter.minecraft_version)
         from .construction_owned_source_remainders import (
             restore_owned_source_remainders, reconcile_owned_source_remainders,
         )
@@ -1275,6 +1281,8 @@ def compile_authored_design(
     # Late behavior-state additions can change the exact respawn transfer
     # membership. The refreshed receipt must still match before compilation.
     _assert_compiled_transfer_source_bindings(plan)
+    from .clock_owned_state import validate_clock_state_writers
+    validate_clock_state_writers(plan)
     production_state_section = compile_production_state_section(plan)
     _plan_capability_contracts(plan)
     from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
