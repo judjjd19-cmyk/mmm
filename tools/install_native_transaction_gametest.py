@@ -40,7 +40,7 @@ def install(root):
         render_production_state_java(section, package_name=PACKAGE), encoding="utf-8")
     mold = basic_block_entity_candidate_contract(
         package_name=PACKAGE, class_name="ProbeRegistry", mod_id=MOD_ID,
-        subject="device", minecraft_version="26.2", bound_block_subject="device",
+        subject="probe_entity", minecraft_version="26.2", bound_block_subject="device",
         bound_registry_owner=PACKAGE + ".ProbeBlocks")
     (package_path / "ProbeRegistry.java").write_text(mold["render_mold"], encoding="utf-8")
 
