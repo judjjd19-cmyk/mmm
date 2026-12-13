@@ -1169,6 +1169,7 @@ def compile_content_graph(
         for edge in node.get("recipe_collection_links", ())
     ]
     relation_records = records("design/content_relation", {
+        "relation_discovery_contract": "typed_endpoint_batch_v2",
         "requirement": prompt,
         "requirements": [
             {

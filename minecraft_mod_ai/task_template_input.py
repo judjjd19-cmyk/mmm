@@ -16,6 +16,7 @@ _HOST_CONTROL_KEYS = frozenset({
     "source_id",
     "target_id",
     "allowed_relation_types",
+    "relation_discovery_contract",
 })
 
 

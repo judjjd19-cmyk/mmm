@@ -895,6 +895,152 @@ def _classify_selected_drop(router, template, normalized, *, edge,
     }
 
 
+def _propose_endpoint_relations(router, template, normalized, *, entities,
+                                source_ids, relation_types, progress, checkpoint):
+    """Discover sparse typed edges without enumerating each entity pair in prompts.
+
+    A page contains several sources of the same type and all compatible targets.
+    The finite output schema is derived from type compatibility, not an LLM's
+    prediction of which endpoint pairs might be relevant. Cross-feature and
+    global evidence remain available, and independent pair adjudication still
+    owns acceptance. Only actual proposed edges are expanded into pair records.
+    """
+    from .token_budgeted_text import token_budgeted_array
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+    )
+
+    by_kind = {}
+    for source in source_ids:
+        by_kind.setdefault(entities[source]["kind"], []).append(source)
+
+    def ids_schema(ids):
+        return {"type": "string", "enum": list(ids)}
+
+    def resolve_page(sources, targets):
+        source_kind = entities[sources[0]]["kind"]
+        native_event = {"block": "block_break", "entity": "entity_death"}.get(source_kind)
+        # Group target endpoints by identical allowed ordinary relation sets.
+        # This is linear in catalogue size, independent of the number of sources.
+        groups, transfers = {}, []
+        for target in targets:
+            if len(sources) == 1 and target == sources[0]:
+                continue
+            kinds = tuple(kind for kind in relation_types
+                          if relation_type_supported_for_content_pair(
+                              kind, source_kind, entities[target]["kind"]))
+            ordinary = tuple(kind for kind in kinds if kind != "drops")
+            if ordinary:
+                groups.setdefault(ordinary, []).append(target)
+            if native_event and "drops" in kinds:
+                transfers.append(target)
+        eligible = set(transfers)
+        for group in groups.values():
+            eligible.update(group)
+        if not eligible:
+            return []
+        targets = [target for target in targets if target in eligible]
+
+        def union_refs(ids):
+            return {"requirement_refs": list(dict.fromkeys(
+                ref for entity_id in ids
+                for ref in entities[entity_id].get("requirement_refs", ())))}
+
+        combined = _pair_relation_prompt_context(
+            normalized, union_refs(sources), union_refs(targets), entities)
+        evidence = _item_transfer_evidence(normalized, combined)
+        witnesses = {row["id"]: row for row in evidence}
+        branches = []
+
+        def add_branch(properties):
+            branches.append({"type": "object", "properties": properties,
+                             "required": list(properties), "additionalProperties": False})
+
+        for kinds, group in groups.items():
+            add_branch({"source_id": ids_schema(sources), "target_id": ids_schema(group),
+                        "relation_type": ids_schema(kinds)})
+        if transfers and witnesses:
+            add_branch({"source_id": ids_schema(sources), "target_id": ids_schema(transfers),
+                        "relation_type": ids_schema(["drops"]),
+                        "event": ids_schema([native_event, "runtime_item_output"]),
+                        "evidence_id": ids_schema(witnesses)})
+        if not branches:
+            return []
+        schema = {"type": "object", "properties": {"relations": token_budgeted_array(
+            branches[0] if len(branches) == 1 else {"anyOf": branches})},
+            "required": ["relations"], "additionalProperties": False}
+        try:
+            value = _relation_selector(
+                router, template, normalized,
+                selector_id="relation-endpoint-v2:" + _record_key([sources, targets]),
+                selector_context={
+                    **combined,
+                    "original_requirement": normalized.get("requirement"),
+                    "source_entities": [entities[x] for x in sources],
+                    "target_entities": [entities[x] for x in targets],
+                    "ordinary_relation_groups": [
+                        {"relation_types": list(kinds), "target_ids": group}
+                        for kinds, group in groups.items()],
+                    "transfer_target_ids": transfers if witnesses else [],
+                    "transfer_evidence": evidence if transfers else [],
+                },
+                response_schema=schema, progress=progress, checkpoint=checkpoint,
+                instruction=(
+                    "Propose only actual directed relations supported by the supplied "
+                    "requirements and entity roles. Return source_id, target_id and "
+                    "relation_type for each necessary edge. Do not include self edges, "
+                    "duplicates, or speculative dependencies from shared feature membership. "
+                    "Consider every source; an empty list is valid. For drops include the "
+                    "actual event and evidence_id: destruction or death versus a live "
+                    "runtime item output. Do not copy evidence text. "
+                    "Do not confuse an implementation detail with a relation between objects."
+                ),
+            )
+        except Exception as exc:
+            boundary = completion_boundary_error(exc)
+            if boundary is None or boundary.kind not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}:
+                raise
+            # Preserve the entire candidate domain on retry: split only one
+            # dimension at a time. No heuristic pruning or fixed edge limit.
+            if len(sources) > 1 and len(sources) >= len(targets):
+                mid = len(sources) // 2
+                return [*resolve_page(sources[:mid], targets),
+                        *resolve_page(sources[mid:], targets)]
+            if len(targets) > 1:
+                mid = len(targets) // 2
+                return [*resolve_page(sources, targets[:mid]),
+                        *resolve_page(sources, targets[mid:])]
+            if len(sources) > 1:
+                mid = len(sources) // 2
+                return [*resolve_page(sources[:mid], targets),
+                        *resolve_page(sources[mid:], targets)]
+            raise
+        selected = {}
+        for item in value["relations"]:
+            source, target = item["source_id"], item["target_id"]
+            if source == target:
+                continue
+            kind = item["relation_type"]
+            edge = {"source_id": source, "target_id": target, "relation_type": kind}
+            if kind == "drops":
+                event = item["event"]
+                witness = witnesses[item["evidence_id"]]
+                edge["relation_type"] = "drops" if event == native_event else "runtime_item_output"
+                edge["transfer_evidence"] = {"event": event,
+                    "requirement_id": witness["requirement_id"], "source_clause": witness["text"]}
+            selected.setdefault((edge["relation_type"], source, target), edge)
+        return list(selected.values())
+
+    # Group up to eight sources into one page; pressure-driven subdivision
+    # retains full coverage. Different source kinds never share a type schema.
+    jobs = tuple(tuple(ids[start:start + 8])
+                 for ids in by_kind.values() for start in range(0, len(ids), 8))
+    return deterministic_model_map(
+        router, jobs, lambda sources: resolve_page(list(sources), list(entities)),
+        role="planner", thread_name_prefix="design-relation-endpoint",
+    )
+
+
 def _run_relations(router, identifier, context, progress, checkpoint):
     template = load_record_template(identifier)
     normalized = task_context(template, context)
@@ -1059,13 +1205,19 @@ def _run_relations(router, identifier, context, progress, checkpoint):
 
         return resolve_page(targets)
 
-    pair_results = deterministic_model_map(
-        router,
-        tuple(source_id for source_id in entity_ids if source_id not in resource_sources),
-        run_source,
-        role="planner",
-        thread_name_prefix="design-relation-source",
-    )
+    source_ids = tuple(source_id for source_id in entity_ids if source_id not in resource_sources)
+    if normalized.get("relation_discovery_contract") == "typed_endpoint_batch_v2":
+        pair_results = _propose_endpoint_relations(
+            router, template, normalized, entities=entity_by_id,
+            source_ids=source_ids, relation_types=relation_types,
+            progress=progress, checkpoint=safe_checkpoint,
+        )
+    else:
+        # Legacy callers/checkpoints retain their exact selector contract.
+        pair_results = deterministic_model_map(
+            router, source_ids, run_source, role="planner",
+            thread_name_prefix="design-relation-source",
+        )
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
     for record in resource_records:
