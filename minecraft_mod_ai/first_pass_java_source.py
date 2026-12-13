@@ -1201,8 +1201,10 @@ def compose_first_pass_java(
                                           "do not rewrite the phase or repeat global clock advancement.")
                 units.extend([
                     {"kind": "method", "name": condition,
-                     "purpose": "Test only the original trigger and preconditions: "
+                     "purpose": "Test the original trigger and ALL prerequisites for the assigned effect: "
                                 + str(row.get("trigger") or row["intent"])
+                                + ". Assigned effect contract (read-only prerequisites only): "
+                                + str(row.get("effects") or row["intent"])
                                 + ". Return boolean; perform no gameplay effects or state mutations. "
                                 + timer_predicate,
                      "host_condition_behavior": behavior_id, "verified_event_callback": event,

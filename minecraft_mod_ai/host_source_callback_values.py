@@ -225,6 +225,27 @@ def _effect_dependencies(raw, body, *, predicate):
             alternate = node.child_by_field_name("alternative")
             value = _text(raw, condition).strip().removeprefix("(").removesuffix(")").strip()
             controlled = guards | expand(condition, aliases)
+            # Native transactions stage their mutation in a checked
+            # boolean guard. The condition is an executable operation, not
+            # merely a branch selector; its inputs are real effect operands.
+            # Use the same exact guard shape checked by the transaction
+            # compiler, not arbitrary method names or source prose.
+            if not predicate and node.type == "if_statement":
+                from .native_inventory_plan import _native_guard
+                from .native_inventory_transaction import HOST_METHODS
+                pending = [condition]
+                while pending:
+                    candidate = pending.pop()
+                    if candidate.type == "method_invocation":
+                        receiver = candidate.child_by_field_name("object")
+                        if receiver is not None:
+                            owner = _text(raw, receiver)
+                            if (owner.endswith(".AuthoredStateModel")
+                                    and _native_guard(raw, node, owner,
+                                        HOST_METHODS - {"runInventoryCallback"})):
+                                yield from controlled
+                                break
+                    pending.extend(candidate.named_children)
             if body is not None and value != "false":
                 yield from visit(body, dict(aliases), controlled)
             if alternate is not None and value != "true":
