@@ -137,7 +137,7 @@ def _host_pointer(parts):
 
 def _collect_source_data_pages(
     delegate, messages, data_name, *, fixed_root_kind=None,
-    transaction_retry_budget=None, require_nonempty_root=False,
+    transaction_retry_budget=None, require_nonempty_root=False, role="coder",
 ):
     """Author values, not addressing instructions.
 
@@ -213,7 +213,7 @@ def _collect_source_data_pages(
                 try:
                     page = _validate_native_arguments(
                         delegate.generate_structured_data(
-                            "coder", [*messages, {"role": "user", "content": json.dumps(
+                            role, [*messages, {"role": "user", "content": json.dumps(
                                 request_context, ensure_ascii=False, sort_keys=True)}],
                             data_name=name, parameters=schema,
                         ), schema)

@@ -346,7 +346,7 @@ def materialize_recipe_collection(
     return result
 
 
-def runtime_conversion_record(row, index, design):
+def _base_runtime_conversion_record(row, index, design):
     """Transfer the already authored, original-row-bound conversion table.
 
     This augments a production input, not the approved original worksheet.
@@ -386,6 +386,12 @@ def runtime_conversion_record(row, index, design):
                 "runtime_conversion_details": details} if details else {})}
 
 
+def runtime_conversion_record(row, index, design):
+    record = _base_runtime_conversion_record(row, index, design)
+    from .runtime_conversion_authority import materialized_record
+    return materialized_record(record, index, design)
+
+
 def repair_saved_runtime_conversions(router, plan):
     """Repair only unreachable saved runtime conversion ports.
 
@@ -415,7 +421,7 @@ def repair_saved_runtime_conversions(router, plan):
         record = resources[index]
         # Validate the exact original owner and every existing port before
         # making any new material decision.
-        runtime_conversion_record(record, index, plan.content_design)
+        _base_runtime_conversion_record(record, index, plan.content_design)
         resolved = [("runtime_action", "crafting_recipe", list(item["ingredients"]),
                      item["result"], item.get("runtime_details", ""))
                     for item in table]

@@ -1098,6 +1098,8 @@ def compile_authored_design(
     plan = restore_legacy_partitions(plan)
     from .source_recipe_collection import repair_saved_runtime_conversions
     plan = repair_saved_runtime_conversions(router, plan)
+    from .runtime_conversion_authority import bind_conversion_authorities
+    plan = bind_conversion_authorities(router, plan)
     structured = normalize_structured_sections(plan.structured_sections)
     from .source_interaction_partition import validate_partition_rows
     validate_partition_rows(structured.get("resources_and_ui", {}).get("specification", {}).get("interactions", ()))
