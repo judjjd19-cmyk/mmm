@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from .action_view_subscription import server_members as subscription_members
 
 
 def conversion_action_views(typed_plan, sections, design, scope):
@@ -229,14 +230,15 @@ def render_view_members(views, *, mod_id, physical_actions=()):
     private static void registerViews() {
         PayloadTypeRegistry.serverboundPlay().register(Query.TYPE, Query.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(View.TYPE, View.CODEC);
+        registerSubscriptionLifecycle();
         ServerPlayNetworking.registerGlobalReceiver(Query.TYPE, (query, context) -> {
             var player = context.player();
             if (!ServerPlayNetworking.canSend(player, View.TYPE)) return;
             if (!query.requestId().matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) return;
-            ServerPlayNetworking.send(player, readView(query, player));
+            subscribe(query, player);
         });
     }
-'''.replace("@CASES@", "\n".join(cases)).replace("@QUERY@", json.dumps(mod_id + ":action_view_query")).replace("@VIEW@", json.dumps(mod_id + ":action_view")).replace("@PHYSICAL@", check)
+'''.replace("@CASES@", "\n".join(cases)).replace("@QUERY@", json.dumps(mod_id + ":action_view_query")).replace("@VIEW@", json.dumps(mod_id + ":action_view")).replace("@PHYSICAL@", check) + subscription_members(views, mod_id)
 
 
 def augment_transport(source, views, *, mod_id, physical_actions=()):
