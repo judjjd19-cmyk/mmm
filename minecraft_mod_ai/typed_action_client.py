@@ -336,7 +336,9 @@ def _packet_client(source):
 
 
 def _view_client(source, views):
-    """Render live row choices; never invent a candidate on the client."""
+    """Use server-pushed live pages and the server's immutable catalogue."""
+    from .action_view_subscription import catalog_parts
+
     def replace_exact(old, new):
         nonlocal source
         if source.count(old) != 1:
@@ -347,6 +349,8 @@ def _view_client(source, views):
                      for action, row in sorted(views.items()))
     slots = "\n".join("            case " + _lit(action) + " -> " + _lit(row["slot_field"]) + ";"
                       for action, row in sorted(views.items()))
+    limits = "\n".join("            case " + _lit(action) + " -> " + str(len(catalog_parts(row["rows"]))) + ";"
+                       for action, row in sorted(views.items()))
     helpers = """
     private static String viewKey(String action) {
         return switch (action) {
@@ -360,36 +364,173 @@ def _view_client(source, views):
             default -> null;
         };
     }
-""".replace("@KEYS@", keys).replace("@SLOTS@", slots)
+    private static int catalogParts(String action) {
+        return switch (action) {
+@LIMITS@
+            default -> 0;
+        };
+    }
+
+    private static final java.util.Map<String, String[]> catalogParts = new java.util.HashMap<>();
+    private static final java.util.Map<String, com.google.gson.JsonObject> catalog = new java.util.HashMap<>();
+
+    private static void acceptCatalog(AuthoredActionTransport.Catalog packet) {
+        int count = catalogParts(packet.action());
+        if (count == 0 || packet.parts() != count || packet.part() < 0 || packet.part() >= count) return;
+        if (catalog.containsKey(packet.action())) return;
+        var parts = catalogParts.computeIfAbsent(packet.action(), ignored -> new String[count]);
+        if (parts[packet.part()] != null && !parts[packet.part()].equals(packet.text())) {
+            catalogParts.remove(packet.action());
+            return;
+        }
+        parts[packet.part()] = packet.text();
+        for (String part : parts) if (part == null) return;
+        try {
+            var value = com.google.gson.JsonParser.parseString(String.join("", parts));
+            if (value.isJsonObject()) catalog.put(packet.action(), value.getAsJsonObject());
+        } catch (com.google.gson.JsonParseException invalid) {
+            // Never publish a partial or malformed catalogue.
+        } finally { catalogParts.remove(packet.action()); }
+    }
+
+    private static Form currentForm(Screen screen) {
+        if (screen instanceof Form form) return form;
+        if (screen instanceof SlotPicker picker) return picker.parent;
+        if (screen instanceof Details details) return details.parent;
+        return null;
+    }
+
+    private static final class Details extends Screen {
+        private final Form parent;
+        private final String selected;
+        private int page;
+        private java.util.List<String> lines = java.util.List.of();
+        Details(Form parent, String selected) {
+            super(Component.literal("Server data"));
+            this.parent = parent;
+            this.selected = selected;
+        }
+        private int pageSize() { return Math.max(1, (height - 70) / 12); }
+        @Override protected void init() {
+            var table = catalog.get(parent.action);
+            var text = new java.util.ArrayList<String>();
+            if (table != null && table.has(selected) && table.get(selected).isJsonObject()) {
+                text.add(selected);
+                for (var entry : table.getAsJsonObject(selected).entrySet()) {
+                    var value = entry.getValue();
+                    text.add(entry.getKey() + ": " + (value.isJsonPrimitive() ? value.getAsString() : value.toString()));
+                }
+            } else text.add("Server catalogue has not been received.");
+            var wrapped = new java.util.ArrayList<String>();
+            int maxWidth = Math.max(32, width - 40);
+            for (String line : text) {
+                var buffer = new StringBuilder();
+                for (int cp : line.codePoints().toArray()) {
+                    String next = new String(Character.toChars(cp));
+                    if (buffer.length() > 0 && font.width(buffer.toString() + next) > maxWidth) {
+                        wrapped.add(buffer.toString()); buffer.setLength(0);
+                    }
+                    buffer.append(next);
+                }
+                wrapped.add(buffer.toString());
+            }
+            lines = java.util.List.copyOf(wrapped);
+            page = Math.min(page, Math.max(0, (lines.size() - 1) / pageSize()));
+            if (page > 0) addRenderableWidget(Button.builder(Component.literal("Previous"), b -> {
+                page--; rebuildWidgets();
+            }).bounds(width / 2 - 145, height - 28, 90, 20).build());
+            if ((page + 1) * pageSize() < lines.size())
+                addRenderableWidget(Button.builder(Component.literal("Next"), b -> {
+                    page++; rebuildWidgets();
+                }).bounds(width / 2 + 55, height - 28, 90, 20).build());
+            addRenderableWidget(Button.builder(Component.literal("Back"), b -> onClose())
+                .bounds(width / 2 - 45, height - 28, 90, 20).build());
+        }
+        @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(graphics, mouseX, mouseY, delta);
+            int start = page * pageSize();
+            for (int i = start; i < Math.min(lines.size(), start + pageSize()); i++)
+                graphics.text(font, Component.literal(lines.get(i)), 20, 20 + (i - start) * 12, 0xFFFFFFFF, false);
+        }
+        @Override public void tick() { super.tick(); parent.tickView(); }
+        @Override public void onClose() { minecraft.gui.setScreen(parent); }
+        @Override public boolean isPauseScreen() { return false; }
+    }
+""".replace("@KEYS@", keys).replace("@SLOTS@", slots).replace("@LIMITS@", limits)
     replace_exact("    private static Input[] inputs(String action) {",
                   helpers + "    private static Input[] inputs(String action) {")
     replace_exact("    public void onInitializeClient() {", """    public void onInitializeClient() {
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register(
+            (handler, client) -> client.execute(() -> { catalog.clear(); catalogParts.clear(); }));
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.registerGlobalReceiver(
+            AuthoredActionTransport.Catalog.TYPE, (payload, context) ->
+                context.client().execute(() -> acceptCatalog(payload)));
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.registerGlobalReceiver(
             AuthoredActionTransport.View.TYPE, (payload, context) ->
                 context.client().execute(() -> {
-                    if (context.client().gui.screen() instanceof Form form) form.receiveView(payload);
+                    Form form = currentForm(context.client().gui.screen());
+                    if (form != null) form.receiveView(payload);
                 }));""")
+    replace_exact("                    if (screen instanceof Form form) form.receive(payload);",
+                  "                    Form form = currentForm(screen);\n                    if (form != null) form.receive(payload);")
     replace_exact("        private int pendingTicks;", """        private int pendingTicks;
         private java.util.List<AuthoredActionTransport.Option> viewOptions = java.util.List.of();
         private String viewRequest;
-        private int viewOffset, viewNext, viewTicks, viewWaitingTicks;
-        private boolean viewInitialized;
+        private int viewOffset, viewNext, viewHeartbeat, viewWaitingTicks;
+        private boolean viewInitialized, viewPending;
 
-        private void requestView(int offset) {
-            if (viewKey(action) == null || viewRequest != null) return;
-            if (!net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.canSend(
-                    AuthoredActionTransport.Query.TYPE)) return;
-            String request = java.util.UUID.randomUUID().toString();
-            viewRequest = request;
-            viewOffset = offset;
-            viewTicks = 0;
-            viewWaitingTicks = 0;
+        private boolean sendView(int offset) {
+            if (viewRequest == null || !net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.canSend(
+                    AuthoredActionTransport.Query.TYPE)) return false;
             try {
                 net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(
-                    new AuthoredActionTransport.Query(action, request, offset));
-            } catch (IllegalStateException disconnected) {
+                    new AuthoredActionTransport.Query(action, viewRequest, offset));
+                return true;
+            } catch (IllegalStateException disconnected) { return false; }
+        }
+
+        private void requestView(int offset) {
+            if (viewKey(action) == null) return;
+            viewRequest = java.util.UUID.randomUUID().toString();
+            viewOffset = offset;
+            viewPending = true;
+            viewInitialized = false;
+            viewWaitingTicks = viewHeartbeat = 0;
+            viewOptions = java.util.List.of();
+            chooseView(null);
+            if (!sendView(offset)) {
                 viewRequest = null;
-                viewInitialized = false;
+                viewPending = false;
+            }
+        }
+
+        private void stopView() {
+            if (viewRequest != null) sendView(-1);
+            viewRequest = null;
+            viewInitialized = viewPending = false;
+        }
+
+        private void refreshControls() {
+            if (minecraft != null && minecraft.gui.screen() == this) rebuildWidgets();
+        }
+
+        private void tickView() {
+            if (viewKey(action) == null) return;
+            if (viewPending && ++viewWaitingTicks >= 100) {
+                stopView();
+                requestView(viewOffset);
+                refreshControls();
+            } else if (++viewHeartbeat >= 100) {
+                viewHeartbeat = 0;
+                // Renew the same lease, not a new data query. The server
+                // decides when current state warrants another page.
+                if (viewRequest == null) requestView(viewOffset);
+                else if (!sendView(viewOffset)) {
+                    stopView();
+                    viewOptions = java.util.List.of();
+                    chooseView(null);
+                    refreshControls();
+                }
             }
         }
 
@@ -400,57 +541,67 @@ def _view_client(source, views):
 
         private void receiveView(AuthoredActionTransport.View payload) {
             if (!action.equals(payload.action()) || !payload.requestId().equals(viewRequest)) return;
-            viewRequest = null;
+            boolean initial = viewPending;
+            viewPending = false;
             viewInitialized = true;
-            viewTicks = 0;
-            boolean changed = viewNext != payload.next() || !viewOptions.equals(payload.options());
+            String selected = raw.get(viewKey(action));
+            var previous = viewOptions.stream().filter(row -> row.id().equals(selected)).findFirst().orElse(null);
+            boolean changed = initial || viewNext != payload.next() || !viewOptions.equals(payload.options());
             viewNext = payload.next();
             viewOptions = payload.options();
-            String selected = raw.get(viewKey(action));
-            if (viewOptions.stream().noneMatch(row -> row.id().equals(selected))) {
-                chooseView(viewOptions.isEmpty() ? null : viewOptions.get(0));
-                changed = true;
+            var next = viewOptions.stream().filter(row -> row.id().equals(selected)).findFirst().orElse(null);
+            if (next == null) {
+                // A changed world must not silently switch an existing
+                // player's selection to a different operation.
+                if (initial && !viewOptions.isEmpty()) chooseView(viewOptions.get(0));
+                else chooseView(null);
+                if (!selected.isEmpty()) error = "Previous choice is no longer available";
+            } else if (previous != null && previous.slots().equals(raw.get(viewSlots(action)))) {
+                raw.put(viewSlots(action), next.slots());
             }
-            if (changed) rebuildWidgets();
+            if (changed) refreshControls();
         }""")
     replace_exact("            editors.clear();", """            editors.clear();
-            if (viewKey(action) != null && !viewInitialized && viewRequest == null)
-                requestView(viewOffset);""")
+            if (viewKey(action) != null && viewRequest == null) requestView(viewOffset);""")
     replace_exact("                } else if (field.choices().length > 0) {", """                } else if (field.name().equals(viewKey(action))) {
                     String selected = raw.get(field.name());
                     String label = viewOptions.stream().filter(row -> row.id().equals(selected))
                             .map(AuthoredActionTransport.Option::result).findFirst().orElse(
-                                viewRequest != null ? "Loading server choices..." : "No available choices");
+                                viewPending ? "Loading server choices..." : "No available choices");
                     addRenderableWidget(Button.builder(Component.literal(label), button -> {
-                        if (viewOptions.isEmpty()) return;
+                        if (viewOptions.isEmpty() || viewPending) return;
                         int index = -1;
                         for (int j = 0; j < viewOptions.size(); j++)
                             if (viewOptions.get(j).id().equals(raw.get(field.name()))) index = j;
                         save();
                         chooseView(viewOptions.get((index + 1) % viewOptions.size()));
                         rebuildWidgets();
-                    }).bounds(width / 2 - 120, y, 170, 20).build());
+                    }).bounds(width / 2 - 120, y, 130, 20).build());
+                    addRenderableWidget(Button.builder(Component.literal("Details"), button -> {
+                        if (!raw.get(field.name()).isEmpty())
+                            minecraft.gui.setScreen(new Details(this, raw.get(field.name())));
+                    }).bounds(width / 2 + 15, y, 50, 20).build());
                     addRenderableWidget(Button.builder(Component.literal("More"), button -> {
-                        save(); requestView(viewNext);
-                    }).bounds(width / 2 + 55, y, 65, 20).build());
+                        if (viewPending) return;
+                        save(); requestView(viewNext); rebuildWidgets();
+                    }).bounds(width / 2 + 70, y, 50, 20).build());
                 } else if (field.choices().length > 0) {""")
-    replace_exact("            super.tick();", """            super.tick();
-            if (viewKey(action) != null) {
-                if (viewRequest != null && ++viewWaitingTicks >= 100) {
-                    viewRequest = null;
-                    viewInitialized = false;
-                    viewOptions = java.util.List.of();
-                    chooseView(null);
-                    rebuildWidgets();
-                }
-                if (viewRequest == null && ++viewTicks >= 20) requestView(viewOffset);
-            }""")
+    replace_exact("            super.tick();", "            super.tick();\n            tickView();")
     replace_exact("            if (pendingRequest != null) return;\n            save();", """            if (pendingRequest != null) return;
             save();
-            if (viewKey(action) != null && (!viewInitialized || viewRequest != null
+            if (viewKey(action) != null && (!viewInitialized || viewPending
                     || viewOptions.stream().noneMatch(row -> row.id().equals(raw.get(viewKey(action)))))) {
                 error = "Select an available server choice";
-                requestView(viewOffset);
                 return;
             }""")
+    # Keep the same subscription alive while selecting native slot addresses.
+    marker = "        private int total() { return selected.values().stream().mapToInt(Integer::intValue).sum(); }"
+    replace_exact(marker, marker + "\n        @Override public void tick() { super.tick(); parent.tickView(); }")
+    # Only the final Form owns the subscription. Closing its child screen
+    # restores the same Form and must not cancel the lease.
+    marker = "        @Override public void onClose() { minecraft.gui.setScreen(parent); }"
+    head, sep, tail = source.rpartition(marker)
+    if not sep:
+        raise ValueError("ACTION_VIEW_CLOSE_MOLD_DRIFT")
+    source = head + "        @Override public void onClose() { stopView(); minecraft.gui.setScreen(parent); }" + tail
     return source
