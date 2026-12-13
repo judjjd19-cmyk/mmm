@@ -124,7 +124,7 @@ def _eligible(row, group, plan):
     if bid in presentation_behavior_ids(plan.request_scope) or row.get("source_site_ref"):
         return ()
     # Physical action vs arbitrary GUI/command is a semantic source property.
-    if occurrence_family(row) in {"block_use", "block_break"}:
+    if occurrence_family(row) in {"block_use", "block_attack", "block_break"}:
         return MODES
     return ()
 

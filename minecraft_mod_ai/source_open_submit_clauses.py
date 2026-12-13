@@ -23,6 +23,17 @@ _SELECTION = re.compile(
     r"([A-Za-z][A-Za-z0-9_]*(?:\s+[A-Za-z][A-Za-z0-9_]*){0,2})\s+selection\b", re.I)
 
 
+# A later player-confirmation clause can reference the already-open interface
+# by its explicitly named client submission packet instead of repeating the
+# screen name. A generic "confirm" without either witness remains ambiguous.
+_SUBMIT_PACKET = re.compile(
+    r"\(\s*(?:submit|confirm|request)_[A-Za-z0-9_]+_packet\s*\)", re.I)
+
+
+def _submission_surface(text):
+    return _surface(text) or bool(_SUBMIT_PACKET.search(text))
+
+
 def _surface(text):
     return bool(_SURFACE.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)))
 
@@ -34,7 +45,7 @@ def explicit_selection_operand(activation):
     The server must still resolve it against the selected record's real data.
     """
     matches = _SELECTION.findall(activation)
-    if len(matches) != 1 or not _surface(activation):
+    if len(matches) != 1 or not _submission_surface(activation):
         return None
     noun = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", matches[0])
     noun = re.sub(r"\s+", "_", noun).casefold()
@@ -69,7 +80,7 @@ def effect_partition(record, occurrence_family):
     boundary = boundaries[0]
     activation = boundary["activation"].strip()
     before, after = intent[:boundary.start()].strip(), intent[boundary.end():].strip()
-    if (not before or not after or not _surface(activation)
+    if (not before or not after or not _submission_surface(activation)
             or occurrence_family(activation) is not None
             or not (_OPEN.search(before) and _surface(before))
             or _MUTATION.search(before)):

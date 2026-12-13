@@ -23,6 +23,19 @@ _BLOCK_USE = re.compile(
     r"[^.;,]{0,100}\b(?:blocks?|farmland|tiles?|stations?|crops?)\b"
     r"|(?:블록|농지|작물|타일|작업대).{0,30}(?:우클릭|우\s*클릭|상호작용)"
     r"|(?:우클릭|우\s*클릭).{0,30}(?:블록|농지|작물|타일|작업대)", re.I)
+# A left click is a distinct attack occurrence, not right-click use and
+# not necessarily completed block destruction.
+_BLOCK_ATTACK = re.compile(
+    r"\b(?:left[\s-]*click(?:s|ed|ing)?|attack(?:s|ed|ing)?)\s+"
+    r"[^.;,]{0,100}\b(?:blocks?|farmland|tiles?|stations?|crops?)\b"
+    r"|(?:블록|농지|작물|타일|작업대).{0,30}(?:좌클릭|좌\s*클릭)"
+    r"|(?:좌클릭|좌\s*클릭).{0,30}(?:블록|농지|작물|타일|작업대)", re.I)
+_ATTACK_BLOCK_ID = "net.fabricmc.fabric.api.event.player.AttackBlockCallback#EVENT"
+_ATTACK_BLOCK_PARAMS = (
+    "net.minecraft.world.entity.player.Player", "net.minecraft.world.level.Level",
+    "net.minecraft.world.InteractionHand", "net.minecraft.core.BlockPos",
+    "net.minecraft.core.Direction",
+)
 _UI_TARGET = re.compile(
     r"\b(?:button|menu option|screen control|gui control|inventory slot)\b"
     r"|(?:버튼|메뉴 항목|화면 버튼)", re.I)
@@ -57,6 +70,7 @@ _OCCURRENCE_PATTERNS = (
 # Only matching inspected listener categories may claim a native occurrence.
 _EVENT_MARKERS = {
     "block_use": ("useblockcallback#event", "useblockevent", "playerinteractevent#rightclickblock"),
+    "block_attack": ("attackblockcallback#event", "playerinteractevent#leftclickblock"),
     "block_break": ("playerblockbreakevents#after", "playerblockbreakevents#before", "blockbreakevent", "afterblockbreak"),
     "entity_death": ("entitydeathevent", "livingentityevents#afterdeath", "serverlivingentityevents#afterdeath", "afterentitydeath"),
     "entity_damage": ("entitydamageevent", "livingentityevents#afterdamage", "serverlivingentityevents#afterdamage", "afterentitydamage"),
@@ -118,10 +132,14 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
     primary = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", primary)
     if _explicit_ui_activation(primary):
         return None
-    physical = _BLOCK_USE.search(primary)
-    # A later guard or screen description is not the primary action's target.
-    if physical and not _UI_TARGET.search(primary[:physical.end()]):
-        return "block_use"
+    physical = [("block_use", _BLOCK_USE.search(primary)),
+                ("block_attack", _BLOCK_ATTACK.search(primary))]
+    # Prefer the first actual activation, not a later guard or independent
+    # right-click alternative. Compound alternatives are projected separately.
+    physical = [(family, match) for family, match in physical if match is not None
+                and not _UI_TARGET.search(primary[:match.end()])]
+    if physical:
+        return min(physical, key=lambda item: item[1].start())[0]
     # Do not read a historical resource adjective or a world prerequisite
     # as the activation of an explicitly named UI control.
     if _UI_TARGET.search(primary) and re.search(
@@ -148,6 +166,13 @@ def inspected_event_matches_original(behavior: Mapping, event: Mapping | str) ->
         event_id = str(event.get("event_id") or "")
     else:
         event_id = str(event)
+    if event_id == _ATTACK_BLOCK_ID:
+        if family != "block_attack":
+            return False
+        return not isinstance(event, Mapping) or (
+            event.get("method") == "interact"
+            and tuple(event.get("parameters") or ()) == _ATTACK_BLOCK_PARAMS
+            and event.get("return_type") == "net.minecraft.world.InteractionResult")
     if event_id in _MODERN_BLOCK_USE:
         if family != "block_use":
             return False

@@ -26,7 +26,7 @@ def _candidates(plan):
             if r.get("source_status", "grounded") == "grounded"
             and r["behavior_id"] not in client
             and (r["behavior_id"] in ui or select_original_player_action(r) is not None
-                 or occurrence_family(r) in {"block_use", "item_use", "block_break"})}
+                 or occurrence_family(r) in {"block_use", "block_attack", "item_use", "block_break"})}
 
 
 def _receipt(row, operations):

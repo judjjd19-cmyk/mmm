@@ -125,6 +125,48 @@ def _project_clock_branches(row):
             _project(row, branches[1], effects[1], feedback="")]
 
 
+# Labelled independent native actions are explicit source coordinates. Split
+# only if each alternative has its own distinct activation and exactly one
+# correspondingly labelled complete effect segment, in the same order.
+_ACTION_LABEL = re.compile(r"\(\s*([A-Za-z][A-Za-z0-9_ -]{0,48})\s+action\s*\)\s*$", re.I)
+_ACTION_EFFECT = re.compile(
+    r"(?:^|(?<=[.!?])\s+|\n+)(?P<header>On\s+"
+    r"(?P<label>[A-Za-z][A-Za-z0-9_ -]{0,48})\s*:\s*)", re.I)
+
+
+def _label_identity(label):
+    return " ".join(re.split(r"[\s_-]+", label.casefold().strip()))
+
+
+def _native_action_parts(row):
+    trigger = str(row.get("trigger") or "")
+    parts = [p.strip() for p in _ALTERNATIVE.split(trigger)]
+    if len(parts) < 2:
+        return None
+    labels, families = [], []
+    for part in parts:
+        match = _ACTION_LABEL.search(part)
+        family = occurrence_family(part)
+        if match is None or family is None:
+            return None
+        labels.append(_label_identity(match[1]))
+        families.append(family)
+    if len(set(labels)) != len(labels) or len(set(families)) < 2:
+        return None
+    action = row.get("server_action")
+    intent = action.get("intent", "") if isinstance(action, Mapping) else str(action or "")
+    matches = list(_ACTION_EFFECT.finditer(intent))
+    if (len(matches) != len(parts) or intent[:matches[0].start()].strip()
+            or [_label_identity(m["label"]) for m in matches] != labels):
+        return None
+    effects = [intent[m.start():matches[i+1].start() if i+1 < len(matches) else len(intent)].strip()
+               for i, m in enumerate(matches)]
+    # The full effect slices, including every guard and rollback, stay on
+    # the corresponding occurrence. Never duplicate a transaction.
+    return [_project(row, part, effect, feedback=row.get("client_feedback", ""))
+            for part, effect in zip(parts, effects, strict=True)]
+
+
 def project_runtime_interaction(row):
     action = row.get("server_action")
     if (not occurrence_family(row) or "source_interaction_partition" in row
@@ -132,7 +174,12 @@ def project_runtime_interaction(row):
             or (isinstance(action, Mapping) and action.get("inputs"))):
         return [row]
     clock_parts = _project_clock_branches(row)
-    return [part for item in clock_parts for part in _project_feedback(item)]
+    result = []
+    for item in clock_parts:
+        native_parts = _native_action_parts(item)
+        for part in native_parts or [item]:
+            result.extend(_project_feedback(part))
+    return result
 
 
 def project_runtime_interactions(rows):
