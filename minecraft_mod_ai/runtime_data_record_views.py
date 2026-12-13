@@ -132,6 +132,14 @@ _EMBEDDED_RECORD = re.compile(
     r"\s+read[ -]only\s+lookup\s+of\s+(?P<fields>[^;\r\n]+)$",
     re.IGNORECASE,
 )
+# Migration boundary for legacy model-authored read names. Newly authored
+# dependencies select a canonical resource ID from the worksheet catalogue.
+# This syntax never authorizes a projection or a writable resource.
+_LEGACY_READ_REFERENCE = re.compile(
+    r"^read[ -]only\s+(?:resource\s+)?reference(?:\s+to\s+|:\s*)"
+    + _RECORD_LOCATOR + r"\s*\((?P<label>[^();\r\n]+)\)$",
+    re.IGNORECASE,
+)
 _STORAGE_QUALIFIERS = frozenset({
     "server", "side", "loaded", "cached", "data", "driven", "json",
     "backed", "read", "only", "immutable", "static", "canonical",
@@ -183,6 +191,19 @@ def _annotated_record_matches(label, fields, record, usage=""):
     return len(seen) >= 2
 
 
+def _legacy_full_record_label(label, record):
+    # The leading declaration is the identity; prose after a description
+    # delimiter is not part of a Java-style resource name. The optional
+    # owner qualifier must be the exact declared owner, not a similar name.
+    title = re.split(r"\s+[—–-]\s+|:\s+|\s*\(", str(record.get("kind") or ""), maxsplit=1)[0]
+    identity = _words(title)
+    if not identity:
+        return False
+    supplied = _words(label)
+    owner = _words(record.get("owner") or "")
+    return supplied == identity or (bool(owner) and supplied == identity | owner)
+
+
 def direct_record_view(source_name, record, record_ref=None):
     """Bind a bare or schema-annotated exact record path to one owner."""
     name = str(source_name)
@@ -190,14 +211,18 @@ def direct_record_view(source_name, record, record_ref=None):
         return None
     match = _DIRECT_RECORD.fullmatch(name)
     embedded = None if match else _EMBEDDED_RECORD.fullmatch(name)
-    match = match or embedded
+    legacy = None if (match or embedded) else _LEGACY_READ_REFERENCE.fullmatch(name)
+    match = match or embedded or legacy
     if match is None or match["ref"] != record_ref:
         return None
     owner = record.get("owner")
     if match["locator"] != record_ref and (
             not isinstance(owner, str) or match["locator"] != owner + "." + record_ref):
         return None
-    if embedded is not None:
+    if legacy is not None:
+        if not _legacy_full_record_label(match["label"], record):
+            return None
+    elif embedded is not None:
         if not _annotated_record_matches(match["label"], match["fields"], record):
             return None
     elif match["description"] is not None:
@@ -235,6 +260,8 @@ def view_mutation_is_possible(behavior, name, record, record_ref=None):
     for write in behavior.get("runtime_state_writes") or ():
         write_view = data_record_view(write, record, record_ref)
         if (write == name or write_view == view
+                or (direct and any(m["ref"] == record_ref
+                                   for m in _RECORD_MENTION.finditer(str(write))))
                 or (direct and (write_view is not None
                                 or write == record.get("source_value_name")
                                 or (kind_words and _contains_words(kind_words, _words(write)))))

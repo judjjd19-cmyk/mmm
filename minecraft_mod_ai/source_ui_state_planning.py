@@ -109,15 +109,59 @@ def _state_catalogue(plan, behavior_rows, record):
         rows.append({"kind": "canonical", "name": name, "declaration": variable,
                      "original_names": aliases, "behavior_uses": owners,
                      "declared_mutations": producers})
+    # The approved worksheet is the producer catalogue. Expose its exact
+    # resource identities alongside canonical state, instead of requiring a
+    # model to redescribe a resource as a new unbound runtime observation.
+    resources = _resource_dependencies(plan, rid)
+    rows.extend(resources.values())
     runtime = sorted({name for row in behavior_rows for field in _FIELDS[2:]
                       for name in row.get(field, ())})
     for name in runtime:
+        if name in resources:
+            continue
         owners = uses(name, _FIELDS[2:])
         if not any(row.get("requirement_id") == rid for row in owners) and not explicitly_named(name):
             continue
         rows.append({"kind": "runtime", "name": name,
                      "binding": bindings.get(name), "behavior_uses": owners})
     return rows
+
+
+def _resource_dependencies(plan, requirement_id):
+    records = plan.structured_sections.get("resources_and_ui", {}).get(
+        "specification", {}).get("data_resources", ())
+    result = {}
+    for index, record in enumerate(records):
+        if not isinstance(record, dict) or record.get("source_requirement_id") != requirement_id:
+            continue
+        ref = f"resources_and_ui.data_resources[{index}]"
+        result[ref] = {"kind": "runtime", "name": ref,
+                       "record_ref": ref, "declaration": record,
+                       "original_names": [ref]}
+    return result
+
+
+def _canonical_resource_selection(selected, name, resources):
+    """The host, not the generated display label, owns resource identity.
+
+    Legacy aliases are migrated only for an exact full-record view. A
+    projection, ambiguous reference or foreign owner remains independent
+    source work; it cannot borrow an approved producer.
+    """
+    from .runtime_data_record_views import (
+        direct_record_view, record_reference_from_name,
+    )
+    if selected is not None and selected.get("record_ref") in resources:
+        return resources[selected["record_ref"]]
+    if selected is not None and selected.get("kind") != "runtime":
+        return selected
+    candidate = selected["name"] if selected is not None else name
+    ref = record_reference_from_name(candidate)
+    resource = resources.get(ref)
+    if resource is not None and direct_record_view(
+            candidate, resource["declaration"], ref) is not None:
+        return resource
+    return selected
 
 
 def _select(router, context, choices, *, name, instruction):
@@ -232,6 +276,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
     output_names = {_identifier_parts(entry.get("name", ""))
                     for entry in io_records["outputs"]} - input_names
     catalogue = _state_catalogue(plan, behavior_rows, record)
+    resources = _resource_dependencies(plan, record["source_requirement_id"])
     # Existing producer identities are finite, including their aliases and
     # provenance. The host still owns all exact state names.
     by_id = {"d" + str(i): item for i, item in enumerate(catalogue)}
@@ -264,6 +309,8 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 "current source clause. Author a meaningful single-value name; it need "
                 "not repeat the source wording. Bind to an existing supplied ID when "
                 "it has compatible meaning, type and owner, even if its name is a synonym. "
+                "For a declared resource, select its supplied existing_data ID, not new_data "
+                "or a rewritten resource name. Preserve read versus write access. "
                 "Use action_local for results and temporary values computed within the "
                 "action, including local writes. Use new_data only for a genuinely "
                 "missing external input or mutation target. Do not turn outputs into "
@@ -300,6 +347,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
                     and (key in output_names or aliases & output_names)
                     and not external_producer):
                 continue
+            selected = _canonical_resource_selection(selected, name, resources)
             if selected is None:
                 exact = [item for item in by_id.values()
                          if key in {_identifier_parts(alias) for alias in
@@ -310,6 +358,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
                     selected = {"kind": "logical", "name": name,
                                 "original_names": [name], "source_quote": clause}
                     by_id["d" + str(len(by_id))] = selected
+            selected = _canonical_resource_selection(selected, name, resources)
             kind, name = selected["kind"], selected["name"]
             _append_access(row, kind, name, access)
             _merge_decision(decisions, kind, name, access, clause)
