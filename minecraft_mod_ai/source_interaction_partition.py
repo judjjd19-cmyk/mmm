@@ -53,7 +53,17 @@ def _inputs(clause):
     return named
 
 
-def partition_candidates(record):
+def _exact_split(record, external_witness=None):
+    split = effect_partition(record, occurrence_family)
+    if split is not None:
+        return split
+    if external_witness is not None:
+        from .source_external_submission import cross_record_split
+        return cross_record_split(record, external_witness, occurrence_family)
+    return None
+
+
+def partition_candidates(record, external_witness=None):
     if PARTITION in record or occurrence_family(record) is None:
         return None
     clauses = {str(i): clause.strip() for i, clause in enumerate(
@@ -64,7 +74,7 @@ def partition_candidates(record):
               if occurrence_family(clause) is None and _SUBMIT.search(clause)]
     if any(int(n) < int(o) < int(s) for n in native for o in opening for s in submit):
         return clauses, native, opening, submit
-    split = effect_partition(record, occurrence_family)
+    split = _exact_split(record, external_witness)
     return (split["clauses"], ["0"], ["1"], ["2"]) if split else None
 
 
@@ -73,10 +83,10 @@ def _open_intent(opening):
             "Do not run the separate submitted transaction at this native occurrence.\n" + opening)
 
 
-def apply_partition(record, decision):
+def apply_partition(record, decision, *, external_witness=None):
     if decision.get("decision") == "keep":
         return [deepcopy(record)]
-    candidates = partition_candidates(record)
+    candidates = partition_candidates(record, external_witness)
     if candidates is None:
         raise ValueError("INTERACTION_PARTITION_SOURCE_MISSING")
     clauses, native, opening, submit = candidates
@@ -84,7 +94,7 @@ def apply_partition(record, decision):
     if (decision.get("decision") != "partition" or n not in native or o not in opening
             or s not in submit or not int(n) < int(o) < int(s)):
         raise ValueError("INTERACTION_PARTITION_BOUNDARY_INVALID")
-    split = effect_partition(record, occurrence_family)
+    split = _exact_split(record, external_witness)
     if split is not None and clauses != split["clauses"]:
         split = None
     selected = decision.get("input")
@@ -101,6 +111,10 @@ def apply_partition(record, decision):
                "original_sha256": sha256(original_json.encode()).hexdigest(),
                "native": clauses[n], "opening": clauses[o], "submission": clauses[s],
                "input": selected}
+    if external_witness is not None:
+        if split is None or effect_partition(record, occurrence_family) is not None:
+            raise ValueError("INTERACTION_PARTITION_EXTERNAL_WITNESS_INVALID")
+        receipt["external_witness"] = _json(external_witness)
     common = {SOURCE_REQUIREMENT: record[SOURCE_REQUIREMENT]}
     # Opening is an independent effect. The complete original server action
     # is carried ONLY by the submitted row, not copied into both callbacks.
@@ -120,7 +134,7 @@ def apply_partition(record, decision):
     return [world, ui]
 
 
-def validate_partition_rows(rows, *, require_pair=True):
+def validate_partition_rows(rows, *, require_pair=True, sections=None):
     groups = defaultdict(list)
     for row in rows:
         receipt = row.get(PARTITION)
@@ -132,7 +146,16 @@ def validate_partition_rows(rows, *, require_pair=True):
         original = json.loads(raw)
         if PARTITION in original or original.get(SOURCE_REQUIREMENT) != row.get(SOURCE_REQUIREMENT):
             raise ValueError("INTERACTION_PARTITION_OWNER_DRIFT")
-        candidates = partition_candidates(original)
+        witness = None
+        if "external_witness" in receipt:
+            witness = json.loads(receipt["external_witness"])
+            if _json(witness) != receipt["external_witness"]:
+                raise ValueError("INTERACTION_PARTITION_EXTERNAL_WITNESS_DRIFT")
+            if sections is not None:
+                entries = sections.get("integration", {}).get("specification", {}).get("entry_points", ())
+                if sum(row == witness for row in entries) != 1:
+                    raise ValueError("INTERACTION_PARTITION_EXTERNAL_WITNESS_MISSING")
+        candidates = partition_candidates(original, witness)
         if candidates is None:
             raise ValueError("INTERACTION_PARTITION_SOURCE_MISSING")
         clauses, native, opening, submit = candidates
@@ -143,8 +166,10 @@ def validate_partition_rows(rows, *, require_pair=True):
                 "input": receipt["input"]}
         except KeyError as error:
             raise ValueError("INTERACTION_PARTITION_QUOTE_DRIFT") from error
-        expected = apply_partition(original, decision)
+        expected = apply_partition(original, decision, external_witness=witness)
         part = receipt["part"]
+        if part not in {"open", "submit"}:
+            raise ValueError("INTERACTION_PARTITION_PART_INVALID")
         match = expected[0 if part == "open" else 1]
         # The separate input metadata may be promoted by the action ABI
         # compiler. The original intent and occurrence are not mutable.
@@ -159,14 +184,23 @@ def validate_partition_rows(rows, *, require_pair=True):
         raise ValueError("INTERACTION_PARTITION_INCOMPLETE")
 
 
+def _external_witness(record, sections):
+    # Never override an already independently classifiable same-row source.
+    if partition_candidates(record) is not None:
+        return None
+    from .source_external_submission import external_witness_for
+    return external_witness_for(record, sections, occurrence_family)
+
+
 def needs_exact_interaction_partition(sections):
     """Do not resume an IR that still executes a proven later submit at open."""
     rows = sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", ())
     for row in rows:
         if not isinstance(row, Mapping) or PARTITION in row:
             continue
-        candidates = partition_candidates(row)
-        split = effect_partition(row, occurrence_family)
+        witness = _external_witness(row, sections)
+        candidates = partition_candidates(row, witness)
+        split = _exact_split(row, witness)
         if candidates is not None and split is not None and candidates[0] == split["clauses"]:
             return True
     return False
@@ -175,12 +209,13 @@ def needs_exact_interaction_partition(sections):
 def partition_interactions(router, sections, identifiers, *, budget=None, exact_only=False):
     # Exact receive/effect boundaries are source-derived compiler work. They
     # do not depend on a model transport, and can migrate a saved plan.
-    if not exact_only and not callable(getattr(router, "generate_text", None)):
-        return sections
+    has_router = callable(getattr(router, "generate_text", None))
     spec = sections.get("resources_and_ui", {}).get("specification", {})
     rows = spec.get("interactions", ())
-    if not any(row.get(SOURCE_REQUIREMENT) in identifiers and partition_candidates(row)
-               for row in rows):
+    witnesses = [_external_witness(row, sections) if row.get(SOURCE_REQUIREMENT) in identifiers
+                 and PARTITION not in row else None for row in rows]
+    if not any(row.get(SOURCE_REQUIREMENT) in identifiers and partition_candidates(row, witness)
+               for row, witness in zip(rows, witnesses, strict=True)):
         return sections
     from .fixed_template_generation import generate_fixed_template_value
     from .model_output_atomicity_contract import effective_structured_output_token_ceiling
@@ -190,13 +225,13 @@ def partition_interactions(router, sections, identifiers, *, budget=None, exact_
     output = []
     changed = False
     state = result.get("state_model", {}).get("specification", {})
-    for row in rows:
-        candidates = partition_candidates(row) if row.get(SOURCE_REQUIREMENT) in identifiers else None
+    for row, witness in zip(rows, witnesses, strict=True):
+        candidates = partition_candidates(row, witness) if row.get(SOURCE_REQUIREMENT) in identifiers else None
         if candidates is None:
             output.append(deepcopy(row))
             continue
         clauses, native, opening, submit = candidates
-        split = effect_partition(row, occurrence_family)
+        split = _exact_split(row, witness)
         if split is not None and clauses == split["clauses"]:
             # Unique source coordinates own this split, not another model choice.
             names = [] if split.get("received_operands") else _inputs(clauses["2"])
@@ -204,7 +239,7 @@ def partition_interactions(router, sections, identifiers, *, budget=None, exact_
                 raise ValueError("INTERACTION_PARTITION_SELECTION_INPUT_AMBIGUOUS")
             choice = {"decision": "partition", "native": "0", "opening": "1",
                       "submission": "2", "input": names[0] if names else ""}
-        elif exact_only:
+        elif exact_only or not has_router:
             # A recovery of an already approved plan must not reopen an
             # ambiguous semantic decision. Only exact source slices migrate.
             output.append(deepcopy(row))
@@ -241,7 +276,7 @@ def partition_interactions(router, sections, identifiers, *, budget=None, exact_
                 description="Separate source-owned world-open and client-submit occurrences",
             )
             Draft202012Validator(schema).validate(choice)
-        parts = apply_partition(row, choice)
+        parts = apply_partition(row, choice, external_witness=witness)
         output.extend(parts)
         if len(parts) == 1:
             continue
@@ -254,6 +289,6 @@ def partition_interactions(router, sections, identifiers, *, budget=None, exact_
                     effect["trigger"] = source_trigger_identity(parts[1])
     if not changed:
         return sections
-    validate_partition_rows(output)
     result["resources_and_ui"]["specification"]["interactions"] = output
+    validate_partition_rows(output, sections=result)
     return result

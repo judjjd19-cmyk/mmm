@@ -552,7 +552,15 @@ def _received_selection_fields(record):
                 slots = re.search(r"(?:^|_)slots?(?:_|$)", name, re.I)
                 inventory = re.search(r"\b(?:player(?:'s)?\s+inventory|from\s+(?:the\s+)?inventory)\b",
                                       intent, re.I)
-                field["encoding"] = "inventory_slots" if slots and inventory else "selection_tokens"
+                external_inventory = False
+                if receipt.get("external_witness"):
+                    from .source_external_submission import cross_record_split
+                    from .source_occurrence_integrity import occurrence_family
+                    split = cross_record_split(json.loads(receipt["original_json"]),
+                        json.loads(receipt["external_witness"]), occurrence_family)
+                    external_inventory = bool(split and split.get("inventory_collection") == name)
+                field["encoding"] = ("inventory_slots" if (slots and inventory) or external_inventory
+                                     else "selection_tokens")
             result.append(field)
     return result
 

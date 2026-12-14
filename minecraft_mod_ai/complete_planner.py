@@ -61,7 +61,8 @@ def prepare_production_actions(router, sections, request_scope, *, budget=None,
         from .source_interaction_partition import partition_interactions
         sections = partition_interactions(router, sections, identifiers, budget=budget)
     from .source_interaction_partition import validate_partition_rows
-    validate_partition_rows(sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", ()))
+    validate_partition_rows(sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", ()),
+                            sections=sections)
     from .state_source_draft_repair import repair_source_state_drafts
     sections = repair_source_state_drafts(sections, request_scope)
     validated_deferred_ui_interactions(sections, request_scope)

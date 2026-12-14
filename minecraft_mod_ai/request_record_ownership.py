@@ -24,6 +24,7 @@ def accumulated_record_schema(schema, concerns, *, section=None):
                     "native": {"type": "string"}, "opening": {"type": "string"},
                     "submission": {"type": "string"}, "input": {"type": "string"},
                     "part": {"enum": ["open", "submit"]},
+                    "external_witness": {"type": "string"},
                 },
                 "required": ["original_json", "original_sha256", "native", "opening",
                              "submission", "input", "part"],

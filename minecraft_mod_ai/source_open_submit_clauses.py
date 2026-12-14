@@ -84,7 +84,8 @@ def client_receive_operands(activation):
     if match is None:
         received = confirmed_client_receive(activation)
         if received is None or received["remaining"]:
-            return []
+            from .source_external_submission import sent_client_operands
+            return sent_client_operands(activation)
         operands = received["operands"]
     else:
         operands = match["operands"]

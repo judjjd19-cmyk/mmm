@@ -14,7 +14,7 @@ def partitioned_action_bindings(plan, sections):
     submits = [row for row in rows if row.get(PARTITION, {}).get("part") == "submit"]
     if not submits:
         return []
-    validate_partition_rows(rows)
+    validate_partition_rows(rows, sections=sections)
     actions = {row["id"]: row for row in action_bindings(plan)}
     result = []
     for row in submits:
