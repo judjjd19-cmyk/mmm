@@ -164,6 +164,14 @@ def _confirmed_payload_partition(trigger, intent, occurrence_family):
     return None
 
 
+def _explicit_submission_partition(trigger, intent, occurrence_family):
+    """Try the exact confirmed payload form before a received submission."""
+    confirmed = _confirmed_payload_partition(trigger, intent, occurrence_family)
+    if confirmed is not None:
+        return confirmed
+    return _received_submission_partition(trigger, intent, occurrence_family)
+
+
 def effect_partition(record, occurrence_family):
     """Admit an exact source boundary across trigger and effect records.
 
@@ -175,12 +183,9 @@ def effect_partition(record, occurrence_family):
     trigger = str(record.get("trigger") or "").strip()
     if not isinstance(intent, str) or not occurrence_family(trigger):
         return None
-    confirmed = _confirmed_payload_partition(trigger, intent, occurrence_family)
-    if confirmed is not None:
-        return confirmed
-    received = _received_submission_partition(trigger, intent, occurrence_family)
-    if received is not None:
-        return received
+    explicit = _explicit_submission_partition(trigger, intent, occurrence_family)
+    if explicit is not None:
+        return explicit
     opening = _OPEN_BOUNDARY.search(trigger)
     if opening is None:
         return None
