@@ -92,9 +92,9 @@ def apply_source_choices(entities, uses, sources, choices, requirements):
                            witness=deepcopy(witness))
             node["requirement_refs"] = list(dict.fromkeys([*node["requirement_refs"], owner]))
             node["source_clauses"] = list(dict.fromkeys([*node.get("source_clauses", ()), requirements[owner]]))
-            obligation = ("Use the existing registered material " + item
-                          + " for the selected source acquisition: "
-                          + json.dumps(witness["record"], ensure_ascii=False, sort_keys=True))
+            obligation = ("Reuse the exact registered material " + item
+                          + " in the acquisition owned by " + owner
+                          + " (source " + ref + ").")
             node["implementation_obligations"] = list(dict.fromkeys(
                 [*node.get("implementation_obligations", ()), obligation]))
         receipt["source_sha256"] = digest(receipt)
@@ -110,7 +110,13 @@ def bind_material_source_ports(router, entities, conversions, requirements, sour
     from .fixed_template_generation import generate_fixed_template_value
     from .content_relation_adjudication import _relation_page_requires_split
     from jsonschema import Draft202012Validator
-    choices = ["unresolved", *(origin + ":" + ref for ref in sources for origin in ORIGINS)]
+    # Keep transport choices short. The actual witness ID remains a
+    # host-owned digest and never has to be reproduced by a small model.
+    aliases = {str(i): ref for i, ref in enumerate(sources)}
+    codes = {"unresolved": "unresolved", **{
+        str(k) + "_" + short: origin + ":" + ref
+        for short, ref in aliases.items() for k, origin in enumerate(ORIGINS)}}
+    choices = list(codes)
 
     def select(names):
         fields = {name: {"type": "string", "enum": choices} for name in names}
@@ -118,11 +124,12 @@ def bind_material_source_ports(router, entities, conversions, requirements, sour
                   "additionalProperties": False}
         context = {"material_ports": {name: {
             "item": entities[name], "consumer_requirements": uses[name]} for name in names},
-                   "original_source_records": sources}
+                   "original_source_records": {short: sources[ref] for short, ref in aliases.items()},
+                   "origin_codes": {str(i): origin for i, origin in enumerate(ORIGINS)}}
         if len(names) > 1 and _relation_page_requires_split(router, names, context, schema):
             mid = len(names) // 2
             return {**select(names[:mid]), **select(names[mid:])}
-        key = "material-source-ports-v1:" + digest([context, schema])
+        key = "material-source-ports-v2:" + digest([context, schema])
         saved = (progress or {}).get(key)
         if saved is None:
             saved = generate_fixed_template_value(router, "planner", (
@@ -135,7 +142,9 @@ def bind_material_source_ports(router, entities, conversions, requirements, sour
                     "acquisition; explicit_supply requires an explicitly supplied item. "
                     "A consumed input, placed host, eligibility rule, logical key, descriptor "
                     "or unrelated output is not an acquisition. Choose unresolved if no "
-                    "original record supports this item. Never invent IDs, counts or loot.")},
+                    "original record supports this item. The enum value combines the "
+                    "origin code and source record key; unresolved has no source. "
+                    "Never invent IDs, counts or loot.")},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ), response_schema=schema, enable_tools=False,
                 description="Bind exact consumed materials to original source producers")
@@ -145,7 +154,7 @@ def bind_material_source_ports(router, entities, conversions, requirements, sour
             elif isinstance(progress, dict):
                 progress[key] = deepcopy(saved)
         Draft202012Validator(schema).validate(saved)
-        return saved
+        return {item: codes[value] for item, value in saved.items()}
 
     refined, ledger = apply_source_choices(entities, uses, sources, select(list(uses)), requirements)
     entities.update(refined)

@@ -140,12 +140,21 @@ def materialize_recipe_collection(
     # Resource role remains source-local. Actual material identity
     # authoring may also see independent original material producers.
     if material_sources:
-        source["material_producer_records"] = deepcopy(material_sources)
+        # The exact local execution records are already present. Cross-owner
+        # output records are sufficient identity context; the later source
+        # binder reviews the complete acquisition catalogue independently.
+        source["material_producer_records"] = {
+            ref: deepcopy(witness) for ref, witness in material_sources.items()
+            if witness["requirement_id"] != row.get("source_requirement_id")
+            and (witness["source_section"], witness["source_concern"])
+                == ("behavior_contract", "outputs")}
+        if not source["material_producer_records"]:
+            source.pop("material_producer_records")
     digest = sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v16:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v17:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value

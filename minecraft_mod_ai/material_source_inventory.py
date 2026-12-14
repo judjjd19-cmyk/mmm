@@ -51,7 +51,11 @@ def bind_source_inventory_ports(router, plan, candidates, receipts):
         schema = {"type": "object", "properties": fields, "required": list(fields),
                   "additionalProperties": False}
         from .content_relation_adjudication import _relation_page_requires_split
-        context = {"materials": items, "existing_occurrences": matches,
+        first = next(iter(items.values()))
+        context = {"source_witness": first["witness"],
+                   "materials": {item: {"consumer_requirements": row["consumer_requirements"]}
+                                 for item, row in items.items()},
+                   "existing_occurrences": matches,
                    "existing_inventory_contracts": {bid: receipts[bid] for bid in matches}}
         if len(items) > 1 and _relation_page_requires_split(router, list(items), context, schema):
             names = list(items)
