@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from .source_activation_boundaries import confirmed_client_receive, payload_open_boundary
+
 _OPEN_BOUNDARY = re.compile(
     r"(?:,\s*|\s+and\s+)(?=(?:open(?:s|ing)?|display(?:s|ing)?|show(?:s|ing)?)\b)", re.I)
 _SUBMISSION_BOUNDARY = re.compile(
@@ -79,9 +81,14 @@ def client_receive_operands(activation):
     the first selected identifier or by a scalar supplied by the server.
     """
     match = _CLIENT_RECEIVE_ONLY.fullmatch(str(activation or ""))
-    if not match:
-        return []
-    parts = re.split(r"\s+and\s+", match["operands"], flags=re.I)
+    if match is None:
+        received = confirmed_client_receive(activation)
+        if received is None or received["remaining"]:
+            return []
+        operands = received["operands"]
+    else:
+        operands = match["operands"]
+    parts = re.split(r"\s+and\s+", operands, flags=re.I)
     result = []
     for part in parts:
         name = re.sub(r"^(?:(?:the|a|an|selected|chosen)\s+)+", "", part.strip(), flags=re.I)
@@ -143,6 +150,20 @@ def effect_partition(record, occurrence_family):
     trigger = str(record.get("trigger") or "").strip()
     if not isinstance(intent, str) or not occurrence_family(trigger):
         return None
+    # A server receive may be expressed as a nominal UI confirmation
+    # followed by an explicit client payload, rather than "On receiving".
+    # The original opening clause is separate and still owns its guards.
+    confirmation = confirmed_client_receive(intent)
+    if confirmation is not None and confirmation["remaining"]:
+        operands = client_receive_operands(confirmation["activation"])
+        opening = payload_open_boundary(trigger, occurrence_family)
+        if opening is not None and operands and not occurrence_family(confirmation["activation"]):
+            native, presentation = opening
+            return {"clauses": {"0": native, "1": presentation,
+                                "2": confirmation["activation"]},
+                    "opening_effect": trigger,
+                    "submission_effect": confirmation["remaining"],
+                    "received_operands": operands}
     received = _received_submission_partition(trigger, intent, occurrence_family)
     if received is not None:
         return received

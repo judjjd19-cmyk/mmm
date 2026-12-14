@@ -159,6 +159,19 @@ def validate_partition_rows(rows, *, require_pair=True):
         raise ValueError("INTERACTION_PARTITION_INCOMPLETE")
 
 
+def needs_exact_interaction_partition(sections):
+    """Do not resume an IR that still executes a proven later submit at open."""
+    rows = sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", ())
+    for row in rows:
+        if not isinstance(row, Mapping) or PARTITION in row:
+            continue
+        candidates = partition_candidates(row)
+        split = effect_partition(row, occurrence_family)
+        if candidates is not None and split is not None and candidates[0] == split["clauses"]:
+            return True
+    return False
+
+
 def partition_interactions(router, sections, identifiers, *, budget=None, exact_only=False):
     # Exact receive/effect boundaries are source-derived compiler work. They
     # do not depend on a model transport, and can migrate a saved plan.
