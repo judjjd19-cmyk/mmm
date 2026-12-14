@@ -115,14 +115,22 @@ def require_material_value_input(expression):
 
 def bound_material_value(expression, outputs):
     """The host, not the model, resolves the exact registered Item objects."""
-    entries = ", ".join(
-        "java.util.Map.entry(" + json.dumps(item) + ", "
-        "net.minecraft.core.registries.BuiltInRegistries.ITEM.getValue("
-        "net.minecraft.resources.Identifier.parse(" + json.dumps(item) + ")))"
-        for item in sorted(outputs))
-    return ("((java.util.function.Function<" + MATERIAL_ITEM_MAP + ", " + STACK_LIST + ">) ("
+    if not outputs:
+        raise ValueError("NATIVE_MATERIAL_OUTPUT_PORT_INVALID")
+    registry = "net.minecraft.core.registries.BuiltInRegistries.ITEM"
+    locations = {item: "net.minecraft.resources.Identifier.parse(" + json.dumps(item) + ")"
+                 for item in sorted(outputs)}
+    entries = ", ".join("java.util.Map.entry(" + json.dumps(item) + ", "
+                        + registry + ".getValue(" + location + "))"
+                        for item, location in locations.items())
+    registered = " && ".join(registry + ".containsKey(" + location + ")"
+                             for location in locations.values())
+    # A missing registry entry must not evaluate Map.entry(null), invoke
+    # the model expression, or begin a world/inventory transaction.
+    return ("(" + registered + " ? ((java.util.function.Function<"
+            + MATERIAL_ITEM_MAP + ", " + STACK_LIST + ">) ("
             + MATERIAL_ITEMS + " -> " + expression + ")).apply(java.util.Map.ofEntries("
-            + entries + "))")
+            + entries + ")) : java.util.List.<net.minecraft.world.item.ItemStack>of())")
 
 
 def material_grant_value(expression, outputs):
@@ -169,8 +177,25 @@ def verify_material_grant(raw, statement, outputs, owner, method):
     value = chain[-1].child_by_field_name("arguments").named_children
     if len(value) != 1:
         raise ValueError("NATIVE_MATERIAL_GRANT_GUARD_DRIFT")
-    expected = material_grant_value(_text(raw, value[0]), outputs)
     def identity(expr):
         return class_body_token_identity("void proof() { Object result = " + expr + "; }")
+    # The argument itself is also host-owned. Previously a changed inner
+    # registry map, lambda parameter or unbound lookup could be accepted
+    # because only the Optional filter was reconstructed. Recover the
+    # model's expression from the outer host lambda and reconstruct BOTH
+    # envelopes; an inner model lambda cannot authorize a different map.
+    lambdas = [n for n in _walk_named(value[0]) if n.type == "lambda_expression"]
+    if not lambdas:
+        raise ValueError("NATIVE_MATERIAL_VALUE_BINDING_DRIFT")
+    host_lambda = min(lambdas, key=lambda n: n.start_byte)
+    body = host_lambda.child_by_field_name("body")
+    if body is None or body.type == "block":
+        raise ValueError("NATIVE_MATERIAL_VALUE_BINDING_DRIFT")
+    expression = _text(raw, body)
+    require_material_value_input(expression)
+    binding = bound_material_value(expression, outputs)
+    if identity(_text(raw, value[0])) != identity(binding):
+        raise ValueError("NATIVE_MATERIAL_VALUE_BINDING_DRIFT")
+    expected = material_grant_value(binding, outputs)
     if identity(_text(raw, outer)) != identity(expected):
         raise ValueError("NATIVE_MATERIAL_GRANT_GUARD_DRIFT")

@@ -114,3 +114,25 @@ def test_material_output_objects_are_host_resolved():
     assert "makeStacks(" in material_grant_value(expression, outputs)
     with pytest.raises(ValueError, match="COLLISION"):
         material_value_inputs({"prefix": "boolean run(Object " + MATERIAL_ITEMS + ") {"})
+
+
+def test_replay_checks_the_registered_material_map_and_not_only_the_outer_guard():
+    from minecraft_mod_ai.material_source_inventory import (
+        MATERIAL_ITEMS, bound_material_value, material_grant_value, verify_material_grant,
+    )
+    from minecraft_mod_ai.java_region_parser import _parse, _walk_named
+    outputs = {"demo:raw": "a" * 64}
+    value = bound_material_value("makeStacks(" + MATERIAL_ITEMS + ")", outputs)
+    stage = "if (!(State.stageInventoryGrant(" + material_grant_value(value, outputs) + "))) return false;"
+    def verify(code):
+        raw, root = _parse("class Probe { boolean run() { " + code + " return true; } }")
+        guard = next(node for node in _walk_named(root) if node.type == "if_statement")
+        return verify_material_grant(raw, guard, outputs, "State", "stageInventoryGrant")
+    verify(stage)
+    with pytest.raises(ValueError, match="BINDING_DRIFT"):
+        verify(stage.replace('Map.entry("demo:raw"', 'Map.entry("demo:wrong"'))
+    with pytest.raises(ValueError, match="BINDING_DRIFT"):
+        verify(stage.replace('Identifier.parse("demo:raw")', 'Identifier.parse("demo:wrong")', 1))
+    with pytest.raises(ValueError, match="BINDING_DRIFT"):
+        verify("if (!(State.stageInventoryGrant(" + material_grant_value(
+            "makeStacks()", outputs) + "))) return false;")
