@@ -62,3 +62,39 @@ def test_existing_cross_requirement_material_is_an_identity_candidate():
                            "requirement_refs": ["consume"]}}
     assert "raw" in identity_candidates({"source_requirement_id": "consume"},
         {"material_producer_records": sources}, entities, pending)["new_raw"]
+
+
+def test_native_inventory_producer_is_bound_to_same_registered_material(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.native_inventory_plan import _receipt
+    from minecraft_mod_ai.material_source_inventory import bind_source_inventory_ports, material_grant_value
+
+    entities, rows, requirements, sources = fixture()
+    refined, ledger = apply_source_choices(entities, material_uses(entities, rows), sources,
+        {"raw": "inventory_grant:" + next(iter(sources))}, requirements)
+    design = {"_mod_id": "demo", "_content_entities": list({**entities, **refined}.values()),
+              "_runtime_item_conversions": rows, KEY: ledger}
+    plan = SimpleNamespace(content_design=design, request_scope={})
+    acquire = {"behavior_id": "acquire", "requirement_id": "produce",
+               "trigger": "Collect from ready instance", "effects": "Grant raw"}
+    consume = {"behavior_id": "consume", "requirement_id": "consume",
+               "trigger": "Submit materials", "effects": "Consume raw"}
+    receipts = {"acquire": _receipt(acquire, []), "consume": _receipt(consume, ["consume_inventory"])}
+    candidates = {"acquire": acquire, "consume": consume}
+    def answer(*args, **kwargs):
+        assert kwargs["response_schema"]["properties"]["demo:raw"]["enum"] == ["SOURCE_REQUIRED", "acquire"]
+        return {"demo:raw": "acquire"}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", answer)
+    result = bind_source_inventory_ports(None, plan, candidates, receipts)
+    assert result["acquire"]["operations"] == ["grant_inventory"]
+    assert result["acquire"]["material_outputs"] == {"demo:raw": ledger["raw"]["source_sha256"]}
+    assert result["consume"] == receipts["consume"]
+    assert receipts["acquire"]["operations"] == []
+    expression = material_grant_value("actualStacks()", result["acquire"]["material_outputs"])
+    assert expression.count("actualStacks()") == 1
+    assert '"demo:raw"' in expression
+    assert '"demo:meal"' not in expression
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
+                        lambda *a, **kw: pytest.fail("Accepted material source must replay"))
+    assert bind_source_inventory_ports(None, plan, candidates, result) == result

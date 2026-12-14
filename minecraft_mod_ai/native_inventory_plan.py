@@ -47,7 +47,16 @@ def _slot_selection(scope, bid, operations):
     return None
 
 
-def _receipt(row, operations, slot_selection=None, delivery=None, conversion=None):
+def _receipt(row, operations, slot_selection=None, delivery=None, conversion=None,
+             material_outputs=None):
+    if material_outputs is not None:
+        import re
+        if (not isinstance(material_outputs, dict) or not material_outputs
+                or any(not isinstance(item, str) or re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", item) is None
+                       or not isinstance(witness, str) or re.fullmatch(r"[0-9a-f]{64}", witness) is None
+                       for item, witness in material_outputs.items())
+                or "grant_inventory" not in operations or conversion is not None):
+            raise ValueError("NATIVE_MATERIAL_OUTPUT_PORT_INVALID")
     if delivery is not None and (delivery not in DELIVERIES or "grant_inventory" not in operations):
         raise ValueError("NATIVE_INVENTORY_DELIVERY_CONTRACT_INVALID")
     if conversion is not None and (operations != ["consume_inventory", "grant_inventory"]
@@ -58,7 +67,9 @@ def _receipt(row, operations, slot_selection=None, delivery=None, conversion=Non
             "operations": operations,
             **({"slot_selection": slot_selection} if slot_selection else {}),
             **({"delivery": delivery} if delivery is not None else {}),
-            **({"conversion": conversion} if conversion is not None else {})}
+            **({"conversion": conversion} if conversion is not None else {}),
+            **({"material_outputs": dict(sorted(material_outputs.items()))}
+               if material_outputs is not None else {})}
 
 
 def _grant_method(plan):
@@ -92,6 +103,9 @@ def checked_inventory_plan(plan, *, rebind=False):
         raise ValueError("NATIVE_INVENTORY_BEHAVIOR_DRIFT")
     ports = _conversion_ports(plan)
     accepted = {}
+    from .material_source_inventory import source_inventory_items
+    material_sources = source_inventory_items(plan)
+    claimed_materials = set()
     for bid, entry in saved.items():
         _validate_ops(entry["operations"])
         if bid not in candidates:
@@ -103,13 +117,24 @@ def checked_inventory_plan(plan, *, rebind=False):
             if rebind:
                 continue
             raise ValueError("NATIVE_CONVERSION_PORT_SOURCE_DRIFT")
+        outputs = entry.get("material_outputs")
+        if outputs is not None and (not isinstance(outputs, dict)
+                or claimed_materials.intersection(outputs)
+                or any(item not in material_sources
+                    or material_sources[item]["producer_requirement"] != candidates[bid]["requirement_id"]
+                    or material_sources[item]["source_sha256"] != witness
+                    for item, witness in outputs.items())):
+            if rebind:
+                continue
+            raise ValueError("NATIVE_MATERIAL_OUTPUT_SOURCE_DRIFT")
         if entry != _receipt(candidates[bid], entry["operations"],
                              _slot_selection(plan.request_scope, bid, entry["operations"]),
-                             entry.get("delivery"), conversion):
+                             entry.get("delivery"), conversion, outputs):
             if rebind:
                 continue
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
         accepted[bid] = entry
+        claimed_materials.update(outputs or {})
     return accepted
 
 
@@ -197,6 +222,8 @@ def bind_inventory_plan(router, plan, version):
         ops = selected_members(OPERATIONS, response["operations"])
         result[bid] = _receipt(row, ops, _slot_selection(plan.request_scope, bid, ops),
                                response["delivery"] if "grant_inventory" in ops else None)
+    from .material_source_inventory import bind_source_inventory_ports
+    result = bind_source_inventory_ports(router, plan, candidates, result)
     if result == plan.request_scope.get(KEY, {}):
         return plan
     return replace(plan, request_scope={**deepcopy(plan.request_scope), KEY: result})
@@ -226,7 +253,8 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         _validate_ops(receipt["operations"])
         row = rows.get(bid)
         if row is None or receipt != _receipt(row, receipt["operations"], receipt.get("slot_selection"),
-                receipt.get("delivery"), receipt.get("conversion")) or not receipt["operations"]:
+                receipt.get("delivery"), receipt.get("conversion"),
+                receipt.get("material_outputs")) or not receipt["operations"]:
             raise ValueError("NATIVE_INVENTORY_SOURCE_DRIFT")
         if receipt.get("slot_selection"):
             plans = json.loads(bindings.get("source_ui_behavior_plan_json") or "{}")
@@ -324,7 +352,13 @@ def render_inventory_stages(router, scoped, *, frame, backend, data_name):
                 frame=frame, java_type="java.util.List<net.minecraft.world.item.ItemStack>",
                 purpose=("Compute the exact original required input item stacks, with positive counts."
                          if op == "consume_inventory" else
-                         "Compute the exact original output item stacks, with positive counts."))
+                         "Compute the exact original output item stacks, with positive counts. "
+                         + ("The authoritative registered material output identities are "
+                            + json.dumps(sorted(plan["material_outputs"]))
+                            if plan.get("material_outputs") else "")))
+            if op == "grant_inventory" and plan.get("material_outputs"):
+                from .material_source_inventory import material_grant_value
+                value = material_grant_value(value, plan["material_outputs"])
             selection = plan.get("slot_selection") if op == "consume_inventory" else None
             if selection:
                 index = selection["parameter_index"]
@@ -458,6 +492,13 @@ def verify_inventory_handlers(source, plans, events, api, *, placed=()):
                        ["stagePlayerEffects"] if plan.get("player_effects") else [])+["commitInventoryStage"]
         if [name for _,name in guards]!=expected:
             raise ValueError("NATIVE_INVENTORY_STAGE_ORDER_DRIFT")
+        if plan.get("material_outputs"):
+            from .material_source_inventory import verify_material_grant
+            method = _grant_method(plan)
+            matches = [statements[i] for i, name in guards if name == method]
+            if len(matches) != 1:
+                raise ValueError("NATIVE_MATERIAL_GRANT_GUARD_DRIFT")
+            verify_material_grant(raw, matches[0], plan["material_outputs"], plan["state_owner"], method)
         commit=guards[-1][0]
         # The commit is before the checked physical world mutation and after
         # all canonical state writes; there can be no deferred inventory call.
