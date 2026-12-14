@@ -367,6 +367,19 @@ def _clear_active_production_checkpoint(session: "CompleteModAISession") -> Any 
     return planner
 
 
+def _has_stale_native_interaction_owners(authored):
+    from .source_ui_actions import native_interactions, action_record_identity
+    native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
+    native_ids = {action_record_identity(record) for record in native_records}
+    saved_ui = (authored or {}).get("request_scope", {}).get("source_ui_behavior_plan", {}) if isinstance(authored, dict) else {}
+    saved_ir = (authored or {}).get("typed_plan_ir", {}) if isinstance(authored, dict) else {}
+    return bool(native_ids and (
+        any("occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
+            for key in native_ids)
+        or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
+               for binding in saved_ir.get("event_bindings", ()))))
+
+
 def _production_proposal(
     session: "CompleteModAISession",
     proposal: CompleteProposal | AuthoredPlan,
@@ -413,16 +426,7 @@ def _production_proposal(
             or (independent_occurrence_scope
                 and needs_source_review(authored.get("structured_sections") or {},
                                         authored.get("request_scope") or {})))
-        from .source_ui_actions import native_interactions, action_record_identity
-        native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
-        native_ids = {action_record_identity(record) for record in native_records}
-        saved_ui = (authored or {}).get("request_scope", {}).get("source_ui_behavior_plan", {}) if isinstance(authored, dict) else {}
-        saved_ir = (authored or {}).get("typed_plan_ir", {}) if isinstance(authored, dict) else {}
-        stale_native = bool(native_ids and (
-            any("occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
-                for key in native_ids)
-            or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
-                   for binding in saved_ir.get("event_bindings", ()))))
+        stale_native = _has_stale_native_interaction_owners(authored)
         from .request_scope_coverage import needs_saved_scope_review
         from .source_behavior_presentation import needs_behavior_side_authoring
         reasons = {
