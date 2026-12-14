@@ -110,7 +110,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v10:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v11:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -197,6 +197,14 @@ def materialize_recipe_collection(
     authored = saved["recipes"]
     if not isinstance(authored, list) or (required_recipe and not authored):
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
+    # The typed source role is decided before item_port() can publish a
+    # new Item for a logical record or debit a nonconsumed world host.
+    if not all(isinstance(candidate, Mapping) and isinstance(candidate.get("ingredients"), list)
+               for candidate in authored):
+        raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
+    from .conversion_material_admission import admit_runtime_material_rows
+    authored = admit_runtime_material_rows(
+        router, source, authored, progress=progress, checkpoint=checkpoint)
     pending_items = {}
     allowed = {item["id"] for item in item_rows}
 

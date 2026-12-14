@@ -1,0 +1,70 @@
+"""Material authority regression independent of individual gameplay domains."""
+from copy import deepcopy
+
+import pytest
+
+from minecraft_mod_ai import conversion_material_admission as admission
+
+
+def source():
+    return {
+        "original_requirement": "Convert a carried material at a placed processor.",
+        "exact_source_record": {"kind": "registry", "purpose": "Material and output mapping"},
+        "source_execution_behaviors": [{"record": {"trigger": "Use placed processor"}}],
+        "source_registry_definitions": [],
+        "materialized_item_targets": [
+            {"id": "raw", "kind": "item"}, {"id": "processor", "kind": "block"},
+            {"id": "finished", "kind": "item"}],
+    }
+
+
+def row():
+    return {"kind": "crafting_recipe", "execution_owner": "runtime_action",
+            "ingredients": ["raw", "raw", "processor"],
+            "result": {"new_item_id": "record_entry", "role": "Data descriptor"},
+            "runtime_details": "Processor must be present"}
+
+
+def test_data_only_never_becomes_material(monkeypatch):
+    monkeypatch.setattr(admission, "generate_fixed_template_value",
+                        lambda *args, **kwargs: {"resource_role": "read_only_data"})
+    progress = {}
+    original = [row()]
+    assert admission.admit_runtime_material_rows(None, source(), original, progress=progress) == []
+    assert original == [row()]
+    monkeypatch.setattr(admission, "generate_fixed_template_value",
+                        lambda *a, **k: pytest.fail("receipt must replay"))
+    assert admission.admit_runtime_material_rows(None, source(), original, progress=progress) == []
+
+
+def test_nonconsumed_context_is_not_debited_and_descriptor_is_repaired(monkeypatch):
+    answers = iter([
+        {"resource_role": "material_transfer"},
+        {"0": {"inputs": ["consumed_item", "consumed_item", "nonconsumed_context"],
+               "output": "wrong_material"}},
+        {"0": {"result": "finished"}},
+        {"0": {"inputs": ["consumed_item", "consumed_item"], "output": "produced_item"}},
+    ])
+    monkeypatch.setattr(admission, "generate_fixed_template_value",
+                        lambda *args, **kwargs: next(answers))
+    original = [row()]
+    accepted = admission.admit_runtime_material_rows(None, source(), original)
+    assert accepted == [{**row(), "ingredients": ["raw", "raw"], "result": "finished"}]
+    assert original == [row()]
+    assert next(answers, None) is None
+
+
+def test_rejected_repair_is_not_published(monkeypatch):
+    answers = iter([
+        {"resource_role": "material_transfer"},
+        {"0": {"inputs": ["consumed_item", "consumed_item", "nonconsumed_context"],
+               "output": "wrong_material"}},
+        {"0": {"result": "finished"}},
+        {"0": {"inputs": ["consumed_item", "consumed_item"], "output": "wrong_material"}},
+    ])
+    monkeypatch.setattr(admission, "generate_fixed_template_value",
+                        lambda *args, **kwargs: next(answers))
+    progress = {}
+    with pytest.raises(ValueError, match="MATERIAL_TRANSFER_PORT_REPAIR_UNRESOLVED"):
+        admission.admit_runtime_material_rows(None, source(), [row()], progress=progress)
+    assert progress == {}

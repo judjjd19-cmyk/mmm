@@ -1,0 +1,211 @@
+"""Separate physical item transfers from data-only registries before freezing IDs.
+
+The model classifies only closed, host-addressed roles. The host removes
+nonconsumed context, repairs only invalid ports, and rechecks the repaired
+material graph before any Item registration or runtime row is published.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+
+from jsonschema import Draft202012Validator
+
+from .fixed_template_generation import generate_fixed_template_value
+from .token_budgeted_text import token_budgeted_array, token_budgeted_text
+
+
+def _digest(value):
+    return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                             separators=(",", ":")).encode()).hexdigest()
+
+
+def _infer(router, source, rows, schema, instruction, purpose):
+    result = generate_fixed_template_value(
+        router, "planner", (
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": json.dumps({
+                "source": source, "candidate_rows": rows,
+            }, ensure_ascii=False, sort_keys=True)},
+        ), response_schema=schema, enable_tools=False, description=purpose)
+    Draft202012Validator(schema).validate(result)
+    return result
+
+
+def _object(fields):
+    return {"type": "object", "properties": fields, "required": list(fields),
+            "additionalProperties": False}
+
+
+def _role_schema(rows):
+    fields = {}
+    for key, row in rows.items():
+        count = len(row["ingredients"])
+        fields[key] = _object({
+            "inputs": {"type": "array", "minItems": count, "maxItems": count,
+                       "items": {"type": "string", "enum": [
+                           "consumed_item", "nonconsumed_context", "wrong_material"]}},
+            "output": {"type": "string", "enum": ["produced_item", "wrong_material"]},
+        })
+    return _object(fields)
+
+
+def _roles(router, source, rows):
+    # Keep bounded structured responses for large tables; every host
+    # address is still covered exactly once.
+    from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+    schema = _role_schema(rows)
+    if len(rows) > 1 and effective_structured_output_token_ceiling(
+            schema, absolute_ceiling=None) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+        parts = list(rows.items())
+        middle = len(parts) // 2
+        return {**_roles(router, source, dict(parts[:middle])),
+                **_roles(router, source, dict(parts[middle:]))}
+    return _infer(router, source, rows, schema,
+        "Classify the actual role of every existing candidate material port "
+        "in this exact runtime transfer. consumed_item means the action takes "
+        "that physical inventory item in the stated quantity. A placed host, "
+        "station, tool retained after use, guard, registry entry, or read-only "
+        "context is not a consumed item. wrong_material means a different "
+        "physical item must occupy that port. produced_item means the action "
+        "actually creates that physical inventory item; a record descriptor, "
+        "logical recipe key, or data resource is not a produced item. Use the "
+        "original source and execution behavior, not the proposed item kind "
+        "alone. Classify every supplied position, including repetitions.",
+        "Adjudicate physical material ports before registration")
+
+
+def _item_ref(source):
+    targets = [row["id"] for row in source["materialized_item_targets"]]
+    identifier = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{1,63}$", "maxLength": 64}
+    new = _object({"new_item_id": identifier, "role": token_budgeted_text()})
+    vanilla = token_budgeted_text(
+        {"type": "string", "pattern": r"^minecraft:[a-z0-9_./-]+$"}, allow_pattern=True)
+    return {"anyOf": [*([{"type": "string", "enum": targets}] if targets else []),
+                      vanilla, new]}
+
+
+def _repair(router, source, rows, decisions):
+    fields = {}
+    refs = _item_ref(source)
+    for key, row in rows.items():
+        decision = decisions[key]
+        replacements = {
+            "input_" + str(i): token_budgeted_array(refs, min_items=1)
+            for i, role in enumerate(decision["inputs"]) if role == "wrong_material"
+        }
+        if decision["output"] == "wrong_material":
+            replacements["result"] = refs
+        if replacements:
+            fields[key] = _object(replacements)
+    if not fields:
+        return {}
+    # Repair only the rejected positions. No other row, quantity, data
+    # record, execution owner or approved port can be rewritten here.
+    from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+    def page(keys):
+        schema = _object({key: fields[key] for key in keys})
+        if len(keys) > 1 and effective_structured_output_token_ceiling(
+                schema, absolute_ceiling=None) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+            middle = len(keys) // 2
+            return {**page(keys[:middle]), **page(keys[middle:])}
+        return _infer(router, {**source, "rejected_port_roles": {
+                key: decisions[key] for key in keys}},
+            {key: rows[key] for key in keys}, schema,
+            "Replace ONLY the rejected ports with actual consumed or produced "
+            "physical inventory items. Use exact existing item IDs, or declare a "
+            "new concrete item only if the source really requires it. A data "
+            "record, placed machine, logical recipe identifier, state, or "
+            "nonconsumed tool cannot be the replacement material. Do not "
+            "replace a harvested item with a placed crop or resource block "
+            "unless the original transfer actually consumes that block item. "
+            "Preserve material quantities and the original distinct result.",
+            "Repair only rejected material ports")
+    return page(list(fields))
+
+
+def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoint=None):
+    """Return a validated, source-bound material collection without new side effects."""
+    kinds = {item["id"]: item["kind"] for item in source["materialized_item_targets"]}
+    # Existing simple, already-registered inventory item conversions have
+    # no additional physical-content admission question. A proposed new
+    # item or BlockItem in a runtime source with execution evidence does.
+    candidates = {
+        str(i): row for i, row in enumerate(rows)
+        if row.get("execution_owner") == "runtime_action"
+        and (source.get("source_execution_behaviors") or source.get("source_registry_definitions"))
+        and any(isinstance(port, dict) or (isinstance(port, str) and kinds.get(port) == "block")
+                for port in [row.get("result"), *(row.get("ingredients") or ())])
+    }
+    if not candidates:
+        return rows
+    identity = "material-role-admission-v1:" + _digest([source, candidates])
+    saved = (progress or {}).get(identity)
+    if saved is not None:
+        if not isinstance(saved, dict) or set(saved) != {"rows", "receipt_sha256"} or (
+                saved["receipt_sha256"] != _digest([source, candidates, saved["rows"]])):
+            raise ValueError("MATERIAL_ROLE_ADMISSION_CHECKPOINT_DRIFT")
+        return deepcopy(saved["rows"])
+
+    # A lookup of existing item identifiers is not itself an item transfer.
+    # Its exact source record remains in data_resources for the ordinary
+    # read-only data producer, not the item/recipe registration path.
+    scope = _infer(router, source, candidates,
+        _object({"resource_role": {"type": "string", "enum": [
+            "read_only_data", "material_transfer"]}}),
+        "Determine the execution role of this exact data resource, not the "
+        "whole feature. read_only_data means the record maps existing IDs, "
+        "configuration, eligibility, or lookup values without itself defining "
+        "ingredient-to-produced-item transfers. Such a record is not a recipe "
+        "even if other behaviors harvest or consume materials. material_transfer "
+        "means this record defines actual physical consumed-item to produced-item "
+        "mappings used by a runtime action. Use the original record and its "
+        "declared authority; do not infer a recipe from an item list.",
+        "Distinguish read-only data records from material-transfer resources")
+    if scope["resource_role"] == "read_only_data":
+        # Apply the resource-level role to all its runtime rows, including
+        # any rows that happened to use only pre-existing item IDs.
+        accepted = [deepcopy(row) for row in rows
+                    if row.get("execution_owner") != "runtime_action"]
+    else:
+        # Once a resource admits transfers, classify every runtime row in
+        # that same authority; context-only ports cannot survive as materials.
+        candidates_all = {str(i): row for i, row in enumerate(rows)
+                          if row.get("execution_owner") == "runtime_action"}
+        decisions = _roles(router, source, candidates_all)
+        repairs = _repair(router, source, candidates_all, decisions)
+        accepted = deepcopy(rows)
+        changed = {}
+        for key, row in candidates_all.items():
+            decision = decisions[key]
+            repair = repairs.get(key, {})
+            inputs = []
+            for i, (port, role) in enumerate(zip(row["ingredients"], decision["inputs"], strict=True)):
+                if role == "consumed_item":
+                    inputs.append(deepcopy(port))
+                elif role == "wrong_material":
+                    inputs.extend(deepcopy(repair["input_" + str(i)]))
+                # Nonconsumed context remains part of the source execution
+                # contract; it must never become an inventory debit.
+            if not inputs:
+                raise ValueError("MATERIAL_TRANSFER_HAS_NO_CONSUMED_ITEM")
+            output = deepcopy(repair.get("result", row["result"]))
+            new = {**row, "ingredients": inputs, "result": output}
+            accepted[int(key)] = new
+            if new != row:
+                changed[key] = new
+        if changed:
+            verified = _roles(router, source, changed)
+            if any(row["output"] != "produced_item" or
+                   any(role != "consumed_item" for role in row["inputs"])
+                   for row in verified.values()):
+                raise ValueError("MATERIAL_TRANSFER_PORT_REPAIR_UNRESOLVED")
+    receipt = {"rows": accepted, "receipt_sha256": _digest([source, candidates, accepted])}
+    if checkpoint is not None:
+        checkpoint(identity, receipt)
+    elif isinstance(progress, dict):
+        progress[identity] = receipt
+    return accepted
