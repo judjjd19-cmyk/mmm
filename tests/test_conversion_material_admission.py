@@ -85,3 +85,28 @@ def test_receipt_is_bound_to_all_rows_not_only_risky_ports(monkeypatch):
     assert admission.admit_runtime_material_rows(
         None, source(), [row(), modified], progress=progress) == [modified]
     assert len(calls) == 2
+
+
+
+def test_all_existing_item_mapping_still_requires_resource_authority(monkeypatch):
+    original = [{**row(), "ingredients": ["raw"], "result": "finished"}]
+    monkeypatch.setattr(admission, "generate_fixed_template_value",
+                        lambda *a, **k: {"resource_role": "read_only_data"})
+    assert admission.admit_runtime_material_rows(None, source(), original) == []
+
+
+def test_final_port_gate_checks_only_changed_rows_and_never_accepts_context(monkeypatch):
+    original = [("runtime_action", "crafting_recipe", ["raw"], "finished", ""),
+                ("runtime_action", "crafting_recipe", ["raw"], "finished", "other")]
+    changed = [("runtime_action", "crafting_recipe", ["processor"], "finished", ""),
+               original[1]]
+    seen = []
+    def roles(router, src, rows):
+        seen.append(rows)
+        return {"0": {"inputs": ["nonconsumed_context"], "output": "produced_item"}}
+    monkeypatch.setattr(admission, "_roles", roles)
+    admission.verify_changed_material_ports(None, source(), original, original)
+    assert seen == []
+    with pytest.raises(ValueError, match="FINAL_PORT_REPAIR_UNRESOLVED"):
+        admission.verify_changed_material_ports(None, source(), original, changed)
+    assert list(seen[0]) == ["0"]

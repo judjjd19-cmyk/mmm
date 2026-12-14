@@ -110,7 +110,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v11:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v12:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -209,7 +209,9 @@ def materialize_recipe_collection(
                 or candidate["kind"] not in {"crafting_recipe", "smelting_recipe"}
                 or not isinstance(candidate["runtime_details"], str)):
             raise ValueError("SOURCE_RECIPE_COLLECTION_FORMAT_INVALID")
-    from .conversion_material_admission import admit_runtime_material_rows
+    from .conversion_material_admission import (
+        admit_runtime_material_rows, verify_changed_material_ports,
+    )
     authored = admit_runtime_material_rows(
         router, source, authored, progress=progress, checkpoint=checkpoint)
     if required_recipe and not authored:
@@ -283,6 +285,15 @@ def materialize_recipe_collection(
         router, row, original_requirement, catalogue, resolved,
         registry_records=registry_records, execution_behaviors=execution_behaviors,
         progress=progress, checkpoint=checkpoint)
+    # Alias reconciliation and constructive reachability are not semantic
+    # authority to debit a different material. The final catalogue is supplied
+    # for just those rows changed after their initial material admission.
+    if execution_behaviors or registry_records:
+        final_source = {**source, "materialized_item_targets": [
+            {"id": name, **dict(item)} for name, item in sorted(catalogue.items())
+            if item.get("kind") in _RECIPE_ITEM_KINDS]}
+        verify_changed_material_ports(router, final_source, proposed, resolved,
+                                      progress=progress, checkpoint=checkpoint)
     recipes = []
     signatures = set()
     for owner, kind, ingredients, output, details in resolved:

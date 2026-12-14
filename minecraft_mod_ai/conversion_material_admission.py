@@ -12,13 +12,17 @@ import json
 
 from jsonschema import Draft202012Validator
 
-from .fixed_template_generation import generate_fixed_template_value
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
 
 def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                              separators=(",", ":")).encode()).hexdigest()
+
+
+def generate_fixed_template_value(*args, **kwargs):
+    from .fixed_template_generation import generate_fixed_template_value as generate
+    return generate(*args, **kwargs)
 
 
 def _infer(router, source, rows, schema, instruction, purpose):
@@ -98,10 +102,12 @@ def _repair(router, source, rows, decisions):
         }
         if decision["output"] == "wrong_material":
             replacements["result"] = refs
+        if row.get("runtime_details") and (
+                replacements or "nonconsumed_context" in decision["inputs"]):
+            # Remove obsolete transfer references while retaining the actual
+            # nonconsumed host as a guard/context in the source data.
+            replacements["runtime_details"] = token_budgeted_text({"type": "string"})
         if replacements:
-            # Repair references to rejected ports together with their replacement.
-            if row.get("runtime_details"):
-                replacements["runtime_details"] = token_budgeted_text({"type": "string"})
             fields[key] = _object(replacements)
     if not fields:
         return {}
@@ -135,20 +141,16 @@ def _repair(router, source, rows, decisions):
 
 def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoint=None):
     """Return a validated, source-bound material collection without new side effects."""
-    kinds = {item["id"]: item["kind"] for item in source["materialized_item_targets"]}
-    # Existing simple, already-registered inventory item conversions have
-    # no additional physical-content admission question. A proposed new
-    # item or BlockItem in a runtime source with execution evidence does.
-    candidates = {
-        str(i): row for i, row in enumerate(rows)
-        if row.get("execution_owner") == "runtime_action"
-        and (source.get("source_execution_behaviors") or source.get("source_registry_definitions"))
-        and any(isinstance(port, dict) or (isinstance(port, str) and kinds.get(port) == "block")
-                for port in [row.get("result"), *(row.get("ingredients") or ())])
-    }
+    # Registration as an Item or BlockItem proves only its Java type.
+    # Even an all-existing-item proposal needs the exact source resource to
+    # own a physical transfer; data-only registries must not become recipes.
+    candidates = {str(i): row for i, row in enumerate(rows)
+                  if row.get("execution_owner") == "runtime_action"
+                  and (source.get("source_execution_behaviors")
+                       or source.get("source_registry_definitions"))}
     if not candidates:
         return rows
-    identity = "material-role-admission-v2:" + _digest([source, rows])
+    identity = "material-role-admission-v3:" + _digest([source, rows])
     saved = (progress or {}).get(identity)
     if saved is not None:
         if not isinstance(saved, dict) or set(saved) != {"rows", "receipt_sha256"} or (
@@ -216,3 +218,40 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
     elif isinstance(progress, dict):
         progress[identity] = receipt
     return accepted
+
+
+
+def verify_changed_material_ports(router, source, before, after, *,
+                                  progress=None, checkpoint=None):
+    """Close identity/frontier repair's only remaining mutation boundary.
+
+    A material graph can establish reachability, not whether an inventory
+    debit implements the source. Verify only the rows that identity binding
+    or frontier repair actually changed. No accepted row is sampled again.
+    """
+    if len(before) != len(after):
+        raise ValueError("MATERIAL_TRANSFER_ROW_COUNT_DRIFT")
+    rows = {}
+    for i, (old, new) in enumerate(zip(before, after, strict=True)):
+        if new[0] != old[0] or new[1] != old[1]:
+            raise ValueError("MATERIAL_TRANSFER_OWNER_DRIFT")
+        if new[0] == "runtime_action" and new != old:
+            rows[str(i)] = {"execution_owner": new[0], "kind": new[1],
+                            "ingredients": new[2], "result": new[3],
+                            "runtime_details": new[4]}
+    if not rows:
+        return
+    key = "material-final-port-admission-v1:" + _digest([source, rows])
+    result = (progress or {}).get(key)
+    if result is None:
+        result = _roles(router, source, rows)
+    Draft202012Validator(_role_schema(rows)).validate(result)
+    if any(row["output"] != "produced_item" or
+           any(role != "consumed_item" for role in row["inputs"])
+           for row in result.values()):
+        raise ValueError("MATERIAL_TRANSFER_FINAL_PORT_REPAIR_UNRESOLVED")
+    if (progress or {}).get(key) is None:
+        if checkpoint is not None:
+            checkpoint(key, result)
+        elif isinstance(progress, dict):
+            progress[key] = result
