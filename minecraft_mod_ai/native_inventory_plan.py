@@ -410,7 +410,7 @@ def verify_inventory_handlers(source, plans, events, api, *, placed=()):
     if not plans:
         return
     import hashlib
-    from .java_region_parser import _parse, _text, _walk_named, class_body_token_identity
+    from .java_region_parser import _parse, _text, _walk_named
     from .placed_instance_dispatch import operation_body
     from .source_runtime_values import _reachable_handler_nodes
     raw, root = _parse(source)
@@ -451,7 +451,8 @@ def verify_inventory_handlers(source, plans, events, api, *, placed=()):
         guards=[]
         for i,n in enumerate(statements):
             name=_native_guard(raw,n,plan["state_owner"],set(names.values())|{"stageSelectedInventoryConsume", "stageInventoryGrantOrDrop", "stagePlayerEffects", "commitInventoryStage"})
-            if name: guards.append((i,name))
+            if name:
+                guards.append((i,name))
         expected=[("stageSelectedInventoryConsume" if op == "consume_inventory" and plan.get("slot_selection")
                    else _grant_method(plan) if op == "grant_inventory"
                    else names[op]) for op in plan["operations"]]+(

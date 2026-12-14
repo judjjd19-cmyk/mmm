@@ -5,6 +5,19 @@ def _recipe(result, ingredients, kind="crafting_recipe", owner="vanilla_recipe",
     return {"result": result, "ingredients": ingredients, "kind": kind,
             "execution_owner": owner, "runtime_details": details}
 
+
+def _port_roles(schema):
+    """Answer the host's per-recipe material port adjudication, if asked."""
+    counts = {
+        key: value["properties"]["inputs"]["minItems"]
+        for key, value in schema.items()
+        if str(key).isdigit() and "inputs" in value.get("properties", {})
+    }
+    if not counts:
+        return None
+    return {key: {"inputs": ["consumed_item"] * count, "output": "produced_item"}
+            for key, count in counts.items()}
+
 from minecraft_mod_ai.authored_content_contract import (
     CONTENT_CONCERN_MINIMUM_ENTITY_COUNT,
 )
@@ -271,6 +284,12 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     def choose(_router, role, messages, **kwargs):
         assert role == "planner"
         schema = kwargs["response_schema"]
+        if "resource_role" in schema["properties"]:
+            # Host-owned material admission precedes recipe inference.
+            return {"resource_role": "material_transfer"}
+        roles = _port_roles(schema["properties"])
+        if roles is not None:
+            return roles
         if "recipes" in schema["properties"]:
             return {"recipes": [_recipe("ingot", ["ore"])]}
         assert set(schema["properties"]["kind"]["enum"]) == {
@@ -304,7 +323,9 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     assert entities[selected[0]]["kind"] == "crafting_recipe"
     assert entities[selected[0]]["source_resource_record_index"] == 0
     assert len(evidence) == 1
-    assert len(progress) == 2
+    # Every model decision is checkpointed under its own identity: material
+    # admission, port roles, the typed kind and the concrete recipe rows.
+    assert len(progress) == 4
     # The original evidence and output are bound to one checkpoint. A re-run
     # never reclassifies from fresh prose or model randomness.
     replay = _materialize_authored_resource_definitions(
@@ -464,6 +485,11 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
 
     calls = []
     def author(_router, role, messages, **kwargs):
+        if "resource_role" in kwargs["response_schema"]["properties"]:
+            return {"resource_role": "material_transfer"}
+        roles = _port_roles(kwargs["response_schema"]["properties"])
+        if roles is not None:
+            return roles
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
         calls.append(kwargs["response_schema"])
@@ -534,6 +560,11 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     )
 
     def choose(_router, role, messages, **kwargs):
+        if "resource_role" in kwargs["response_schema"]["properties"]:
+            return {"resource_role": "material_transfer"}
+        roles = _port_roles(kwargs["response_schema"]["properties"])
+        if roles is not None:
+            return roles
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
         return {"recipes": [

@@ -2,20 +2,44 @@
 from minecraft_mod_ai.authored_content_contract import physical_instance_obligations
 
 
+def _canonical_section(section, records):
+    """Complete one worksheet section with the empty concerns it must declare."""
+    from minecraft_mod_ai.planning_detail_template import worksheet_section_schema
+
+    required = worksheet_section_schema(section)["properties"]["specification"]["required"]
+    specification = {
+        concern: list(records.get(concern, ()))
+        for concern in required
+        if concern != "inapplicable_concerns"
+    }
+    specification["inapplicable_concerns"] = []
+    return {"specification": specification, "constraint_evidence_refs": []}
+
+
 def test_physical_owner_records_are_scoped_and_preserve_exact_endpoints():
     records = [
         {"source_requirement_id": "factory", "trigger": "Player right-clicks a machine block",
-         "server_action": "Place a work item into the machine.", "client_feedback": ""},
+         "server_action": "Place a work item into the machine.",
+         "client_feedback": "The machine accepts the work item."},
         {"source_requirement_id": "factory", "trigger": "day transition fires automatically",
-         "server_action": "Advance each placed machine.", "client_feedback": ""},
+         "server_action": "Advance each placed machine.",
+         "client_feedback": "Each machine advances one work tick."},
         {"source_requirement_id": "other", "trigger": "Player right-clicks a stone block",
-         "server_action": "Read the ordinary block.", "client_feedback": ""},
+         "server_action": "Read the ordinary block.",
+         "client_feedback": "The block reports its ordinary state."},
     ]
-    sections = {"resources_and_ui": {"specification": {"interactions": records}},
-                "persistence": {"specification": {"stored_state": [
-                    {"source_requirement_id": "factory", "state": "work_ticks",
-                     "scope": "per placed machine"},
-                    {"source_requirement_id": "other", "state": "unrelated"}]}}}
+    stored_state = [
+        {"source_requirement_id": "factory", "state": "work_ticks",
+         "owner": "placed_machine", "scope": "per placed machine"},
+        {"source_requirement_id": "other", "state": "unrelated",
+         "owner": "world", "scope": "global"},
+    ]
+    sections = {
+        "resources_and_ui": _canonical_section(
+            "resources_and_ui", {"interactions": records}),
+        "persistence": _canonical_section(
+            "persistence", {"stored_state": stored_state}),
+    }
     obligations = physical_instance_obligations(sections, {"factory", "other"})
     assert list(obligations) == ["factory"]
     entry = obligations["factory"]
