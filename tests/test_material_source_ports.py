@@ -98,3 +98,19 @@ def test_native_inventory_producer_is_bound_to_same_registered_material(monkeypa
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
                         lambda *a, **kw: pytest.fail("Accepted material source must replay"))
     assert bind_source_inventory_ports(None, plan, candidates, result) == result
+
+
+def test_material_output_objects_are_host_resolved():
+    from minecraft_mod_ai.material_source_inventory import (
+        MATERIAL_ITEMS, material_value_inputs, bound_material_value, material_grant_value,
+    )
+    outputs = {"demo:raw": "a" * 64}
+    assert material_value_inputs({"prefix": "boolean run() {"})[0][0] == MATERIAL_ITEMS
+    expression = bound_material_value("makeStacks(" + MATERIAL_ITEMS + ")", outputs)
+    assert expression.count("makeStacks(") == 1
+    assert 'Identifier.parse("demo:raw")' in expression
+    assert "BuiltInRegistries.ITEM.getValue" in expression
+    assert 'Identifier.parse("demo:other")' not in expression
+    assert "makeStacks(" in material_grant_value(expression, outputs)
+    with pytest.raises(ValueError, match="COLLISION"):
+        material_value_inputs({"prefix": "boolean run(Object " + MATERIAL_ITEMS + ") {"})

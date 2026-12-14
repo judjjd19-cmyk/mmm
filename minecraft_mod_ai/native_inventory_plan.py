@@ -348,17 +348,26 @@ def render_inventory_stages(router, scoped, *, frame, backend, data_name):
                 frame=frame, java_type="int", purpose="Compute the exact positive quantity consumed from the original held item.")
             expression = owner + ".stageHeldConsume(" + hand[0] + ", " + value + ")"
         else:
-            value = backend.value(router, scoped, data_name=data_name + "_" + op,
-                frame=frame, java_type="java.util.List<net.minecraft.world.item.ItemStack>",
-                purpose=("Compute the exact original required input item stacks, with positive counts."
-                         if op == "consume_inventory" else
-                         "Compute the exact original output item stacks, with positive counts. "
-                         + ("The authoritative registered material output identities are "
-                            + json.dumps(sorted(plan["material_outputs"]))
-                            if plan.get("material_outputs") else "")))
             if op == "grant_inventory" and plan.get("material_outputs"):
-                from .material_source_inventory import material_grant_value
-                value = material_grant_value(value, plan["material_outputs"])
+                from .material_source_inventory import (
+                    MATERIAL_ITEMS, STACK_LIST, bound_material_value,
+                    material_value_inputs, require_material_value_input, material_grant_value,
+                )
+                outputs = plan["material_outputs"]
+                value = backend.value(router, scoped, data_name=data_name + "_" + op,
+                    frame=frame, java_type=STACK_LIST, extra=material_value_inputs(frame),
+                    purpose=("Compute the exact original output stacks, positive counts and "
+                             "metadata. Use the actual registered Item objects supplied by "
+                             + MATERIAL_ITEMS + " for the material output. Its exact keys are "
+                             + json.dumps(sorted(outputs)) + ". Preserve actual other byproducts."),
+                    validate=require_material_value_input)
+                value = material_grant_value(bound_material_value(value, outputs), outputs)
+            else:
+                value = backend.value(router, scoped, data_name=data_name + "_" + op,
+                    frame=frame, java_type="java.util.List<net.minecraft.world.item.ItemStack>",
+                    purpose=("Compute the exact original required input item stacks, with positive counts."
+                             if op == "consume_inventory" else
+                             "Compute the exact original output item stacks, with positive counts."))
             selection = plan.get("slot_selection") if op == "consume_inventory" else None
             if selection:
                 index = selection["parameter_index"]

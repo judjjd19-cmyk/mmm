@@ -91,6 +91,40 @@ def bind_source_inventory_ports(router, plan, candidates, receipts):
     return result
 
 
+MATERIAL_ITEMS = "__mmmRegisteredMaterialItems"
+MATERIAL_ITEM_MAP = "java.util.Map<java.lang.String, net.minecraft.world.item.Item>"
+STACK_LIST = "java.util.List<net.minecraft.world.item.ItemStack>"
+
+
+def material_value_inputs(frame):
+    # The typed value compiler receives actual Item objects under a
+    # host-owned argument, not a second registry-identity authoring task.
+    import re
+    if re.search(r"\b" + MATERIAL_ITEMS + r"\b", frame.get("prefix", "")):
+        raise ValueError("NATIVE_MATERIAL_VALUE_INPUT_COLLISION")
+    return [(MATERIAL_ITEMS, MATERIAL_ITEM_MAP)]
+
+
+def require_material_value_input(expression):
+    from .java_region_parser import _parse, _text, _walk_named
+    raw, root = _parse("class Probe { Object value() { return " + expression + "; } }")
+    if not any(node.type == "identifier" and _text(raw, node) == MATERIAL_ITEMS
+               for node in _walk_named(root)):
+        raise ValueError("NATIVE_MATERIAL_VALUE_INPUT_REQUIRED")
+
+
+def bound_material_value(expression, outputs):
+    """The host, not the model, resolves the exact registered Item objects."""
+    entries = ", ".join(
+        "java.util.Map.entry(" + json.dumps(item) + ", "
+        "net.minecraft.core.registries.BuiltInRegistries.ITEM.getValue("
+        "net.minecraft.resources.Identifier.parse(" + json.dumps(item) + ")))"
+        for item in sorted(outputs))
+    return ("((java.util.function.Function<" + MATERIAL_ITEM_MAP + ", " + STACK_LIST + ">) ("
+            + MATERIAL_ITEMS + " -> " + expression + ")).apply(java.util.Map.ofEntries("
+            + entries + "))")
+
+
 def material_grant_value(expression, outputs):
     """Preserve actual stack count/metadata, but forbid substituting the material.
 
