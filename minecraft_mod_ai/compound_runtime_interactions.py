@@ -38,14 +38,18 @@ _WORLD_TICKS = frozenset({
 })
 
 
+def _tick_clock_unit(text):
+    if _DAILY_TICK.match(text):
+        return "day"
+    return "tick" if _REPEATED_TICK.match(text) else None
+
+
 def clock_unit(trigger):
     text = str(trigger or "")
     match = _CLOCK.match(text)
     if match:
         return match["unit"].casefold()
-    if _DAILY_TICK.match(text):
-        return "day"
-    return "tick" if _REPEATED_TICK.match(text) else None
+    return _tick_clock_unit(text)
 
 
 def sampled_clock_trigger(trigger):
@@ -174,6 +178,21 @@ def _native_action_parts(row):
             for part, effect in zip(parts, effects, strict=True)]
 
 
+def _project_native_effects(part):
+    result = []
+    from .source_activation_boundaries import embedded_native_slices
+    action = part["server_action"]
+    intent = action.get("intent", "") if isinstance(action, Mapping) else action
+    slices = embedded_native_slices(intent, occurrence_family, clock_unit)
+    if slices is None:
+        return list(_project_feedback(part))
+    for activation, effect in slices:
+        projected = _project(part, activation or part["trigger"], effect,
+                             feedback=part.get("client_feedback", "") if activation is None else "")
+        result.extend(_project_feedback(projected))
+    return result
+
+
 def project_runtime_interaction(row):
     action = row.get("server_action")
     if (not occurrence_family(row) or "source_interaction_partition" in row
@@ -185,17 +204,7 @@ def project_runtime_interaction(row):
     for item in clock_parts:
         native_parts = _native_action_parts(item)
         for part in native_parts or [item]:
-            from .source_activation_boundaries import embedded_native_slices
-            action = part["server_action"]
-            intent = action.get("intent", "") if isinstance(action, Mapping) else action
-            slices = embedded_native_slices(intent, occurrence_family, clock_unit)
-            if slices is None:
-                result.extend(_project_feedback(part))
-                continue
-            for activation, effect in slices:
-                projected = _project(part, activation or part["trigger"], effect,
-                                     feedback=part.get("client_feedback", "") if activation is None else "")
-                result.extend(_project_feedback(projected))
+            result.extend(_project_native_effects(part))
     return result
 
 
