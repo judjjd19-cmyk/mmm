@@ -110,3 +110,28 @@ def test_final_port_gate_checks_only_changed_rows_and_never_accepts_context(monk
     with pytest.raises(ValueError, match="FINAL_PORT_REPAIR_UNRESOLVED"):
         admission.verify_changed_material_ports(None, source(), original, changed)
     assert list(seen[0]) == ["0"]
+
+
+
+def test_ambiguous_data_resource_cannot_publish_native_recipe_either(monkeypatch):
+    native = {"kind": "crafting_recipe", "execution_owner": "vanilla_recipe",
+              "ingredients": ["raw"], "result": "finished", "runtime_details": ""}
+    data_source = {**source(), "source_execution_behaviors": [],
+                   "source_registry_definitions": []}
+    calls = []
+    def answer(*args, **kwargs):
+        calls.append(1)
+        return {"resource_role": "read_only_data"}
+    monkeypatch.setattr(admission, "generate_fixed_template_value", answer)
+    progress = {}
+    assert admission.admit_runtime_material_rows(
+        None, data_source, [native], progress=progress) == [native]
+    assert not calls
+    assert admission.admit_runtime_material_rows(
+        None, data_source, [native], progress=progress,
+        require_resource_authority=True) == []
+    assert len(calls) == 1
+    assert admission.admit_runtime_material_rows(
+        None, data_source, [native], progress=progress,
+        require_resource_authority=True) == []
+    assert len(calls) == 1

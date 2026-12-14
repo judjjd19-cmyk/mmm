@@ -139,22 +139,26 @@ def _repair(router, source, rows, decisions):
     return page(list(fields))
 
 
-def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoint=None):
+def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoint=None,
+                                require_resource_authority=False):
     """Return a validated, source-bound material collection without new side effects."""
     # Registration as an Item or BlockItem proves only its Java type.
     # Even an all-existing-item proposal needs the exact source resource to
     # own a physical transfer; data-only registries must not become recipes.
     candidates = {str(i): row for i, row in enumerate(rows)
-                  if row.get("execution_owner") == "runtime_action"
-                  and (source.get("source_execution_behaviors")
-                       or source.get("source_registry_definitions"))}
+                  if require_resource_authority
+                  or (row.get("execution_owner") == "runtime_action"
+                      and (source.get("source_execution_behaviors")
+                           or source.get("source_registry_definitions")))}
     if not candidates:
         return rows
-    identity = "material-role-admission-v3:" + _digest([source, rows])
+    identity = "material-role-admission-v4:" + _digest(
+        [source, rows, require_resource_authority])
     saved = (progress or {}).get(identity)
     if saved is not None:
         if not isinstance(saved, dict) or set(saved) != {"rows", "receipt_sha256"} or (
-                saved["receipt_sha256"] != _digest([source, rows, saved["rows"]])):
+                saved["receipt_sha256"] != _digest(
+                    [source, rows, require_resource_authority, saved["rows"]])):
             raise ValueError("MATERIAL_ROLE_ADMISSION_CHECKPOINT_DRIFT")
         return deepcopy(saved["rows"])
 
@@ -176,13 +180,17 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
     if scope["resource_role"] == "read_only_data":
         # Apply the resource-level role to all its runtime rows, including
         # any rows that happened to use only pre-existing item IDs.
-        accepted = [deepcopy(row) for row in rows
-                    if row.get("execution_owner") != "runtime_action"]
+        # An ambiguous source adjudicated as data-only has NO authority
+        # to create a vanilla recipe either. Legacy explicit recipe calls
+        # retain their separately declared native artifacts.
+        accepted = [] if require_resource_authority else [
+            deepcopy(row) for row in rows if row.get("execution_owner") != "runtime_action"]
     else:
         # Once a resource admits transfers, classify every runtime row in
         # that same authority; context-only ports cannot survive as materials.
         candidates_all = {str(i): row for i, row in enumerate(rows)
-                          if row.get("execution_owner") == "runtime_action"}
+                          if require_resource_authority
+                          or row.get("execution_owner") == "runtime_action"}
         decisions = _roles(router, source, candidates_all)
         repairs = _repair(router, source, candidates_all, decisions)
         accepted = deepcopy(rows)
@@ -212,7 +220,8 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
                    any(role != "consumed_item" for role in row["inputs"])
                    for row in verified.values()):
                 raise ValueError("MATERIAL_TRANSFER_PORT_REPAIR_UNRESOLVED")
-    receipt = {"rows": accepted, "receipt_sha256": _digest([source, rows, accepted])}
+    receipt = {"rows": accepted, "receipt_sha256": _digest(
+        [source, rows, require_resource_authority, accepted])}
     if checkpoint is not None:
         checkpoint(identity, receipt)
     elif isinstance(progress, dict):

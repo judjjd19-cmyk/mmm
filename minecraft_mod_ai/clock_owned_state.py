@@ -169,9 +169,10 @@ def _world_clock_candidate_evidence(sections, variable):
 
 
 def _world_witness_valid(evidence, original, ref):
+    if not isinstance(ref, str):
+        return False
     record = evidence.get("records", {}).get(ref)
-    return (isinstance(ref, str)
-            and re.fullmatch(r"persistence\.(?:stored_state|load_behavior)\[\d+\]", ref)
+    return (re.fullmatch(r"persistence\.(?:stored_state|load_behavior)\[\d+\]", ref)
             and isinstance(record, Mapping) and bool(record.get("source_requirement_id"))
             and bool(re.search(_name_pattern(original["name"]),
                                json.dumps(record, ensure_ascii=False))))
@@ -532,10 +533,13 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
         if not requirements or {r.get("requirement_id") for r in requirements} != owner_ids:
             continue
         abi = inspected_clock_abi(inventory)
-        if abi is None:
+        if abi is None and (inventory is None or not world_candidate):
             if inventory is None:
                 continue
             raise ValueError("CLOCK_STATE_INSPECTED_ABI_REQUIRED: " + name)
+        # The new world candidate ledger is not proof that clock lowering
+        # is needed. Do not reject an unrelated/manual world enum merely
+        # because the target has no inspected clock ABI.
         schema = {"type": "object", "properties": {
             "resolution": {"type": "string", "enum": ["clock_owned", "keep_existing"]},
             "phase_days": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 10000},
@@ -583,6 +587,8 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
         Draft202012Validator(schema).validate(answer)
         if answer["resolution"] != "clock_owned":
             continue
+        if abi is None:
+            raise ValueError("CLOCK_STATE_INSPECTED_ABI_REQUIRED: " + name)
         original = deepcopy(variable)
         policy = {"schema": SCHEMA, "original_variable": original, "values": list(values),
                   "phase_days": list(answer["phase_days"]), "clock_abi": abi,

@@ -373,6 +373,7 @@ def _materialize_authored_resource_definitions(
                     runtime_only=runtime_owned or kind == "runtime_conversion",
                     execution_behaviors=execution_behaviors,
                     registry_records=registry_records,
+                    require_resource_authority=explicit_kind is None,
                     required_recipe=resource_definition_kind_for_data_resource(
                         str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
                 entity_id = recipe["entity_id"]

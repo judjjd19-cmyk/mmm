@@ -87,7 +87,7 @@ def materialize_recipe_collection(
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
     runtime_conversions=None, required_recipe=False, runtime_only=False,
-    execution_behaviors=(), registry_records=(),
+    execution_behaviors=(), registry_records=(), require_resource_authority=False,
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -110,7 +110,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v12:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v13:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -213,7 +213,8 @@ def materialize_recipe_collection(
         admit_runtime_material_rows, verify_changed_material_ports,
     )
     authored = admit_runtime_material_rows(
-        router, source, authored, progress=progress, checkpoint=checkpoint)
+        router, source, authored, progress=progress, checkpoint=checkpoint,
+        require_resource_authority=require_resource_authority)
     if required_recipe and not authored:
         raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
     pending_items = {}
