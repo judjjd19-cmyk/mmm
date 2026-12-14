@@ -135,3 +135,11 @@ def test_sole_producer_projects_consumer_drafts_to_read_only_without_losing_othe
     assert projected.request_scope["clock_consumer_projections"]["consumer"]["phase"]["original_write_refs"] == ["phase", "world.phase"]
     assert clock.bind_clock_behavior_consumers(projected) == projected
     assert plan.request_scope["behavior_requirements"][0] == row
+
+
+def test_server_producer_aliases_are_exact_and_do_not_create_player_state():
+    from minecraft_mod_ai.source_phase_authority import KIND
+    policy = {"original_variable": {"name": "phase", "owner": "server"},
+              "evidence": {"kind": KIND}}
+    assert clock._policy_aliases(policy) == {
+        "phase", "server.phase", "server:phase", "world.phase", "world:phase"}

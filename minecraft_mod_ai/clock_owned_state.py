@@ -274,6 +274,18 @@ def _aliases(variable):
     return {name, owner + "." + name, owner + ":" + name, "server." + name, "server:" + name}
 
 
+def _policy_aliases(policy):
+    from .source_phase_authority import KIND
+    original = policy["original_variable"]
+    aliases = _aliases(original)
+    if policy["evidence"].get("kind") == KIND:
+        # A reviewed save-wide clock is independent of a dimension/player
+        # receiver. The world/server-qualified forms name the SAME scalar.
+        name = original["name"]
+        aliases.update({"world." + name, "world:" + name})
+    return aliases
+
+
 def _mutations(sections, variable, *, allow_context_alias=False):
     """Identify only safe-to-adjudicate finite cycles and self-copies.
 
@@ -358,7 +370,7 @@ def alias_is_valid(reference, binding, variables):
     evidence = policy.get("evidence")
     from .source_phase_authority import KIND, valid_witness
     if isinstance(evidence, dict) and evidence.get("kind") == KIND:
-        return (reference in {original["owner"] + "." + name, original["owner"] + ":" + name}
+        return (reference in _policy_aliases(policy) - {name, "server." + name, "server:" + name}
                 and policy.get("evidence_sha256") == _digest(evidence)
                 and valid_witness(evidence, policy.get("producer_witness_ref")))
     if isinstance(evidence, dict) and evidence.get("kind") == "world_clock_source_candidate":
@@ -378,11 +390,8 @@ def alias_is_valid(reference, binding, variables):
 def _restore_aliases(scope, policies):
     bindings = scope.setdefault("behavior_state_bindings", {})
     for name, policy in policies.items():
-        original = policy["original_variable"]
-        if original["owner"] == "server":
-            continue
-        for separator in (".", ":"):
-            reference = original["owner"] + separator + name
+        references = _policy_aliases(policy) - {name, "server." + name, "server:" + name}
+        for reference in sorted(references):
             old = bindings.get(reference)
             if old is not None and old.get("state_name") != name:
                 raise ValueError("CLOCK_STATE_ALIAS_OWNER_CONFLICT: " + reference)
@@ -395,7 +404,7 @@ def validate_clock_state_writers(plan):
     policies = plan.request_scope.get(KEY, {})
     validate_policies(policies, plan.structured_sections)
     for name, policy in policies.items():
-        aliases = _aliases(policy["original_variable"])
+        aliases = _policy_aliases(policy)
         if _typed_mentions(plan.typed_plan_ir, aliases):
             raise ValueError("CLOCK_STATE_UNRECONCILED_TYPED_ACCESS: " + name)
         for row in plan.request_scope.get("behavior_requirements", ()):
@@ -456,7 +465,7 @@ def bind_clock_behavior_consumers(plan):
     read_projections = deepcopy(scope.get("clock_consumer_projections", {}))
     for row in scope.get("behavior_requirements", ()):
         for name, policy in policies.items():
-            aliases = _aliases(policy["original_variable"])
+            aliases = _policy_aliases(policy)
             writes = aliases.intersection((*row.get("state_writes", ()),
                                            *row.get("runtime_state_writes", ())))
             approved_boundary = _approved_clock_writer(row, policy["evidence"])
