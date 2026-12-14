@@ -49,6 +49,7 @@ def test_recipe_producer_rewrites_ports_before_publication(monkeypatch):
     def author(router, role, messages, **kwargs):
         import json
         schema = kwargs["response_schema"]["properties"]
+        calls.append(frozenset(schema))
         if "resource_role" in schema:
             # Host-owned material admission precedes registry port mapping.
             return {"resource_role": "material_transfer"}
@@ -57,7 +58,6 @@ def test_recipe_producer_rewrites_ports_before_publication(monkeypatch):
             return {"0": {"inputs": ["consumed_item", "consumed_item"],
                           "output": "produced_item"}}
         context = json.loads(messages[-1]["content"])
-        calls.append(context)
         if "recipes" in schema:
             assert context["source_registry_definitions"] == registry
             return {"recipes": [{"execution_owner": "runtime_action", "kind": "crafting_recipe",
@@ -78,8 +78,13 @@ def test_recipe_producer_rewrites_ports_before_publication(monkeypatch):
     assert transfers["0"][0]["result"] == "meal"
     assert transfers["0"][0]["ingredients"] == ["minecraft:wheat", "minecraft:wheat"]
     assert "Baked wheat meal" in rows["meal"]["implementation_obligations"]
-    first_calls = len(calls)
+    assert len(calls) == 4
+    assert sum("resource_role" in fields for fields in calls) == 1
+    assert sum("0" in fields for fields in calls) == 1
+    assert sum("recipes" in fields for fields in calls) == 1
+    assert sum("bread" in fields for fields in calls) == 1
+    first_calls = tuple(calls)
     replay = {}
     assert run(original, replay) == []
     assert replay == transfers
-    assert len(calls) == first_calls
+    assert tuple(calls) == first_calls
