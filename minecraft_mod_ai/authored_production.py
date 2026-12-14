@@ -1251,6 +1251,8 @@ def compile_authored_design(
         plan = recover_source_ui_behavior_scope(router, plan, package=base.spec.package_name)
         plan = restore_source_draft_remainders(plan)
         plan = replace(plan, request_scope=bind_behavior_scope(plan.request_scope, router))
+        from .clock_owned_state import bind_clock_behavior_consumers
+        plan = bind_clock_behavior_consumers(plan)
         plan = restore_source_draft_remainders(plan)
         assert_source_draft_owners(plan.structured_sections, plan.request_scope,
                                    plan.content_design.get("_request_runtime_owners", ()))
@@ -1274,6 +1276,7 @@ def compile_authored_design(
         # deferred worksheet state obligations only after the approved
         # native/UI occurrence owners have been materialized.
         with_ui = bind_source_draft_accesses(with_ui, router)
+        with_ui = bind_clock_behavior_consumers(with_ui)
         if with_ui is not plan:
             plan = reconcile_behavior_state(router, with_ui)
         from .block_state_identity import reconcile_block_state_identity

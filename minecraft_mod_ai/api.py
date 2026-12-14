@@ -383,6 +383,12 @@ def _production_proposal(
         stale_relations = isinstance(authored, dict) and needs_relation_audit(authored.get("content_design"))
         from .runtime_material_contract import needs_material_reauthoring
         stale_materials = isinstance(authored, dict) and needs_material_reauthoring(authored.get("content_design"))
+        from .source_phase_authority import needs_source_review
+        from .state_source_draft_repair import has_predicate_context_write_conflict
+        stale_state_authority = isinstance(authored, dict) and (
+            has_predicate_context_write_conflict(authored.get("structured_sections") or {})
+            or needs_source_review(authored.get("structured_sections") or {},
+                                   authored.get("request_scope") or {}))
         from .source_ui_actions import native_interactions, action_record_identity
         native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
         native_ids = {action_record_identity(record) for record in native_records}
@@ -399,6 +405,7 @@ def _production_proposal(
             "RECOVERY_ROUTE_PRESENTATION_OWNERS": needs_behavior_side_authoring(authored),
             "RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state": stale_relations,
             "RECOVERY_RECOMPILE_STALE_MATERIALS: preserve authored worksheet": stale_materials,
+            "RECOVERY_RECOMPILE_STATE_PRODUCER_AUTHORITY": stale_state_authority,
             "RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan": stale_remainders,
             "RECOVERY_RECOMPILE_NATIVE_INTERACTION_OWNERS": stale_native,
             "RECOVERY_REVIEW_ORIGINAL_REQUEST_SCOPE": needs_saved_scope_review(authored, proposal.requested_prompt),

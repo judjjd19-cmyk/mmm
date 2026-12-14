@@ -252,6 +252,15 @@ class CompleteGameDesignPlanner:
         )
         if structured_sections != before_actions:
             prior_content_design.pop("_request_runtime_owners", None)
+        # State producer authority precedes content, typed actions and
+        # behavior generation. All three consume the same canonical state.
+        from .clock_owned_state import bind_clock_owned_state
+        phase_input = replace(plan, structured_sections=structured_sections,
+                              request_scope=request_scope, typed_plan_ir={})
+        phase_plan = bind_clock_owned_state(
+            self.router, phase_input, getattr(target_adapter, "minecraft_version", ""),
+            resolve_source_candidates=True)
+        structured_sections, request_scope = phase_plan.structured_sections, phase_plan.request_scope
         from .source_ui_planning import production_ui_capabilities
         capability_contracts = production_ui_capabilities(
             capability_contracts, structured_sections, request_scope)
@@ -533,6 +542,18 @@ class CompleteGameDesignPlanner:
         # target feasibility gate before spending model tokens on typed
         # production. A missing/unbound target is handled at target binding.
         bound_adapter = self._production_target_adapter()
+        from .source_phase_authority import needs_source_review, invalidate_behavior_projection
+        from .state_source_draft_repair import (
+            has_predicate_context_write_conflict, repair_source_state_drafts,
+        )
+        if (getattr(bound_adapter, "minecraft_version", "") == "26.2"
+                and needs_source_review(plan.structured_sections, plan.request_scope)):
+            plan = invalidate_behavior_projection(plan)
+            print("PLAN_TYPED_IR_INVALIDATED: bind source state producer before consumers", flush=True)
+        if has_predicate_context_write_conflict(plan.structured_sections):
+            repaired = repair_source_state_drafts(plan.structured_sections, plan.request_scope)
+            if repaired != plan.structured_sections:
+                plan = invalidate_behavior_projection(replace(plan, structured_sections=repaired))
         if bound_adapter is not None:
             from .production_backend_preflight import (
                 assert_resource_content_target_viable,
