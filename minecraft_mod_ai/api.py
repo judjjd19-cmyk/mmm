@@ -355,6 +355,31 @@ def _bound_platform_for_preflight(
     return None
 
 
+def _clear_active_production_checkpoint(session: "CompleteModAISession") -> Any | None:
+    """Clear the planner checkpoint a build must not resume from.
+
+    A session assembled without a planner (archive replay or a test double)
+    owns no production checkpoint to clear.
+    """
+    planner = getattr(session, "planner", None)
+    if planner is not None:
+        planner.active_production_checkpoint = None
+    return planner
+
+
+def _has_stale_native_interaction_owners(authored):
+    from .source_ui_actions import native_interactions, action_record_identity
+    native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
+    native_ids = {action_record_identity(record) for record in native_records}
+    saved_ui = (authored or {}).get("request_scope", {}).get("source_ui_behavior_plan", {}) if isinstance(authored, dict) else {}
+    saved_ir = (authored or {}).get("typed_plan_ir", {}) if isinstance(authored, dict) else {}
+    return bool(native_ids and (
+        any("occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
+            for key in native_ids)
+        or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
+               for binding in saved_ir.get("event_bindings", ()))))
+
+
 def _production_proposal(
     session: "CompleteModAISession",
     proposal: CompleteProposal | AuthoredPlan,
@@ -386,24 +411,22 @@ def _production_proposal(
         from .source_phase_authority import needs_source_review
         from .state_source_draft_repair import has_predicate_context_write_conflict
         from .source_interaction_partition import needs_exact_interaction_partition
+        # An archived snapshot may predate the base proposal binding; the
+        # independent-occurrence scope below is only claimed for 26.2 targets.
+        base = getattr(proposal, "base_proposal", None)
+        target_platform = getattr(getattr(base, "spec", None), "platform", None)
+        independent_occurrence_scope = (
+            getattr(target_platform, "minecraft_version", "") == "26.2"
+        )
         stale_interactions = (isinstance(authored, dict)
-                              and proposal.base_proposal.spec.platform.minecraft_version == "26.2"
+                              and independent_occurrence_scope
                               and needs_exact_interaction_partition(authored.get("structured_sections") or {}))
         stale_state_authority = isinstance(authored, dict) and (
             has_predicate_context_write_conflict(authored.get("structured_sections") or {})
-            or (proposal.base_proposal.spec.platform.minecraft_version == "26.2"
+            or (independent_occurrence_scope
                 and needs_source_review(authored.get("structured_sections") or {},
                                         authored.get("request_scope") or {})))
-        from .source_ui_actions import native_interactions, action_record_identity
-        native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
-        native_ids = {action_record_identity(record) for record in native_records}
-        saved_ui = (authored or {}).get("request_scope", {}).get("source_ui_behavior_plan", {}) if isinstance(authored, dict) else {}
-        saved_ir = (authored or {}).get("typed_plan_ir", {}) if isinstance(authored, dict) else {}
-        stale_native = bool(native_ids and (
-            any("occurrence" not in saved_ui.get(key, {}) or "event" in saved_ui.get(key, {})
-                for key in native_ids)
-            or any((binding.get("config", {}).get("action") or {}).get("id") in native_ids
-                   for binding in saved_ir.get("event_bindings", ()))))
+        stale_native = _has_stale_native_interaction_owners(authored)
         from .request_scope_coverage import needs_saved_scope_review
         from .source_behavior_presentation import needs_behavior_side_authoring
         reasons = {
@@ -880,7 +903,7 @@ class CompleteModAISession:
         # Preflight can fail before execute() resets the active run scope.
         # Never download a previous build's JAR as the current run's output.
         self.orchestrator._active_run_root = None
-        self.planner.active_production_checkpoint = None
+        planner = _clear_active_production_checkpoint(self)
         from .colab_run_modes import production_execution_snapshot, production_input_snapshot
 
         input_snapshot = production_input_snapshot(self.output_root)
@@ -938,7 +961,7 @@ class CompleteModAISession:
 
             from .prepared_plan_snapshot import prepared_plan_snapshot
             from .production_completion_recovery import recovered_planner_completions
-            recovery_archive = getattr(self.planner, "production_recovery_archive", None)
+            recovery_archive = getattr(planner, "production_recovery_archive", None)
             with (
                 prepared_plan_snapshot(lambda accepted: _save_build_proposal(prepared_snapshot, accepted)),
                 recovered_planner_completions(recovery_archive, proposal),

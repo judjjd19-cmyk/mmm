@@ -2,6 +2,8 @@ name: Cumulative Regression Guard
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -103,9 +105,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          PARENT_SHA="$(git rev-parse HEAD^)"
+          PARENT_SHA="${PR_BASE_SHA:-$(git rev-parse HEAD^)}"
           LAST_GOOD_SHA=""
           for WORKFLOW in cumulative-regression-guard.yml main-ci.yml; do
             while IFS= read -r CANDIDATE; do

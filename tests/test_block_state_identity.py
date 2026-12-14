@@ -7,7 +7,7 @@ import pytest
 from minecraft_mod_ai.authored_plan import AuthoredPlan
 from minecraft_mod_ai.block_state_identity import (
     candidate_groups, reconcile_block_state_identity, validate_block_state_identity,
-    restore_block_state_alias_bindings, KEY,
+    restore_block_state_alias_bindings,
 )
 
 

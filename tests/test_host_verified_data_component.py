@@ -1,5 +1,4 @@
 """A scalar component is a registered typed object, never its string ID."""
-import copy
 import json
 import pytest
 

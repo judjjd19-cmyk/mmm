@@ -11,15 +11,11 @@ from itertools import product
 from types import SimpleNamespace
 
 import pytest
-from jsonschema import Draft202012Validator
 
 from minecraft_mod_ai.content_relation_adjudication import (
     _select_physical_host_set, adjudicate_relation_graph,
 )
 from minecraft_mod_ai.model_router import ModelRouter
-from minecraft_mod_ai.model_output_atomicity_contract import (
-    assert_atomic_model_schema, effective_model_transport_schema,
-)
 from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 from minecraft_mod_ai.planner_checkpoint import PlannerCheckpoint, PLANNING_ARCHIVE_MEMBER
 
@@ -111,7 +107,8 @@ def test_empty_selection_requires_separate_evidence_and_unresolved_is_not_cached
     names = ("a", "b")
     no_hosts = {"blocks": dict.fromkeys(names, False), "witness": "w"}
     stored = {}
-    checkpoint = lambda k, v: stored.update({k: v})
+    def checkpoint(k, v):
+        return stored.update({k: v})
     failed = JournalRouter([no_hosts, {"disposition": "unresolved", "witness": "w"}])
     with pytest.raises(ValueError, match="BLOCK_ENTITY_HOST_SET_UNRESOLVED"):
         invoke(failed, names, checkpoint=checkpoint)

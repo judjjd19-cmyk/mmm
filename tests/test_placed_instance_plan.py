@@ -4,12 +4,11 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
-from jsonschema.exceptions import ValidationError
 
 from minecraft_mod_ai.authored_plan import AuthoredPlan
 from minecraft_mod_ai.block_instance_sampling_plan import bind_sampling_plan
 from minecraft_mod_ai.placed_instance_plan import (
-    bind_placed_instance_state, feature_placed_bindings, placed_fields, KEY,
+    bind_placed_instance_state, feature_placed_bindings, placed_fields,
 )
 
 

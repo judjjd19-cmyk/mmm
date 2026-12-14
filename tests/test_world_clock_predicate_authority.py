@@ -1,6 +1,5 @@
 """Counterexamples derived from archived worksheet type and owner conflicts."""
 from copy import deepcopy
-from types import SimpleNamespace
 
 import pytest
 
