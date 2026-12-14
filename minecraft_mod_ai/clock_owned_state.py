@@ -146,7 +146,51 @@ def _missing_producer_evidence(sections, variable):
     return {"kind": "missing_server_state_producer", "records": records}
 
 
+def _world_clock_candidate_evidence(sections, variable):
+    """Collect exact named persistence clauses for a world-owned finite value.
+
+    This is only a candidate ledger. World scope is not automatically save
+    scope: the closed producer review must distinguish one save-wide clock
+    from dimension-local, manual, random and other legitimate producers.
+    No gameplay-name vocabulary or English sentence template owns the route.
+    """
+    if variable.get("owner") != "world" or not _finite_values(variable):
+        return None
+    pattern = _name_pattern(variable["name"])
+    records = {}
+    for concern in ("stored_state", "load_behavior"):
+        for i, row in enumerate(_persistence_rows(sections, concern)):
+            if (isinstance(row, Mapping) and row.get("source_requirement_id")
+                    and re.search(pattern, json.dumps(row, ensure_ascii=False))):
+                records[f"persistence.{concern}[{i}]"] = deepcopy(row)
+    if not records:
+        return None
+    return {"kind": "world_clock_source_candidate", "records": records}
+
+
+def _world_witness_valid(evidence, original, ref):
+    if not isinstance(ref, str):
+        return False
+    record = evidence.get("records", {}).get(ref)
+    return (re.fullmatch(r"persistence\.(?:stored_state|load_behavior)\[\d+\]", ref)
+            and isinstance(record, Mapping) and bool(record.get("source_requirement_id"))
+            and bool(re.search(_name_pattern(original["name"]),
+                               json.dumps(record, ensure_ascii=False))))
+
+
 def _policy_evidence(sections, original, policy):
+    from .source_phase_authority import KIND, candidate_evidence, valid_witness
+    if policy.get("evidence", {}).get("kind") == KIND:
+        evidence = candidate_evidence(sections, original)
+        if evidence is None or not valid_witness(evidence, policy.get("producer_witness_ref")):
+            return None
+        return evidence
+    if policy.get("evidence", {}).get("kind") == "world_clock_source_candidate":
+        evidence = _world_clock_candidate_evidence(sections, original)
+        if evidence is None or not _world_witness_valid(
+                evidence, original, policy.get("producer_witness_ref")):
+            return None
+        return evidence
     if policy.get("evidence", {}).get("kind") == "missing_server_state_producer":
         evidence = _missing_producer_evidence(sections, original)
         if evidence is None or policy.get("producer_witness_ref") not in evidence["records"]:
@@ -230,7 +274,19 @@ def _aliases(variable):
     return {name, owner + "." + name, owner + ":" + name, "server." + name, "server:" + name}
 
 
-def _mutations(sections, variable):
+def _policy_aliases(policy):
+    from .source_phase_authority import KIND
+    original = policy["original_variable"]
+    aliases = _aliases(original)
+    if policy["evidence"].get("kind") == KIND:
+        # A reviewed save-wide clock is independent of a dimension/player
+        # receiver. The world/server-qualified forms name the SAME scalar.
+        name = original["name"]
+        aliases.update({"world." + name, "world:" + name})
+    return aliases
+
+
+def _mutations(sections, variable, *, allow_context_alias=False):
     """Identify only safe-to-adjudicate finite cycles and self-copies.
 
     Other executable writes, initialization or cleanup semantics require a
@@ -249,7 +305,9 @@ def _mutations(sections, variable):
                 cycle = (value.get("kind") == "enum_cycle"
                          and value.get("state") == {"kind": "state_ref", "name": name}
                          and value.get("values") == values)
-                copy = value == {"kind": "context_ref", "name": name}
+                copy = (value == {"kind": "context_ref", "name": name}
+                        or (allow_context_alias and value.get("kind") == "context_ref"
+                            and isinstance(value.get("name"), str)))
                 if (concern not in {"updates", "transitions"} or assignment.get("operator", "=") != "="
                         or not (cycle or copy)):
                     return None
@@ -262,7 +320,7 @@ def _policy_shape(policy, variable):
     if not isinstance(policy, Mapping) or policy.get("schema") != SCHEMA:
         raise ValueError("CLOCK_STATE_POLICY_INVALID")
     original = policy.get("original_variable")
-    if (not isinstance(original, dict) or original.get("owner") not in {"player", "server", "global", "system"}
+    if (not isinstance(original, dict) or original.get("owner") not in {"player", "server", "global", "system", "world"}
             or variable != {**original, "owner": "server"}
             or not _IDENT.fullmatch(str(variable.get("name") or ""))
             or policy.get("values") != list(_finite_values(variable))
@@ -310,6 +368,15 @@ def alias_is_valid(reference, binding, variables):
     # Only the former exact owner-qualified identity is migrated; similar
     # state names or other player-owned values cannot borrow this receipt.
     evidence = policy.get("evidence")
+    from .source_phase_authority import KIND, valid_witness
+    if isinstance(evidence, dict) and evidence.get("kind") == KIND:
+        return (reference in _policy_aliases(policy) - {name, "server." + name, "server:" + name}
+                and policy.get("evidence_sha256") == _digest(evidence)
+                and valid_witness(evidence, policy.get("producer_witness_ref")))
+    if isinstance(evidence, dict) and evidence.get("kind") == "world_clock_source_candidate":
+        return (reference in {original["owner"] + "." + name, original["owner"] + ":" + name}
+                and policy.get("evidence_sha256") == _digest(evidence)
+                and _world_witness_valid(evidence, original, policy.get("producer_witness_ref")))
     return (reference in {original["owner"] + "." + name, original["owner"] + ":" + name}
             and isinstance(evidence, dict) and policy.get("evidence_sha256") == _digest(evidence)
             and _evidence({"persistence": {"specification": {
@@ -323,11 +390,8 @@ def alias_is_valid(reference, binding, variables):
 def _restore_aliases(scope, policies):
     bindings = scope.setdefault("behavior_state_bindings", {})
     for name, policy in policies.items():
-        original = policy["original_variable"]
-        if original["owner"] == "server":
-            continue
-        for separator in (".", ":"):
-            reference = original["owner"] + separator + name
+        references = _policy_aliases(policy) - {name, "server." + name, "server:" + name}
+        for reference in sorted(references):
             old = bindings.get(reference)
             if old is not None and old.get("state_name") != name:
                 raise ValueError("CLOCK_STATE_ALIAS_OWNER_CONFLICT: " + reference)
@@ -340,7 +404,7 @@ def validate_clock_state_writers(plan):
     policies = plan.request_scope.get(KEY, {})
     validate_policies(policies, plan.structured_sections)
     for name, policy in policies.items():
-        aliases = _aliases(policy["original_variable"])
+        aliases = _policy_aliases(policy)
         if _typed_mentions(plan.typed_plan_ir, aliases):
             raise ValueError("CLOCK_STATE_UNRECONCILED_TYPED_ACCESS: " + name)
         for row in plan.request_scope.get("behavior_requirements", ()):
@@ -349,8 +413,18 @@ def validate_clock_state_writers(plan):
 
 
 def _approved_clock_writer(row, evidence):
-    if evidence.get("kind") == "missing_server_state_producer":
-        # This path creates a missing writer; it never absorbs another writer.
+    from .source_phase_authority import KIND
+    if evidence.get("kind") == KIND:
+        from .compound_runtime_interactions import sampled_clock_trigger
+        return (row.get("source_status", "grounded") == "grounded"
+                and not row.get("source_site_ref") and not row.get("event_binding")
+                and sampled_clock_trigger(row.get("trigger"))
+                and any(row.get("requirement_id") == occurrence.get("source_requirement_id")
+                        and row.get("trigger") == occurrence.get("trigger")
+                        for occurrence in evidence.get("clock_occurrences", ())))
+    if evidence.get("kind") in {"missing_server_state_producer", "world_clock_source_candidate"}:
+        # These paths create a producer from source evidence; they never
+        # absorb an already independently authored behavior writer.
         return False
     from .compound_runtime_interactions import sampled_clock_trigger
     if (row.get("requirement_id") != evidence["stored_record"]["source_requirement_id"]
@@ -387,14 +461,30 @@ def bind_clock_behavior_consumers(plan):
     scope = deepcopy(plan.request_scope)
     bindings = scope.setdefault("behavior_state_bindings", {})
     delegates = {}
+    from .source_phase_authority import KIND
+    read_projections = deepcopy(scope.get("clock_consumer_projections", {}))
     for row in scope.get("behavior_requirements", ()):
         for name, policy in policies.items():
-            aliases = _aliases(policy["original_variable"])
+            aliases = _policy_aliases(policy)
             writes = aliases.intersection((*row.get("state_writes", ()),
                                            *row.get("runtime_state_writes", ())))
-            if writes and not _approved_clock_writer(row, policy["evidence"]):
-                raise ValueError("CLOCK_STATE_INDEPENDENT_WRITER: " + row["behavior_id"] + "/" + name)
-            if not _approved_clock_writer(row, policy["evidence"]):
+            approved_boundary = _approved_clock_writer(row, policy["evidence"])
+            if writes and not approved_boundary:
+                if policy["evidence"].get("kind") != KIND:
+                    raise ValueError("CLOCK_STATE_INDEPENDENT_WRITER: " + row["behavior_id"] + "/" + name)
+                # The early producer review established that this exact scalar
+                # has no independently authorized writer. Consumer drafts
+                # can observe it, but cannot manufacture a write port.
+                for field in ("state_writes", "runtime_state_writes"):
+                    if field in row:
+                        row[field] = [value for value in row[field] if value not in aliases]
+                row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), name]))
+                read_projections.setdefault(row["behavior_id"], {})[name] = {
+                    "original_write_refs": sorted(writes),
+                    "clock_policy_sha256": _digest(policy),
+                    "trigger": row.get("trigger"), "effects": row.get("effects"),
+                }
+            if not approved_boundary:
                 continue
             if not (writes or aliases.intersection((*row.get("state_reads", ()),
                                                     *row.get("runtime_state_reads", ())))):
@@ -419,8 +509,10 @@ def bind_clock_behavior_consumers(plan):
                 "original_write_refs": sorted(writes),
                 "trigger": original.get("trigger"), "effects": original.get("effects"),
             }
+    if read_projections:
+        scope["clock_consumer_projections"] = read_projections
     if not delegates:
-        return plan
+        return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
     prior = scope.get("clock_behavior_delegations", {})
     # Already delegated state writes must not be regenerated when reusing a
     # finalized scope. Preserve the original accepted write provenance.
@@ -435,13 +527,18 @@ def bind_clock_behavior_consumers(plan):
     return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
 
 
-def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=False):
+def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=False,
+                           resolve_source_candidates=False):
     """Reconcile the owner and retire contradictory drafts transactionally."""
     if version != "26.2":
         return plan
     inventory = getattr(router, "_mmm_callback_abi_preflight", None)
     scope = deepcopy(plan.request_scope)
     policies = deepcopy(scope.get(KEY, {}))
+    from .source_phase_authority import (
+        KIND, REVIEW, candidate_evidence, review_identity, valid_witness,
+    )
+    reviews = deepcopy(scope.get(REVIEW, {}))
     sections = deepcopy(plan.structured_sections)
     if policies:
         validate_policies(policies, sections, inventory=inventory)
@@ -449,15 +546,25 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
     state = sections.get("state_model", {}).get("specification", {})
     for variable in state.get("variables", ()):
         name = variable["name"]
-        if name in policies or variable.get("owner") not in {"player", "server", "global", "system"}:
+        if name in policies or variable.get("owner") not in {"player", "server", "global", "system", "world"}:
             continue
         values = _finite_values(variable)
-        evidence = _evidence(sections, variable) if values else None
+        source_candidate = candidate_evidence(sections, variable) if values else None
+        if source_candidate is not None and reviews.get(name) == review_identity(variable, source_candidate, sections):
+            continue
+        evidence = source_candidate if resolve_source_candidates else None
+        if evidence is None:
+            evidence = _evidence(sections, variable) if values else None
         if evidence is None and resolve_missing_producers and values:
             evidence = _missing_producer_evidence(sections, variable)
+        if evidence is None and values and not resolve_source_candidates:
+            evidence = _world_clock_candidate_evidence(sections, variable)
         if evidence is None:
             continue
+        source_review = evidence.get("kind") == KIND
         missing_producer = evidence.get("kind") == "missing_server_state_producer"
+        world_candidate = evidence.get("kind") == "world_clock_source_candidate"
+        needs_witness = missing_producer or world_candidate or source_review
         aliases = _aliases(variable)
         if _typed_mentions(plan.typed_plan_ir, aliases):
             continue
@@ -476,34 +583,46 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
             continue
         if any(not _approved_clock_writer(r, evidence) for r in writers):
             continue
-        retire = _mutations(sections, variable)
+        retire = _mutations(sections, variable, allow_context_alias=source_review)
         if retire is None:
+            # The narrow clock backend cannot replace independently executable
+            # assignments. Retain the original program and do not infer a
+            # clock owner merely from a named finite value.
+            if source_review:
+                reviews[name] = review_identity(variable, evidence, sections)
             continue
         owner_ids = ({record["source_requirement_id"] for record in evidence["records"].values()}
-                     if missing_producer else {evidence["stored_record"]["source_requirement_id"]})
+                     if needs_witness else {evidence["stored_record"]["source_requirement_id"]})
         requirements = [r for r in scope.get("requirements", ())
                         if r.get("requirement_id") in owner_ids]
         if not requirements or {r.get("requirement_id") for r in requirements} != owner_ids:
             continue
         abi = inspected_clock_abi(inventory)
-        if abi is None:
+        if abi is None and (inventory is None or not (world_candidate or source_review)):
             if inventory is None:
                 continue
             raise ValueError("CLOCK_STATE_INSPECTED_ABI_REQUIRED: " + name)
+        # The new world candidate ledger is not proof that clock lowering
+        # is needed. Do not reject an unrelated/manual world enum merely
+        # because the target has no inspected clock ABI.
         schema = {"type": "object", "properties": {
             "resolution": {"type": "string", "enum": ["clock_owned", "keep_existing"]},
             "phase_days": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 10000},
                            "minItems": len(values), "maxItems": len(values)}},
             "required": ["resolution", "phase_days"], "additionalProperties": False}
-        if missing_producer:
-            schema["properties"]["producer_witness_ref"] = {"type": "string", "enum": list(evidence["records"])}
+        if needs_witness:
+            schema["properties"]["producer_witness_ref"] = {"type": "string", "enum": (
+                list(evidence["named_refs"]) if source_review else list(evidence["records"]))}
             schema["required"].append("producer_witness_ref")
         context = {"original_request": plan.requested_prompt, "requirement": (
-                       [r["statement"] for r in requirements] if missing_producer else requirements[0]["statement"]),
+                       [r["statement"] for r in requirements] if needs_witness else requirements[0]["statement"]),
                    "variable": variable, "values_in_order": list(values), "persistence_evidence": evidence,
                    "original_behavior_uses": uses, "contradictory_mutations": retire,
                    "approved_timing": sections.get("behavior_contract", {}).get("specification", {}).get("ordering_and_timing", ()),
-                   "approved_state_actions": sections.get("state_model", {}).get("specification", {}).get("updates", ()),
+                   # Include transitions and quarantined original drafts too;
+                   # hiding one writer can incorrectly certify a sole producer.
+                   "approved_state_actions": {key: state.get(key, ()) for key in
+                                               ("updates", "transitions", "initialization", "cleanup")},
                    "approved_algorithm": sections.get("algorithm", {}).get("specification", {})}
         answer = router.generate_structured_data("planner", [
             {"role": "system", "content": (
@@ -514,6 +633,25 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
                  "If the value is static, manually chosen, random, or depends on another producer, "
                  "choose keep_existing. Select the exact witness reference. "
                  if missing_producer else
+                 "Resolve the source of this exact finite value BEFORE consumer and typed action authoring. "
+                 "The worksheet is a design draft; a named variable or a write expression is not proof "
+                 "of its intended producer. Examine the exact producer evidence and ALL draft assignments. "
+                 "Choose clock_owned only when the original requirements and selected named source record "
+                 "establish one save-wide ordered phase determined solely by elapsed world time, with "
+                 "no independent user-required writes, and the exact absolute world-day backend "
+                 "preserves its timing and persistence semantics. A manually advanced timer, externally "
+                 "set enum, per-dimension clock, or separately persisted phase offset is not equivalent. "
+                 "A producer's real timing/harvest/UI effects must remain; only contradictory duplicate "
+                 "scalar assignments may retire. Choose keep_existing if that equivalence is unproven. "
+                 if source_review else
+                 "Resolve this world-owned finite value using the exact persistence record selected "
+                 "as the witness. World ownership alone does not establish save-wide ownership. "
+                 "Choose clock_owned only if the witness and original source establish one "
+                 "shared ordered phase derived from persisted elapsed world time, rather than a "
+                 "per-dimension, per-player, manual, event-counted, or randomly chosen value. "
+                 "A contradictory consumer draft that writes the clock-derived value cannot be "
+                 "its source of truth. Keep independent user-required writes with keep_existing. "
+                 if world_candidate else
                  "Resolve the exact named finite phase variable. The host proved a save-wide scalar "
                  "and an explicit dependency on the save's world clock. ") +
                 "Select clock_owned ONLY "
@@ -528,13 +666,19 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
             data_name="bind_save_clock_phase_" + _digest(context)[:20], parameters=schema)
         Draft202012Validator(schema).validate(answer)
         if answer["resolution"] != "clock_owned":
+            if source_review:
+                reviews[name] = review_identity(variable, evidence, sections)
             continue
+        if source_review and not valid_witness(evidence, answer["producer_witness_ref"]):
+            raise ValueError("CLOCK_STATE_SOURCE_WITNESS_INVALID")
+        if abi is None:
+            raise ValueError("CLOCK_STATE_INSPECTED_ABI_REQUIRED: " + name)
         original = deepcopy(variable)
         policy = {"schema": SCHEMA, "original_variable": original, "values": list(values),
                   "phase_days": list(answer["phase_days"]), "clock_abi": abi,
                   "evidence": evidence, "evidence_sha256": _digest(evidence),
                   "retired_mutations": retire, "runtime_verified": False}
-        if missing_producer:
+        if needs_witness:
             policy["producer_witness_ref"] = answer["producer_witness_ref"]
         for item in reversed(retire):
             row = state[item["concern"]][item["index"]]
@@ -543,8 +687,10 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
             del row["mutation"][item["offset"]]
         variable["owner"] = "server"
         policies[name] = policy
+    if reviews:
+        scope[REVIEW] = reviews
     if not policies:
-        return plan
+        return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
     scope[KEY] = policies
     _restore_aliases(scope, policies)
     validate_policies(policies, sections, inventory=inventory)

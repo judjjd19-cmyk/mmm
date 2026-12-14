@@ -123,11 +123,12 @@ def invalidate_stale_material_projection(plan):
     preserved = {key: plan.content_design[key] for key in (
         "_planning_state", "_rejected_authored_transfer_rows",
         "_rejected_unrequested_asset_bundles") if key in plan.content_design}
-    scope = dict(plan.request_scope)
-    # These are production-derived, not user requirement or coverage data.
-    for key in ("source_ui_behavior_plan", "conversion_player_effect_contracts"):
-        scope.pop(key, None)
-    return replace(plan, content_design=preserved, typed_plan_ir={}, request_scope=scope)
+    # Material identities are consumed by behavior bindings, native ports
+    # and callbacks. Retire the whole dependent projection transactionally,
+    # not just the UI receipt; otherwise old IDs survive re-authoring.
+    from .source_phase_authority import invalidate_behavior_projection
+    plan = invalidate_behavior_projection(plan)
+    return replace(plan, content_design=preserved)
 
 
 def assert_material_graph_current(design):

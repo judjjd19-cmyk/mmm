@@ -43,6 +43,7 @@ def preflight_state_guard_semantics(sections):
 
     from .state_source_draft_repair import (
         guard_nonboolean_refs, overwritten_enum_targets, incompatible_guard_comparisons,
+        predicate_context_write_conflicts,
     )
     from .structured_state_runtime import StateSymbolTable
     symbols = StateSymbolTable(model.get("variables", ()))
@@ -81,6 +82,10 @@ def preflight_state_guard_semantics(sections):
             field = "guard" if collection == "transitions" else "condition"
             expr = row.get(field)
             path = f"state_model.{collection}[{index}].{field}"
+            conflicts = predicate_context_write_conflicts(row, symbols)
+            if conflicts:
+                raise ValueError("STATE_PREDICATE_CONTEXT_WRITE_CONFLICT: " + path + " "
+                                 + repr(conflicts))
             invalid = guard_nonboolean_refs(expr, types)
             if invalid:
                 raise ValueError("STATE_GUARD_NONBOOLEAN: " + path + " " + ", ".join(invalid))
@@ -102,6 +107,11 @@ def preflight_state_guard_semantics(sections):
         for index, row in enumerate(model.get(collection, ())):
             if not isinstance(row, Mapping):
                 continue
+            if collection == "updates":
+                conflicts = predicate_context_write_conflicts(row, symbols)
+                if conflicts:
+                    raise ValueError("STATE_PREDICATE_CONTEXT_WRITE_CONFLICT: "
+                                     + f"state_model.{collection}[{index}] " + repr(conflicts))
             overwritten = overwritten_enum_targets(row.get(field, ()), symbols)
             if overwritten:
                 raise ValueError("STATE_ENUM_OVERWRITTEN: "
