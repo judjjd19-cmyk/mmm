@@ -528,6 +528,21 @@ class CompleteGameDesignPlanner:
         if current is not plan:
             print("PLAN_TYPED_IR_INVALIDATED: stale material ownership; preserve authored worksheet", flush=True)
             plan = current
+        # Legacy prepared plans may predate predicate-context type admission.
+        # Preserve the reviewed worksheet, quarantine rejected draft expressions,
+        # and rebuild all dependent projections together instead of reusing IR.
+        from .state_source_draft_repair import (
+            has_predicate_context_write_conflict, repair_source_state_drafts,
+        )
+        if has_predicate_context_write_conflict(plan.structured_sections):
+            repaired = repair_source_state_drafts(plan.structured_sections, plan.request_scope)
+            if repaired != plan.structured_sections:
+                preserved = {key: plan.content_design[key] for key in (
+                    "_planning_state", "_rejected_authored_transfer_rows",
+                    "_rejected_unrequested_asset_bundles") if key in plan.content_design}
+                plan = replace(plan, structured_sections=repaired, typed_plan_ir={},
+                               content_design=preserved)
+                print("PLAN_TYPED_IR_INVALIDATED: conflicting predicate-context write", flush=True)
         # API.build performs this preflight before Gradle/bootstrap. Callers
         # compiling an AuthoredPlan directly must satisfy the same immutable
         # target feasibility gate before spending model tokens on typed

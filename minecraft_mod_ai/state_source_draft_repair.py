@@ -33,6 +33,61 @@ def guard_nonboolean_refs(expr, types):
     return []
 
 
+def predicate_context_refs(expr):
+    """A direct context operand in a predicate has a Boolean obligation.
+
+    The same occurrence cannot assign that value to a scalar of a different
+    family. A comparison operand is not itself a predicate.
+    """
+    if not isinstance(expr, Mapping):
+        return set()
+    kind = expr.get("kind")
+    if kind in {"and", "or"}:
+        return set().union(*(predicate_context_refs(term) for term in expr.get("terms", ())))
+    if kind == "not":
+        return predicate_context_refs(expr.get("term") or expr.get("operand") or expr.get("left"))
+    if kind == "context_ref" and isinstance(expr.get("name"), str):
+        return {expr["name"]}
+    return set()
+
+
+def predicate_context_write_conflicts(row, symbols):
+    from .structured_state_runtime import _state_variable_value_kind
+    predicates = predicate_context_refs(row.get("guard"))
+    conflicts = {}
+    for i, assignment in enumerate(row.get("mutation") or ()):
+        if not isinstance(assignment, Mapping):
+            continue
+        value = assignment.get("value") or {}
+        if (not isinstance(value, Mapping) or value.get("kind") != "context_ref"
+                or value.get("name") not in predicates):
+            continue
+        target = assignment.get("target")
+        family = _state_variable_value_kind(symbols.variables.get(target))
+        if family not in {"boolean", "unknown"}:
+            conflicts[i] = (target, value["name"])
+    return conflicts
+
+
+def has_predicate_context_write_conflict(sections):
+    symbols = StateSymbolTable(sections.get("state_model", {}).get(
+        "specification", {}).get("variables", ()))
+    for concern, _, row in _rows(sections):
+        if SOURCE_DRAFT not in row and predicate_context_write_conflicts(row, symbols):
+            return True
+        if SOURCE_DRAFT in row:
+            marker = row[SOURCE_DRAFT]
+            if not isinstance(marker, Mapping):
+                continue
+            original = {**row, "guard": marker.get("rejected_guard"),
+                        "mutation": marker.get("rejected_mutation")}
+            conflicts = predicate_context_write_conflicts(original, symbols)
+            if conflicts and not any(str(d).startswith("STATE_PREDICATE_CONTEXT_WRITE_CONFLICT:")
+                                     for d in marker.get("diagnostics", ())):
+                return True
+    return False
+
+
 def overwritten_enum_targets(mutations, symbols):
     """Detect consecutive incompatible constant assignments in one transaction.
 
@@ -113,7 +168,7 @@ def incompatible_guard_comparisons(expr, symbols):
     return invalid
 
 
-def _draft_for(row, symbols, *, legacy=False):
+def _draft_for(row, symbols, *, legacy=False, legacy_context=False):
     types = {name: rec.get("type") for name, rec in symbols.variables.items()}
     guard = row.get("guard")
     mutations = row.get("mutation") or []
@@ -121,10 +176,12 @@ def _draft_for(row, symbols, *, legacy=False):
     incompatible = [] if legacy else incompatible_guard_comparisons(guard, symbols)
     overwritten = overwritten_enum_targets(mutations, symbols)
     identities = [write for write in mutations if _identity(write)]
+    conflicts = {} if legacy or legacy_context else predicate_context_write_conflicts(row, symbols)
     # Do not strip arbitrary real writes merely because one redundant write
     # shares their transaction. Only standalone no-effect rows or structurally
     # invalid predicates/overwritten enum transactions need source execution.
-    if not (bad or incompatible or overwritten or (identities and len(identities) == len(mutations))):
+    if not (bad or incompatible or overwritten or conflicts
+            or (identities and len(identities) == len(mutations))):
         return None
     diagnostics = []
     if bad:
@@ -135,10 +192,15 @@ def _draft_for(row, symbols, *, legacy=False):
         diagnostics.append("STATE_ENUM_OVERWRITTEN: " + ", ".join(overwritten))
     if identities:
         diagnostics.append("STATE_IDENTITY_MUTATION")
+    if conflicts:
+        diagnostics.append("STATE_PREDICATE_CONTEXT_WRITE_CONFLICT: " + ", ".join(
+            f"{target} <- Boolean predicate {name}" for target, name in conflicts.values()))
     writes = set(overwritten)
-    for write in mutations:
+    for i, write in enumerate(mutations):
         value = write.get("value") or {}
-        if _identity(write):
+        # An invalid predicate-to-scalar assignment is not authority to write
+        # that scalar. Other valid writes in the same source remain obligations.
+        if i in conflicts or _identity(write):
             continue
         if (bad and write.get("operator", "=") == "="
                 and value.get("kind") == "context_ref"
@@ -189,7 +251,8 @@ def validated_source_draft(row, symbols, concern):
         raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
     original = {**row, "guard": marker["rejected_guard"],
                 "mutation": marker["rejected_mutation"]}
-    if marker != _draft_for(original, symbols) and marker != _draft_for(original, symbols, legacy=True):
+    if all(marker != _draft_for(original, symbols, **options) for options in (
+            {}, {"legacy_context": True}, {"legacy": True})):
         raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
     return True
 
@@ -217,6 +280,14 @@ def repair_source_state_drafts(sections, request_scope):
             if row.get("source_requirement_id") not in owners:
                 raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
             validated_source_draft(row, symbols, concern)
+            marker = row[SOURCE_DRAFT]
+            original = {**row, "guard": marker["rejected_guard"],
+                        "mutation": marker["rejected_mutation"]}
+            if predicate_context_write_conflicts(original, symbols):
+                corrected = _draft_for(original, symbols)
+                if corrected != marker:
+                    row[SOURCE_DRAFT] = corrected
+                    changed = True
             continue
         marker = _draft_for(row, symbols)
         if marker is None or row.get("source_requirement_id") not in owners:
