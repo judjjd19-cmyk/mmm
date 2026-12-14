@@ -343,6 +343,11 @@ class CompleteGameDesignPlanner:
                 "authored_" + hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:12]
             )
             cached_design = checkpoint.load_content_design(content_catalog)
+            from .runtime_material_contract import needs_material_reauthoring
+            if cached_design is not None and needs_material_reauthoring(cached_design):
+                cached_design = None
+                checkpoint.invalidate_content(content_catalog)
+                print("PLAN_CHECKPOINT: invalidated stale material projection", flush=True)
             if cached_design is not None:
                 content_design = cached_design
                 print("PLAN_CHECKPOINT: restored completed content graph", flush=True)
@@ -518,6 +523,11 @@ class CompleteGameDesignPlanner:
         # Recover before target-dependent content/typed authoring, not after
         # many model calls and a terminal construction-source error.
         plan = recover_plan_request_scope(self.router, prompt, budget=PlannerBudget())
+        from .runtime_material_contract import invalidate_stale_material_projection
+        current = invalidate_stale_material_projection(plan)
+        if current is not plan:
+            print("PLAN_TYPED_IR_INVALIDATED: stale material ownership; preserve authored worksheet", flush=True)
+            plan = current
         # API.build performs this preflight before Gradle/bootstrap. Callers
         # compiling an AuthoredPlan directly must satisfy the same immutable
         # target feasibility gate before spending model tokens on typed

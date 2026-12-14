@@ -56,7 +56,7 @@ def author_conversion_metadata(delegate, *, table, record, source_quote,
                 raise ValueError("DESIGN_CONVERSION_METADATA_MAP_REQUIRED")
             extension = {name: item for name, item in value.items() if name not in fixed}
             try:
-                extend_conversion_table({key: fixed}, {key: extension})
+                extend_conversion_table({key: fixed}, {key: extension}, record=record)
             except ValueError as exc:
                 if attempt:
                     raise

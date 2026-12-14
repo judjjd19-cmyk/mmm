@@ -373,6 +373,7 @@ def _materialize_authored_resource_definitions(
                     runtime_only=runtime_owned or kind == "runtime_conversion",
                     execution_behaviors=execution_behaviors,
                     registry_records=registry_records,
+                    require_resource_authority=explicit_kind is None,
                     required_recipe=resource_definition_kind_for_data_resource(
                         str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
                 entity_id = recipe["entity_id"]
@@ -1899,4 +1900,6 @@ def compile_content_graph(
            or e.get("relation_evidence", {}).get("contract") == AUDIT_VERSION
            for e in relations):
         design["_relation_audit"] = audit_identity(design)
+    from .runtime_material_contract import stamp_authored_material_graph
+    stamp_authored_material_graph(design)
     return design

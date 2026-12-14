@@ -304,12 +304,158 @@ def conversion_table_from_record(record):
     return {key: dict(row) for key, row in table.items()}
 
 
-def extend_conversion_table(table, authored):
-    """Merge row metadata, preserving the exact existing keys and identities.
+_IDENTITY_FIELDS = frozenset({"id", "ids", "identifier", "identifiers", "tag", "tags"})
+_INPUT_FIELDS = frozenset({"ingredient", "ingredients", "input", "inputs"})
+_OUTPUT_FIELDS = frozenset({"output", "outputs", "result", "results"})
+_MATERIAL_FIELDS = frozenset({"item", "items", "material", "materials"})
+_ROW_FIELDS = frozenset({"recipe", "conversion", "row"})
 
-    A model may add typed attributes, but never change the conversion graph.
-    Accept older full-row responses only when their fixed fields are exact.
+
+def _field_tokens(value):
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(value))
+    return tuple(re.findall(r"[a-z0-9]+", text.casefold()))
+
+
+def _contains_field(text, field):
+    tokens, name = _field_tokens(text), _field_tokens(field)
+    return bool(name and any(tokens[i:i+len(name)] == name
+                             for i in range(len(tokens) - len(name) + 1)))
+
+
+def _identity_values(value):
+    if isinstance(value, str) and value:
+        return [value]
+    if isinstance(value, list) and value and all(
+            isinstance(item, str) and item for item in value):
+        return value
+    return None
+
+
+def _resolve_port(value, ports):
+    # A short resource path is accepted only when it refers to exactly one
+    # of this row's existing namespace-qualified material identities.
+    if value in ports:
+        return value
+    if ":" in value:
+        return None
+    matches = {port for port in ports if port.split(":", 1)[-1] == value}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _row_literal(field, value, detail):
+    # Logical record identifiers are a separate data domain. Only an exact,
+    # row-local assignment can authorize a different identifier; a mention
+    # of another row or an unrelated value anywhere in prose cannot.
+    if not isinstance(value, str):
+        return False
+    names = _field_tokens(field)
+    if not names:
+        return False
+    label = r"[ _-]+".join(re.escape(part) for part in names)
+    pattern = (r"(?<![\w])" + label
+               + r"\s*=\s*(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([A-Za-z0-9_:.+/-]+))(?![\w])")
+    matches = {next(group for group in match.groups() if group is not None)
+               for match in re.finditer(pattern, detail, re.IGNORECASE)}
+    return matches == {value}
+
+
+
+_TAG_REFERENCE = re.compile(r"#?(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+\Z")
+
+
+def _declared_predicate_tag(field, value, detail, declaration):
+    """Tags constrain selection; they do not identify concrete item ports.
+
+    For port-adjacent fields, retain only an exact source-authorized tag
+    reference. An arbitrary tag or an identifier masquerading as a tag is
+    not proof of the original guard. Row-local detail is the strongest
+    witness; a declared field can also use its exact source value.
     """
+    values = _identity_values(value)
+    if not values or not all(_TAG_REFERENCE.fullmatch(item) for item in values):
+        return False
+    for item in values:
+        literal = re.escape(item)
+        quoted = (r"(?<![\w])(?:tagged(?:\s+as)?|tag|tags)\s*"
+                  r"(?:[:=]\s*)?['\"]" + literal + r"['\"]")
+        if re.search(quoted, detail, re.IGNORECASE):
+            # The keyword may be case-insensitive; registry paths are not.
+            if item not in detail:
+                return False
+            continue
+        if _row_literal(field, item, detail):
+            continue
+        if (_contains_field(declaration, field)
+                and re.search(r"(?<![A-Za-z0-9_./:#-])" + literal +
+                              r"(?![A-Za-z0-9_./:#-])", declaration)):
+            continue
+        return False
+    return True
+
+
+def _checked_identity_metadata(key, field, value, fixed, record):
+    """Check a source data identifier without granting a second port owner.
+
+    Canonical material ports remain ingredients/result. A separately named
+    source field can refer to those ports or to its own explicitly declared
+    logical record ID; its name alone is never an execution authority.
+    """
+    words = set(_field_tokens(field))
+    if not words & _IDENTITY_FIELDS:
+        return True
+    inputs = fixed["ingredients"]
+    output = fixed["result"]
+    values = _identity_values(value)
+    detail = str((record or {}).get("runtime_conversion_details", {}).get(key, ""))
+    declaration = " ".join(str((record or {}).get(name) or "") for name in
+                           ("purpose", "schema", "fields", "binding_requirement"))
+    declared = _contains_field(declaration, field) or _contains_field(detail, field)
+
+    # Tags are a separate typed registry domain, not item identifiers.
+    # Check the source witness before applying concrete input/output alias
+    # constraints to fields such as a required input tag.
+    if (words & {"tag", "tags"} and not words & {"id", "ids", "identifier", "identifiers"}
+            and words & (_INPUT_FIELDS | _OUTPUT_FIELDS | _MATERIAL_FIELDS)):
+        return _declared_predicate_tag(field, value, detail, declaration)
+
+    if words & _OUTPUT_FIELDS:
+        return bool(values and len(values) == 1 and
+                    _resolve_port(values[0], [output]) == output)
+    if words & _INPUT_FIELDS:
+        if not values:
+            return False
+        resolved = [_resolve_port(item, inputs) for item in values]
+        if any(item is None for item in resolved):
+            return False
+        if isinstance(value, list):
+            from collections import Counter
+            return Counter(resolved) == Counter(inputs)
+        return len(inputs) == 1 and resolved == inputs
+    if words & _MATERIAL_FIELDS:
+        # An ambiguous material identifier must still denote an actual
+        # immutable port, never a separate item introduced as metadata.
+        return bool(declared and values and all(
+            _resolve_port(item, [*inputs, output]) is not None for item in values))
+    if words & _ROW_FIELDS:
+        return bool(values and len(values) == 1 and
+                    (values[0] == key or (declared and _row_literal(field, value, detail))))
+    if declared:
+        # Ordinary domain identifiers/tags are data, not port names. A
+        # source-declared identifier may denote an existing material, a
+        # logical record key, or a row-local declared value.
+        if words & {"id", "ids", "identifier", "identifiers"}:
+            return bool(values and (all(_resolve_port(item, [*inputs, output])
+                    is not None for item in values) or values == [key]
+                    or _row_literal(field, value, detail)))
+        return True
+    # Preserve existing non-port descriptive tags, but never accept an
+    # undeclared alternate identifier from the model.
+    return bool(words & {"tag", "tags"} and not words &
+                {"id", "ids", "identifier", "identifiers"})
+
+
+def extend_conversion_table(table, authored, *, record=None):
+    """Merge source-owned typed metadata without changing executable ports."""
     if not isinstance(authored, Mapping) or set(authored) != set(table):
         raise ValueError("DESIGN_CONVERSION_ROW_IDENTITY_DRIFT")
     result = {}
@@ -319,16 +465,11 @@ def extend_conversion_table(table, authored):
             raise ValueError("DESIGN_CONVERSION_ROW_METADATA_REQUIRED")
         if any(k in extra and extra[k] != v for k, v in fixed.items()):
             raise ValueError("DESIGN_CONVERSION_FIXED_FIELD_DRIFT")
-        # Alternative identity fields cannot override the host-owned
-        # ingredients/result representation through a second spelling.
-        for field in extra:
+        for field, value in extra.items():
             if field in fixed:
                 continue
-            words = _words(field)
-            if (words & {"id", "ids", "identifier", "identifiers", "tag", "tags"}
-                    and words & {"ingredient", "ingredients", "input", "inputs",
-                                 "output", "result", "item", "items", "crop", "crops",
-                                 "recipe", "conversion"}):
-                raise ValueError("DESIGN_CONVERSION_ALTERNATE_IDENTITY_FIELD")
+            if not isinstance(field, str) or not _checked_identity_metadata(
+                    key, field, value, fixed, record):
+                raise ValueError("DESIGN_CONVERSION_ALTERNATE_IDENTITY_FIELD: " + str(field))
         result[key] = {**extra, **fixed}
     return result
