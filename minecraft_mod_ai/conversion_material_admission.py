@@ -99,6 +99,9 @@ def _repair(router, source, rows, decisions):
         if decision["output"] == "wrong_material":
             replacements["result"] = refs
         if replacements:
+            # Repair references to rejected ports together with their replacement.
+            if row.get("runtime_details"):
+                replacements["runtime_details"] = token_budgeted_text({"type": "string"})
             fields[key] = _object(replacements)
     if not fields:
         return {}
@@ -122,7 +125,10 @@ def _repair(router, source, rows, decisions):
             "nonconsumed tool cannot be the replacement material. Do not "
             "replace a harvested item with a placed crop or resource block "
             "unless the original transfer actually consumes that block item. "
-            "Preserve material quantities and the original distinct result.",
+            "Preserve material quantities and the original distinct result. If "
+            "runtime_details is requested, preserve the source-defined logical "
+            "row identity, metadata, guards and contextual requirements while "
+            "updating only the obsolete references to rejected material ports.",
             "Repair only rejected material ports")
     return page(list(fields))
 
@@ -142,11 +148,11 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
     }
     if not candidates:
         return rows
-    identity = "material-role-admission-v1:" + _digest([source, candidates])
+    identity = "material-role-admission-v2:" + _digest([source, rows])
     saved = (progress or {}).get(identity)
     if saved is not None:
         if not isinstance(saved, dict) or set(saved) != {"rows", "receipt_sha256"} or (
-                saved["receipt_sha256"] != _digest([source, candidates, saved["rows"]])):
+                saved["receipt_sha256"] != _digest([source, rows, saved["rows"]])):
             raise ValueError("MATERIAL_ROLE_ADMISSION_CHECKPOINT_DRIFT")
         return deepcopy(saved["rows"])
 
@@ -193,7 +199,8 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
             if not inputs:
                 raise ValueError("MATERIAL_TRANSFER_HAS_NO_CONSUMED_ITEM")
             output = deepcopy(repair.get("result", row["result"]))
-            new = {**row, "ingredients": inputs, "result": output}
+            new = {**row, "ingredients": inputs, "result": output,
+                   "runtime_details": repair.get("runtime_details", row["runtime_details"])}
             accepted[int(key)] = new
             if new != row:
                 changed[key] = new
@@ -203,7 +210,7 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
                    any(role != "consumed_item" for role in row["inputs"])
                    for row in verified.values()):
                 raise ValueError("MATERIAL_TRANSFER_PORT_REPAIR_UNRESOLVED")
-    receipt = {"rows": accepted, "receipt_sha256": _digest([source, candidates, accepted])}
+    receipt = {"rows": accepted, "receipt_sha256": _digest([source, rows, accepted])}
     if checkpoint is not None:
         checkpoint(identity, receipt)
     elif isinstance(progress, dict):

@@ -199,12 +199,21 @@ def materialize_recipe_collection(
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
     # The typed source role is decided before item_port() can publish a
     # new Item for a logical record or debit a nonconsumed world host.
-    if not all(isinstance(candidate, Mapping) and isinstance(candidate.get("ingredients"), list)
-               for candidate in authored):
-        raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
+    for candidate in authored:
+        if not isinstance(candidate, Mapping) or set(candidate) != {
+                "kind", "execution_owner", "ingredients", "result", "runtime_details"}:
+            raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
+        if (not isinstance(candidate["ingredients"], list) or not candidate["ingredients"]
+                or candidate["execution_owner"] not in (
+                    {"runtime_action"} if runtime_only else {"vanilla_recipe", "runtime_action"})
+                or candidate["kind"] not in {"crafting_recipe", "smelting_recipe"}
+                or not isinstance(candidate["runtime_details"], str)):
+            raise ValueError("SOURCE_RECIPE_COLLECTION_FORMAT_INVALID")
     from .conversion_material_admission import admit_runtime_material_rows
     authored = admit_runtime_material_rows(
         router, source, authored, progress=progress, checkpoint=checkpoint)
+    if required_recipe and not authored:
+        raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
     pending_items = {}
     allowed = {item["id"] for item in item_rows}
 

@@ -42,7 +42,7 @@ def test_nonconsumed_context_is_not_debited_and_descriptor_is_repaired(monkeypat
         {"resource_role": "material_transfer"},
         {"0": {"inputs": ["consumed_item", "consumed_item", "nonconsumed_context"],
                "output": "wrong_material"}},
-        {"0": {"result": "finished"}},
+        {"0": {"result": "finished", "runtime_details": "Processor must be present"}},
         {"0": {"inputs": ["consumed_item", "consumed_item"], "output": "produced_item"}},
     ])
     monkeypatch.setattr(admission, "generate_fixed_template_value",
@@ -59,7 +59,7 @@ def test_rejected_repair_is_not_published(monkeypatch):
         {"resource_role": "material_transfer"},
         {"0": {"inputs": ["consumed_item", "consumed_item", "nonconsumed_context"],
                "output": "wrong_material"}},
-        {"0": {"result": "finished"}},
+        {"0": {"result": "finished", "runtime_details": "Processor must be present"}},
         {"0": {"inputs": ["consumed_item", "consumed_item"], "output": "wrong_material"}},
     ])
     monkeypatch.setattr(admission, "generate_fixed_template_value",
@@ -68,3 +68,20 @@ def test_rejected_repair_is_not_published(monkeypatch):
     with pytest.raises(ValueError, match="MATERIAL_TRANSFER_PORT_REPAIR_UNRESOLVED"):
         admission.admit_runtime_material_rows(None, source(), [row()], progress=progress)
     assert progress == {}
+
+
+def test_receipt_is_bound_to_all_rows_not_only_risky_ports(monkeypatch):
+    calls = []
+    def author(*args, **kwargs):
+        calls.append(1)
+        return {"resource_role": "read_only_data"}
+    monkeypatch.setattr(admission, "generate_fixed_template_value", author)
+    progress = {}
+    native = {"kind": "crafting_recipe", "execution_owner": "vanilla_recipe",
+              "ingredients": ["raw"], "result": "finished", "runtime_details": ""}
+    assert admission.admit_runtime_material_rows(
+        None, source(), [row(), native], progress=progress) == [native]
+    modified = {**native, "ingredients": ["raw", "raw"]}
+    assert admission.admit_runtime_material_rows(
+        None, source(), [row(), modified], progress=progress) == [modified]
+    assert len(calls) == 2
