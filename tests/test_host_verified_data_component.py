@@ -96,7 +96,6 @@ def test_component_identity_drift_rejected():
 def test_component_route_and_startup_use_native_owner(tmp_path, monkeypatch):
     from minecraft_mod_ai.construction_host_source import compose_host_java_source
     from minecraft_mod_ai.host_fabric_initializer_wiring import wire_completed_fabric_java
-    from minecraft_mod_ai.construction_implementation import construction_implementation_fingerprint
     monkeypatch.setattr("minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
                         lambda: "native-component-regression")
     monkeypatch.setattr("minecraft_mod_ai.construction_file_author._evidence",
@@ -133,3 +132,17 @@ def test_component_route_and_startup_use_native_owner(tmp_path, monkeypatch):
     before = metadata.read_bytes()
     wire_completed_fabric_java(tmp_path, [(spec["target_path"], host.LEAF)])
     assert metadata.read_bytes() == before
+
+
+def test_mapping_projection_is_target_specific_and_does_not_mutate_manifest():
+    from minecraft_mod_ai.construction_contract import construction_contract
+    manifest = {"id": host.LEAF, "task": "register component", "inputs": [
+        {"name": "component_identity", "type": "identifier"}],
+        "host_requirements": {"capabilities": ["DATA_COMPONENT"], "symbols": ["ComponentType"]}}
+    spec, _ = _fixture()
+    contract, _ = construction_contract(manifest, {"component_identity": "example:machine_mode"}, spec)
+    assert contract["host_requirements"]["symbols"] == [host._COMPONENT]
+    assert manifest["host_requirements"]["symbols"] == ["ComponentType"]
+    spec["bindings"]["minecraft_version"] = "1.21.11"
+    contract, _ = construction_contract(manifest, {"component_identity": "example:machine_mode"}, spec)
+    assert contract["host_requirements"]["symbols"] == ["ComponentType"]

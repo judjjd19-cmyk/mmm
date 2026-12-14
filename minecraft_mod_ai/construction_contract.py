@@ -33,7 +33,8 @@ def construction_contract(manifest, inputs, spec):
     # This is a logical capability in legacy manifests, not the Java class
     # name of the official namespace. Preserve the capability/manifest and
     # project the correct API identity into the actual target contract.
-    if str(bindings.get('minecraft_version', '')).startswith('26.'):
+    if (str(bindings.get('minecraft_version', '')).startswith('26.')
+            and 'ComponentType' in host_requirements.get('symbols', ())):
         host_requirements['symbols'] = [
             'net.minecraft.core.component.DataComponentType' if symbol == 'ComponentType' else symbol
             for symbol in host_requirements.get('symbols', ())]
