@@ -1899,4 +1899,6 @@ def compile_content_graph(
            or e.get("relation_evidence", {}).get("contract") == AUDIT_VERSION
            for e in relations):
         design["_relation_audit"] = audit_identity(design)
+    from .runtime_material_contract import stamp_authored_material_graph
+    stamp_authored_material_graph(design)
     return design
