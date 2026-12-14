@@ -135,3 +135,31 @@ def test_ambiguous_data_resource_cannot_publish_native_recipe_either(monkeypatch
         None, data_source, [native], progress=progress,
         require_resource_authority=True) == []
     assert len(calls) == 1
+
+
+def test_generic_resource_owner_is_resolved_before_recipe_authoring(monkeypatch):
+    from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
+    class Router:
+        def generate_text(self, *args, **kwargs):
+            raise AssertionError("The router must not generate recipe rows")
+    seen = []
+    def answer(*args, **kwargs):
+        import json
+        payload = json.loads(args[2][-1]["content"])
+        assert payload["candidate_rows"] == {}
+        seen.append(payload["source"]["exact_source_record"])
+        return {"resource_role": "read_only_data"}
+    monkeypatch.setattr(admission, "generate_fixed_template_value", answer)
+    entities = {"raw": {"kind": "item", "role": "raw material"}}
+    before = deepcopy(entities)
+    record = {"kind": "registry", "purpose": "Configuration lookup",
+              "source_requirement_id": "r"}
+    transfers, progress = {}, {}
+    for _ in range(2):
+        assert materialize_recipe_collection(
+            record, "Process raw material according to configuration", entities,
+            source_record_index=0, router=Router(), require_resource_authority=True,
+            runtime_conversions=transfers, progress=progress) == []
+    assert entities == before and transfers == {}
+    assert seen == [record]
+    assert len(progress) == 1

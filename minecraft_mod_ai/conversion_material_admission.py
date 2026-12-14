@@ -139,8 +139,50 @@ def _repair(router, source, rows, decisions):
     return page(list(fields))
 
 
+
+def resolve_resource_role(router, source, *, progress=None, checkpoint=None):
+    """Classify the exact source before any provisional recipe can bias it.
+
+    This is an execution-owner decision, not an item registration decision.
+    A data-only result preserves the original worksheet and its independent
+    producer/consumer duties. It never discharges an actual gameplay action.
+    """
+    key = "material-resource-owner-v1:" + _digest(source)
+    schema = _object({"resource_role": {"type": "string", "enum": [
+        "read_only_data", "material_transfer"]}})
+    saved = (progress or {}).get(key)
+    if saved is None:
+        answer = _infer(router, source, {}, schema,
+            "Classify the execution ownership of the exact source record, "
+            "independently of any proposed recipe rows. read_only_data is a "
+            "configuration, definition, eligibility, lookup, or rule record "
+            "that does not itself specify fixed consumed inventory-item to "
+            "produced inventory-item mappings. The record may be consulted "
+            "by a real action with its own placement, harvest, or inventory "
+            "effects; that does not make this record a transfer. A world "
+            "block/entity state is not an inventory debit or credit. A "
+            "logical key, item tag, or record identifier is not an item. "
+            "material_transfer means this exact record actually owns "
+            "concrete consumed-material to produced-material mappings, "
+            "including a collection that must be concretely authored from "
+            "this source. A separate action using the record is not enough. "
+            "Preserve every independent source action and original data "
+            "resource regardless of the chosen resource representation.",
+            "Resolve exact source resource execution ownership")
+        saved = {"decision": answer, "receipt_sha256": _digest([source, answer])}
+        if checkpoint is not None:
+            checkpoint(key, saved)
+        elif isinstance(progress, dict):
+            progress[key] = saved
+    if (not isinstance(saved, dict) or set(saved) != {"decision", "receipt_sha256"}
+            or saved["receipt_sha256"] != _digest([source, saved["decision"]])):
+        raise ValueError("MATERIAL_RESOURCE_OWNER_CHECKPOINT_DRIFT")
+    Draft202012Validator(schema).validate(saved["decision"])
+    return saved["decision"]["resource_role"]
+
+
 def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoint=None,
-                                require_resource_authority=False):
+                                require_resource_authority=False, resource_role=None):
     """Return a validated, source-bound material collection without new side effects."""
     # Registration as an Item or BlockItem proves only its Java type.
     # Even an all-existing-item proposal needs the exact source resource to
@@ -152,32 +194,25 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
                            or source.get("source_registry_definitions")))}
     if not candidates:
         return rows
-    identity = "material-role-admission-v4:" + _digest(
-        [source, rows, require_resource_authority])
+    identity = "material-role-admission-v5:" + _digest(
+        [source, rows, require_resource_authority, resource_role])
     saved = (progress or {}).get(identity)
     if saved is not None:
         if not isinstance(saved, dict) or set(saved) != {"rows", "receipt_sha256"} or (
                 saved["receipt_sha256"] != _digest(
-                    [source, rows, require_resource_authority, saved["rows"]])):
+                    [source, rows, require_resource_authority, resource_role, saved["rows"]])):
             raise ValueError("MATERIAL_ROLE_ADMISSION_CHECKPOINT_DRIFT")
         return deepcopy(saved["rows"])
 
-    # A lookup of existing item identifiers is not itself an item transfer.
-    # Its exact source record remains in data_resources for the ordinary
-    # read-only data producer, not the item/recipe registration path.
-    scope = _infer(router, source, candidates,
-        _object({"resource_role": {"type": "string", "enum": [
-            "read_only_data", "material_transfer"]}}),
-        "Determine the execution role of this exact data resource, not the "
-        "whole feature. read_only_data means the record maps existing IDs, "
-        "configuration, eligibility, or lookup values without itself defining "
-        "ingredient-to-produced-item transfers. Such a record is not a recipe "
-        "even if other behaviors harvest or consume materials. material_transfer "
-        "means this record defines actual physical consumed-item to produced-item "
-        "mappings used by a runtime action. Use the original record and its "
-        "declared authority; do not infer a recipe from an item list.",
-        "Distinguish read-only data records from material-transfer resources")
-    if scope["resource_role"] == "read_only_data":
+    # Generic resources already have an exact, pre-inference owner decision.
+    # Legacy direct recipe callers can still classify here, but the owner
+    # decision is independent of provisional material rows in both cases.
+    input_resource_role = resource_role
+    if resource_role is None:
+        resource_role = resolve_resource_role(router, source)
+    if resource_role not in {"read_only_data", "material_transfer"}:
+        raise ValueError("MATERIAL_RESOURCE_ROLE_INVALID")
+    if resource_role == "read_only_data":
         # Apply the resource-level role to all its runtime rows, including
         # any rows that happened to use only pre-existing item IDs.
         # An ambiguous source adjudicated as data-only has NO authority
@@ -221,7 +256,7 @@ def admit_runtime_material_rows(router, source, rows, *, progress=None, checkpoi
                    for row in verified.values()):
                 raise ValueError("MATERIAL_TRANSFER_PORT_REPAIR_UNRESOLVED")
     receipt = {"rows": accepted, "receipt_sha256": _digest(
-        [source, rows, require_resource_authority, accepted])}
+        [source, rows, require_resource_authority, input_resource_role, accepted])}
     if checkpoint is not None:
         checkpoint(identity, receipt)
     elif isinstance(progress, dict):

@@ -29,3 +29,18 @@ def test_logical_ids_cannot_borrow_other_row_literals_or_namespace():
                    {"source_identifier": "z:ore"}):
         with pytest.raises(ValueError, match="DESIGN_CONVERSION"):
             extend_conversion_table(table, {"a": fields}, record=record)
+
+
+def test_source_authorized_tag_is_predicate_not_item_port():
+    table = {"row": {"ingredients": ["test:material"], "result": "test:product"}}
+    record = {"purpose": "A guarded material transfer",
+              "runtime_conversion_details": {"row": "The input must be tagged 'test:allowed_materials'."}}
+    extra = {"required_item_tag": "test:allowed_materials", "duration": 20}
+    assert extend_conversion_table(table, {"row": extra}, record=record)["row"] == {
+        **extra, **table["row"]}
+    for field, value in (("required_item_tag", "test:unrelated"),
+                         ("required_item_id", "test:allowed_materials"),
+                         ("output_item_id", "test:allowed_materials"),
+                         ("required_item_tag", ["test:allowed_materials", "other:tag"])):
+        with pytest.raises(ValueError, match="DESIGN_CONVERSION"):
+            extend_conversion_table(table, {"row": {field: value}}, record=record)

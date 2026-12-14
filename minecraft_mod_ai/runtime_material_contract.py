@@ -15,7 +15,9 @@ from pathlib import Path
 KEY = "_runtime_material_admission"
 _SCHEMA = "mmm/runtime-material-admission-v1"
 _OWNERS = ("conversion_material_admission.py", "source_recipe_collection.py",
-           "recipe_item_identity.py", "conversion_dependencies.py")
+           "recipe_item_identity.py", "conversion_dependencies.py",
+           "content_design_graph.py", "runtime_data_record_views.py",
+           "runtime_material_contract.py")
 
 
 def _digest(value):
@@ -29,11 +31,19 @@ def _policy_identity():
                              for name in _OWNERS]])
 
 
+def _native_recipe_nodes(design):
+    return [node for node in design.get("_content_entities", ())
+            if isinstance(node, Mapping)
+            and node.get("host_derived_resource_definition")
+            and node.get("kind") in {"crafting_recipe", "smelting_recipe"}]
+
+
 def material_receipt(design):
     tables = design.get("_runtime_item_conversions", {})
     if not isinstance(tables, Mapping):
         raise ValueError("RUNTIME_MATERIAL_TABLE_INVALID")
-    if not tables:
+    native = _native_recipe_nodes(design)
+    if not tables and not native:
         return None
     entities = {}
     for node in design.get("_content_entities", ()):
@@ -60,8 +70,24 @@ def material_receipt(design):
                                         ("kind", "role", "requirement_refs")}
                 elif not port.startswith("minecraft:"):
                     raise ValueError("RUNTIME_MATERIAL_PORT_NOT_REGISTERED")
+    # Native projections from ambiguous resources must not bypass the same
+    # deployment identity merely because no runtime conversion table exists.
+    for node in native:
+        ports = node.get("recipe_collection_ingredients")
+        result = node.get("recipe_collection_result")
+        if not isinstance(ports, list) or not ports or not isinstance(result, str):
+            raise ValueError("RUNTIME_MATERIAL_NATIVE_RECIPE_INVALID")
+        for port in [*ports, result]:
+            if port in entities:
+                item = entities[port]
+                if item.get("kind") not in {"item", "block"}:
+                    raise ValueError("RUNTIME_MATERIAL_PORT_NOT_ITEM")
+                referenced[port] = {name: item.get(name) for name in
+                                    ("kind", "role", "requirement_refs")}
+            elif not isinstance(port, str) or not port.startswith("minecraft:"):
+                raise ValueError("RUNTIME_MATERIAL_PORT_NOT_REGISTERED")
     return {"schema": _SCHEMA, "policy_sha256": _policy_identity(),
-            "graph_sha256": _digest([tables, referenced])}
+            "graph_sha256": _digest([tables, native, referenced])}
 
 
 def stamp_authored_material_graph(design):
@@ -77,7 +103,8 @@ def stamp_authored_material_graph(design):
 def needs_material_reauthoring(design):
     if not isinstance(design, Mapping):
         return False
-    if not design.get("_runtime_item_conversions") and KEY not in design:
+    if (not design.get("_runtime_item_conversions") and not _native_recipe_nodes(design)
+            and KEY not in design):
         return False
     try:
         receipt = material_receipt(design)

@@ -106,11 +106,22 @@ def materialize_recipe_collection(
         "source_registry_definitions": list(registry_records),
         "materialized_item_targets": item_rows,
     }
+    # Generic data resources must obtain their source execution role BEFORE
+    # requesting any recipe rows. A lookup retains its normal data owner and
+    # cannot even propose a synthetic registered item or conversion edge.
+    resource_role = None
+    if require_resource_authority:
+        from .conversion_material_admission import resolve_resource_role
+        resource_role = resolve_resource_role(router, source, progress=progress, checkpoint=checkpoint)
+        if resource_role == "read_only_data":
+            if required_recipe:
+                raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
+            return []
     digest = sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v13:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v14:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -214,7 +225,7 @@ def materialize_recipe_collection(
     )
     authored = admit_runtime_material_rows(
         router, source, authored, progress=progress, checkpoint=checkpoint,
-        require_resource_authority=require_resource_authority)
+        require_resource_authority=require_resource_authority, resource_role=resource_role)
     if required_recipe and not authored:
         raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
     pending_items = {}

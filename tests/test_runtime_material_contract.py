@@ -66,3 +66,18 @@ def test_unregistered_port_cannot_get_current_stamp():
     design["_runtime_item_conversions"]["0"][0]["result"] = "unknown"
     with pytest.raises(ValueError, match="RUNTIME_MATERIAL_PORT_NOT_REGISTERED"):
         stamp_authored_material_graph(design)
+
+
+def test_legacy_native_recipe_projection_cannot_bypass_material_admission():
+    design = material_design()
+    design["_runtime_item_conversions"] = {}
+    design["_content_entities"].append({
+        "entity_id": "native", "kind": "crafting_recipe",
+        "host_derived_resource_definition": True,
+        "recipe_collection_ingredients": ["ore", "ore"],
+        "recipe_collection_result": "alloy"})
+    assert needs_material_reauthoring(design)
+    stamp_authored_material_graph(design)
+    assert not needs_material_reauthoring(design)
+    design["_content_entities"][-1]["recipe_collection_ingredients"] = ["ore"]
+    assert needs_material_reauthoring(design)

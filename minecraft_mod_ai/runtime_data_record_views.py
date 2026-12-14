@@ -359,6 +359,40 @@ def _row_literal(field, value, detail):
     return matches == {value}
 
 
+
+_TAG_REFERENCE = re.compile(r"#?(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+\Z")
+
+
+def _declared_predicate_tag(field, value, detail, declaration):
+    """Tags constrain selection; they do not identify concrete item ports.
+
+    For port-adjacent fields, retain only an exact source-authorized tag
+    reference. An arbitrary tag or an identifier masquerading as a tag is
+    not proof of the original guard. Row-local detail is the strongest
+    witness; a declared field can also use its exact source value.
+    """
+    values = _identity_values(value)
+    if not values or not all(_TAG_REFERENCE.fullmatch(item) for item in values):
+        return False
+    for item in values:
+        literal = re.escape(item)
+        quoted = (r"(?<![\w])(?:tagged(?:\s+as)?|tag|tags)\s*"
+                  r"(?:[:=]\s*)?['\"]" + literal + r"['\"]")
+        if re.search(quoted, detail, re.IGNORECASE):
+            # The keyword may be case-insensitive; registry paths are not.
+            if item not in detail:
+                return False
+            continue
+        if _row_literal(field, item, detail):
+            continue
+        if (_contains_field(declaration, field)
+                and re.search(r"(?<![A-Za-z0-9_./:#-])" + literal +
+                              r"(?![A-Za-z0-9_./:#-])", declaration)):
+            continue
+        return False
+    return True
+
+
 def _checked_identity_metadata(key, field, value, fixed, record):
     """Check a source data identifier without granting a second port owner.
 
@@ -376,6 +410,13 @@ def _checked_identity_metadata(key, field, value, fixed, record):
     declaration = " ".join(str((record or {}).get(name) or "") for name in
                            ("purpose", "schema", "fields", "binding_requirement"))
     declared = _contains_field(declaration, field) or _contains_field(detail, field)
+
+    # Tags are a separate typed registry domain, not item identifiers.
+    # Check the source witness before applying concrete input/output alias
+    # constraints to fields such as a required input tag.
+    if (words & {"tag", "tags"} and not words & {"id", "ids", "identifier", "identifiers"}
+            and words & (_INPUT_FIELDS | _OUTPUT_FIELDS | _MATERIAL_FIELDS)):
+        return _declared_predicate_tag(field, value, detail, declaration)
 
     if words & _OUTPUT_FIELDS:
         return bool(values and len(values) == 1 and
