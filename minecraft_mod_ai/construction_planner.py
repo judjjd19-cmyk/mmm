@@ -211,7 +211,12 @@ def bind_worksheet_occurrence_contracts(plan):
             contracts.setdefault(owner, []).append({
                 "concern": section + "." + concern, "record": record})
     authority = _worksheet_state_authority(plan)
+    from .material_source_ports import producer_ports_by_requirement
+    material_ports = producer_ports_by_requirement(plan.content_design)
+    authority["material_producer_ports"] = material_ports
     occurrence_changed = bool(contracts) and scope.get(WORKSHEET_OCCURRENCES) != contracts
+    occurrence_changed = occurrence_changed or (
+        scope.get(WORKSHEET_STATE_AUTHORITY, {}).get("material_producer_ports", {}) != material_ports)
     if not occurrence_changed and scope.get(WORKSHEET_STATE_AUTHORITY) == authority:
         return plan
     if occurrence_changed:
@@ -219,6 +224,7 @@ def bind_worksheet_occurrence_contracts(plan):
         plan = restore_block_state_declarations_for_replanning(plan)
         scope = plan.request_scope
         authority = _worksheet_state_authority(plan)
+        authority["material_producer_ports"] = material_ports
     updated = deepcopy(scope)
     # Preserve accepted activation/effect contracts when only state authority
     # changes; reconciliation can rebind exact stored identifiers without
@@ -289,7 +295,10 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
             "source_text": source_text,
             "source_recovery": bool(requirement.get("source_recovery")),
             "approved_worksheet_occurrences": scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, []),
-            "approved_state_access_contract": scope.get(WORKSHEET_STATE_AUTHORITY, {}),
+            "approved_state_access_contract": {k: v for k, v in scope.get(WORKSHEET_STATE_AUTHORITY, {}).items()
+                                               if k != "material_producer_ports"},
+            "approved_material_producer_ports": scope.get(WORKSHEET_STATE_AUTHORITY, {}).get(
+                "material_producer_ports", {}).get(parent, []),
             "remaining_source_text": [item[2] for item in remaining],
             # The host keeps the entire accepted requirement ledger.
             # Dropping entries after 16 made later decisions forget

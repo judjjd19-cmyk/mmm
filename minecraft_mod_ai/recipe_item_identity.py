@@ -28,7 +28,9 @@ def identity_candidates(row, source, entities, pending):
         candidates = sorted(
             target for target, existing in entities.items()
             if existing.get("kind") == node.get("kind") == "item"
-            and owner in existing.get("requirement_refs", ())
+            and (owner in existing.get("requirement_refs", ())
+                 or set(existing.get("requirement_refs", ())) & {
+                     record["requirement_id"] for record in source.get("material_producer_records", {}).values()})
             and target != name
         )
         if candidates:
@@ -95,12 +97,13 @@ def reconcile_recipe_item_identities(router, row, source, entities, pending,
             "original_requirement": source.get("original_requirement"),
             "exact_source_record": source.get("exact_source_record"),
             "source_registry_definitions": source.get("source_registry_definitions"),
+            "material_producer_records": source.get("material_producer_records", {}),
             "existing_items": {target: entities[target] for target in sorted(relevant)},
             "new_ports": {name: pending[name] for name in names},
             "proposed_conversions": [entry for entry in proposed
                                      if entry[3] in names or set(entry[2]) & set(names)],
         }
-        key = "recipe-material-identities-v1:" + sha256(json.dumps(
+        key = "recipe-material-identities-v2:" + sha256(json.dumps(
             [context, schema], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         decision = (progress or {}).get(key)
         if decision is None:
@@ -109,8 +112,10 @@ def reconcile_recipe_item_identities(router, row, source, entities, pending,
                     {"role": "system", "content": (
                         "Resolve each newly proposed concrete recipe item port against the "
                         "existing physical item catalogue. Select reuse:ID ONLY when that "
-                        "same source-owned item is already represented by ID, including an "
-                        "earlier generic description of this exact single variant. A family "
+                        "same physical item is already represented by ID, including an "
+                        "independent source producer or earlier description of this exact "
+                        "single variant. Do not duplicate an item because the consumer "
+                        "belongs to a different requirement. A family "
                         "with several distinct variants, different materials, different "
                         "outputs, or uncertainty must remain distinct. An ingredient is "
                         "not interchangeable with a result. Do not merge merely similar "

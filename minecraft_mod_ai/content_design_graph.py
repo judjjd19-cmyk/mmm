@@ -302,6 +302,7 @@ def _materialize_authored_resource_definitions(
     checkpoint=None,
     runtime_conversions=None,
     resource_roles=None,
+    material_sources=None,
 ) -> tuple[str, ...]:
     """Derive resource-definition nodes only after primary content exists.
 
@@ -404,6 +405,7 @@ def _materialize_authored_resource_definitions(
                     registry_records=registry_records,
                     require_resource_authority=explicit_kind is None,
                     resource_role=resource_role,
+                    material_sources=material_sources or {},
                     required_recipe=explicit_kind in {"crafting_recipe", "smelting_recipe"}
                                     or resource_role == "material_transfer"):
                 entity_id = recipe["entity_id"]
@@ -1214,6 +1216,10 @@ def compile_content_graph(
 
     runtime_conversions = {}
     resource_roles = {}
+    from .material_source_ports import producer_records, bind_material_source_ports
+    material_requirements = {ctx["requirement_id"]: ctx["requirement"] for ctx in owned}
+    material_sources = producer_records(
+        host_constraints.get("resource_execution_behaviors", ()), material_requirements)
     _materialize_authored_resource_definitions(
         entities,
         host_constraints,
@@ -1223,7 +1229,21 @@ def compile_content_graph(
         checkpoint=save,
         runtime_conversions=runtime_conversions,
         resource_roles=resource_roles,
+        material_sources=material_sources,
     )
+    material_source_ports = bind_material_source_ports(
+        router, entities, runtime_conversions, material_requirements, material_sources,
+        progress=progress, checkpoint=save)
+    # Preserve exact selected producer evidence for the existing relation
+    # and property authoring backends, before their IDs are frozen.
+    for entry in material_source_ports.values():
+        if "witness" not in entry:
+            continue
+        context = next(ctx for ctx in owned if ctx["requirement_id"] == entry["producer_requirement"])
+        records_for_owner = context.setdefault("source_records", [])
+        record = entry["witness"]["record"]
+        if record not in records_for_owner:
+            records_for_owner.append(deepcopy(record))
     data_resource_rows = host_constraints.get("data_resources", ())
     resource_sources = {
         eid: deepcopy(data_resource_rows[node["source_resource_record_index"]])
@@ -1918,6 +1938,7 @@ def compile_content_graph(
         "_content_entities": list(entities.values()),
         "_runtime_item_conversions": runtime_conversions,
         "_material_resource_roles": resource_roles,
+        "_material_source_ports": material_source_ports,
         **({"_request_requirements": request_requirements,
             "_residual_request_features": [req for req in request_requirements
                                            if req["requirement_id"] not in content_bound_refs]}

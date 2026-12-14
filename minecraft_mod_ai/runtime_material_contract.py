@@ -18,7 +18,7 @@ RESOURCE_ROLES = "_material_resource_roles"
 _OWNERS = ("conversion_material_admission.py", "source_recipe_collection.py",
            "recipe_item_identity.py", "conversion_dependencies.py",
            "content_design_graph.py", "runtime_data_record_views.py",
-           "runtime_material_contract.py")
+           "runtime_material_contract.py", "material_source_ports.py")
 
 
 def _digest(value):
@@ -44,6 +44,8 @@ def material_receipt(design):
     if not isinstance(tables, Mapping):
         raise ValueError("RUNTIME_MATERIAL_TABLE_INVALID")
     native = _native_recipe_nodes(design)
+    from .material_source_ports import checked_material_source_ports
+    source_ports = checked_material_source_ports(design)
     roles = design.get(RESOURCE_ROLES, {})
     if not isinstance(roles, Mapping):
         raise ValueError("RUNTIME_MATERIAL_RESOURCE_ROLES_INVALID")
@@ -104,7 +106,7 @@ def material_receipt(design):
             elif not isinstance(port, str) or not port.startswith("minecraft:"):
                 raise ValueError("RUNTIME_MATERIAL_PORT_NOT_REGISTERED")
     return {"schema": _SCHEMA, "policy_sha256": _policy_identity(),
-            "graph_sha256": _digest([tables, native, referenced, roles])}
+            "graph_sha256": _digest([tables, native, referenced, roles, source_ports])}
 
 
 def stamp_authored_material_graph(design):
