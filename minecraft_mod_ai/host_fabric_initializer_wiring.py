@@ -25,7 +25,8 @@ _REGISTRATION = re.compile(r"^\s*public\s+static\s+(?:synchronized\s+)?void\s+(r
 
 def _requires_registry_startup(leaf):
     return isinstance(leaf, str) and (leaf.endswith("/registry")
-                                      or leaf == "minecraft/network_payload/registration")
+                                      or leaf in {"minecraft/network_payload/registration",
+                                                  "minecraft/component/type"})
 
 
 def _registry_key_only_template(template_id: str) -> bool:
