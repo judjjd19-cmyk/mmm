@@ -387,8 +387,9 @@ def _production_proposal(
         from .state_source_draft_repair import has_predicate_context_write_conflict
         stale_state_authority = isinstance(authored, dict) and (
             has_predicate_context_write_conflict(authored.get("structured_sections") or {})
-            or needs_source_review(authored.get("structured_sections") or {},
-                                   authored.get("request_scope") or {}))
+            or (getattr(session.planner._production_target_adapter(), "minecraft_version", "") == "26.2"
+                and needs_source_review(authored.get("structured_sections") or {},
+                                        authored.get("request_scope") or {})))
         from .source_ui_actions import native_interactions, action_record_identity
         native_records = native_interactions(authored.get("structured_sections", {})) if isinstance(authored, dict) else []
         native_ids = {action_record_identity(record) for record in native_records}

@@ -257,6 +257,10 @@ class CompleteGameDesignPlanner:
         from .clock_owned_state import bind_clock_owned_state
         phase_input = replace(plan, structured_sections=structured_sections,
                               request_scope=request_scope, typed_plan_ir={})
+        from .source_phase_authority import needs_source_review, invalidate_behavior_projection
+        if (getattr(target_adapter, "minecraft_version", "") == "26.2"
+                and needs_source_review(structured_sections, request_scope)):
+            phase_input = invalidate_behavior_projection(phase_input)
         phase_plan = bind_clock_owned_state(
             self.router, phase_input, getattr(target_adapter, "minecraft_version", ""),
             resolve_source_candidates=True)

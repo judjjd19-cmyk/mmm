@@ -104,9 +104,14 @@ def test_named_server_producer_candidate_includes_exact_source_not_draft_writes(
     assert valid_witness(evidence, "algorithm.steps[0]")
     assert not valid_witness(evidence, "algorithm.steps[1]")
     assert needs_source_review(sections, {})
-    assert not needs_source_review(sections, {REVIEW: {"phase": review_identity(variable, evidence)}})
+    assert not needs_source_review(sections, {REVIEW: {"phase": review_identity(variable, evidence, sections)}})
+    previous = review_identity(variable, evidence, sections)
+    sections["state_model"]["specification"]["updates"] = [{
+        "trigger": "manual request", "mutation": [{"target": "phase", "operator": "=",
+                       "value": {"kind": "literal", "value": "b"}}]}]
+    assert needs_source_review(sections, {REVIEW: {"phase": previous}})
     sections["algorithm"]["specification"]["steps"][0]["output"] = "phase selected manually"
-    assert needs_source_review(sections, {REVIEW: {"phase": review_identity(variable, evidence)}})
+    assert needs_source_review(sections, {REVIEW: {"phase": previous}})
 
 
 def test_sole_producer_projects_consumer_drafts_to_read_only_without_losing_other_effects():

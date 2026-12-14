@@ -60,7 +60,10 @@ def candidate_evidence(sections, variable):
                 if row["source_requirement_id"] in owners}
     from .compound_runtime_interactions import project_runtime_interactions, sampled_clock_trigger
     interactions = sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", ())
-    occurrences = [deepcopy(row) for row in project_runtime_interactions(interactions)
+    # Use stable occurrence identity, not the mutable typed action body.
+    occurrences = [{"source_requirement_id": row["source_requirement_id"],
+                    "trigger": row["trigger"]}
+                   for row in project_runtime_interactions(interactions)
                    if row.get("source_requirement_id") in owners
                    and sampled_clock_trigger(row.get("trigger"))]
     return {"kind": KIND, "records": relevant, "named_refs": exact,
@@ -73,8 +76,23 @@ def valid_witness(evidence, reference):
             and reference in evidence.get("named_refs", ()))
 
 
-def review_identity(variable, evidence):
-    return digest([variable, evidence])
+def review_identity(variable, evidence, sections):
+    # A keep-existing decision must expire if its actual write program
+    # changes, even when the producer evidence remains identical.
+    state = sections.get("state_model", {}).get("specification", {})
+    name = variable["name"]
+    writers = []
+    for concern, field in (("updates", "mutation"), ("transitions", "mutation"),
+                           ("initialization", "initial_state"), ("cleanup", "action")):
+        for i, row in enumerate(state.get(concern, ())):
+            writes = list(row.get(field) or ())
+            marker = row.get("source_execution_required")
+            if isinstance(marker, Mapping):
+                writes.extend(marker.get("rejected_mutation") or ())
+            if any(isinstance(write, Mapping) and write.get("target") == name
+                   for write in writes):
+                writers.append([concern, i, row])
+    return digest([variable, evidence, writers])
 
 
 def needs_source_review(sections, scope):
@@ -86,7 +104,7 @@ def needs_source_review(sections, scope):
         if variable.get("name") in policies:
             continue
         evidence = candidate_evidence(sections, variable)
-        if evidence is not None and reviews.get(variable["name"]) != review_identity(variable, evidence):
+        if evidence is not None and reviews.get(variable["name"]) != review_identity(variable, evidence, sections):
             return True
     return False
 

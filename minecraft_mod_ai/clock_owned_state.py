@@ -541,7 +541,7 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
             continue
         values = _finite_values(variable)
         source_candidate = candidate_evidence(sections, variable) if values else None
-        if source_candidate is not None and reviews.get(name) == review_identity(variable, source_candidate):
+        if source_candidate is not None and reviews.get(name) == review_identity(variable, source_candidate, sections):
             continue
         evidence = source_candidate if resolve_source_candidates else None
         if evidence is None:
@@ -580,7 +580,7 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
             # assignments. Retain the original program and do not infer a
             # clock owner merely from a named finite value.
             if source_review:
-                reviews[name] = review_identity(variable, evidence)
+                reviews[name] = review_identity(variable, evidence, sections)
             continue
         owner_ids = ({record["source_requirement_id"] for record in evidence["records"].values()}
                      if needs_witness else {evidence["stored_record"]["source_requirement_id"]})
@@ -610,7 +610,10 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
                    "variable": variable, "values_in_order": list(values), "persistence_evidence": evidence,
                    "original_behavior_uses": uses, "contradictory_mutations": retire,
                    "approved_timing": sections.get("behavior_contract", {}).get("specification", {}).get("ordering_and_timing", ()),
-                   "approved_state_actions": sections.get("state_model", {}).get("specification", {}).get("updates", ()),
+                   # Include transitions and quarantined original drafts too;
+                   # hiding one writer can incorrectly certify a sole producer.
+                   "approved_state_actions": {key: state.get(key, ()) for key in
+                                               ("updates", "transitions", "initialization", "cleanup")},
                    "approved_algorithm": sections.get("algorithm", {}).get("specification", {})}
         answer = router.generate_structured_data("planner", [
             {"role": "system", "content": (
@@ -655,7 +658,7 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
         Draft202012Validator(schema).validate(answer)
         if answer["resolution"] != "clock_owned":
             if source_review:
-                reviews[name] = review_identity(variable, evidence)
+                reviews[name] = review_identity(variable, evidence, sections)
             continue
         if source_review and not valid_witness(evidence, answer["producer_witness_ref"]):
             raise ValueError("CLOCK_STATE_SOURCE_WITNESS_INVALID")

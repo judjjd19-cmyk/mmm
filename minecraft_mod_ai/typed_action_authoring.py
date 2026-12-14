@@ -107,6 +107,11 @@ def preflight_state_guard_semantics(sections):
         for index, row in enumerate(model.get(collection, ())):
             if not isinstance(row, Mapping):
                 continue
+            if collection == "updates":
+                conflicts = predicate_context_write_conflicts(row, symbols)
+                if conflicts:
+                    raise ValueError("STATE_PREDICATE_CONTEXT_WRITE_CONFLICT: "
+                                     + f"state_model.{collection}[{index}] " + repr(conflicts))
             overwritten = overwritten_enum_targets(row.get(field, ()), symbols)
             if overwritten:
                 raise ValueError("STATE_ENUM_OVERWRITTEN: "
