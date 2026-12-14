@@ -458,7 +458,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 router, spec, contract, context.get("symbols") or {},
                 package=package, name=name, behaviors=behavior_rows,
             )
-            structural_source = particle_source if particle_source is not None else network_source
+            from .host_verified_data_component import verified_data_component_source
+            component_source = verified_data_component_source(
+                effective_spec, contract, context.get("symbols") or {},
+                package=package, name=name, behaviors=behavior_rows,
+            )
+            structural_source = next((value for value in (
+                particle_source, network_source, component_source) if value is not None), None)
             pending = (None if structural_source is not None else
                        (_read_checkpoint(candidate, candidate_identity)
                         or _read_checkpoint(legacy_candidate, identifier)))
@@ -626,6 +632,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         # Structural ABI code must not be replaced by a model
                         # repair that compiles but omits the actual producer.
                         kind = ("HOST_PARTICLE_REGISTRY" if particle_source is not None
+                                else "HOST_DATA_COMPONENT" if component_source is not None
                                 else "HOST_NETWORK_PAYLOAD")
                         raise HostJavaConstructionError(
                             kind + "_COMPILATION_FAILED: "

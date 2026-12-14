@@ -29,10 +29,19 @@ def construction_contract(manifest, inputs, spec):
             pages[key] = units
         else:
             scalar[key] = value
+    host_requirements = dict(manifest.get('host_requirements', {}))
+    # This is a logical capability in legacy manifests, not the Java class
+    # name of the official namespace. Preserve the capability/manifest and
+    # project the correct API identity into the actual target contract.
+    if (str(bindings.get('minecraft_version', '')).startswith('26.')
+            and 'ComponentType' in host_requirements.get('symbols', ())):
+        host_requirements['symbols'] = [
+            'net.minecraft.core.component.DataComponentType' if symbol == 'ComponentType' else symbol
+            for symbol in host_requirements.get('symbols', ())]
     contract = {
         'canonical_leaf': manifest['id'], 'responsibility': manifest['task'],
         'rules': list(manifest.get('rules', ())),
-        'host_requirements': manifest.get('host_requirements', {}),
+        'host_requirements': host_requirements,
         'identifiers': {port['name']: inputs[port['name']] for port in manifest['inputs']
                         if port['type'] == 'identifier' and port['name'] in inputs},
         'implementation_requirements': bindings.get('java_implementation_requirements', ''),
