@@ -77,15 +77,7 @@ def payload_open_boundary(trigger, occurrence_family):
     return before, after
 
 
-def embedded_native_slices(intent, occurrence_family, clock_unit):
-    """Project explicit independent effect headings from a labelled action.
-
-    Returns None when no exact split is proven. The first effect belongs to
-    the primary native trigger; each later slice carries its own literal
-    clock/physical activation. All effect text stays in exactly one slice.
-    """
-    if not isinstance(intent, str) or not _HEADING.match(intent.lstrip()):
-        return None
+def _native_activation_cuts(intent, occurrence_family, clock_unit):
     cuts = []
     for boundary in _SENTENCE_START.finditer(intent):
         start = boundary.end()
@@ -101,6 +93,19 @@ def embedded_native_slices(intent, occurrence_family, clock_unit):
                 and not _NEGATION.search(physical["label"])
                 and occurrence_family(physical["trigger"])):
             cuts.append((start, physical["trigger"]))
+    return cuts
+
+
+def embedded_native_slices(intent, occurrence_family, clock_unit):
+    """Project explicit independent effect headings from a labelled action.
+
+    Returns None when no exact split is proven. The first effect belongs to
+    the primary native trigger; each later slice carries its own literal
+    clock/physical activation. All effect text stays in exactly one slice.
+    """
+    if not isinstance(intent, str) or not _HEADING.match(intent.lstrip()):
+        return None
+    cuts = _native_activation_cuts(intent, occurrence_family, clock_unit)
     if not cuts:
         return None
     result = [(None, intent[:cuts[0][0]].strip())]
