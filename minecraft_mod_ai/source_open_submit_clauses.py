@@ -73,6 +73,21 @@ _OPEN_ALTERNATIVE = re.compile(
     r",\s*(?=(?:or|and)\s+(?:executes?|runs?|uses?)\b)", re.I)
 
 
+def _parse_client_operand(part):
+    name = re.sub(r"^(?:(?:the|a|an|selected|chosen)\s+)+", "", part.strip(), flags=re.I)
+    collection = bool(re.search(r"(?:\[\]|\b(?:array|list))$", name, re.I))
+    if collection:
+        name = re.sub(r"\[\]$", "_array", name)
+        name = re.sub(r"\s+", "_", name)
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name):
+        return None
+    # Plain prose cannot invent a scalar identity. Require an explicit
+    # identifier, or a named collection whose words define its port.
+    if not collection and "_" not in name and not any(c.isupper() for c in name[1:]):
+        return None
+    return {"name": name, "collection": collection}
+
+
 def client_receive_operands(activation):
     """Recover exact named scalar/collection operands of a client receipt.
 
@@ -91,18 +106,10 @@ def client_receive_operands(activation):
     parts = re.split(r"\s+and\s+", operands, flags=re.I)
     result = []
     for part in parts:
-        name = re.sub(r"^(?:(?:the|a|an|selected|chosen)\s+)+", "", part.strip(), flags=re.I)
-        collection = bool(re.search(r"(?:\[\]|\b(?:array|list))$", name, re.I))
-        if collection:
-            name = re.sub(r"\[\]$", "_array", name)
-            name = re.sub(r"\s+", "_", name)
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name):
+        parsed = _parse_client_operand(part)
+        if parsed is None:
             return []
-        # Plain prose cannot invent a scalar identity. Require an explicit
-        # identifier, or a named collection whose words define its port.
-        if not collection and "_" not in name and not any(c.isupper() for c in name[1:]):
-            return []
-        result.append({"name": name, "collection": collection})
+        result.append(parsed)
     if not result or len({row["name"] for row in result}) != len(result):
         return []
     return result
@@ -139,17 +146,7 @@ def _received_submission_partition(trigger, intent, occurrence_family):
             "received_operands": client_receive_operands(boundary["activation"])}
 
 
-def effect_partition(record, occurrence_family):
-    """Admit an exact source boundary across trigger and effect records.
-
-    The opening and submission clauses and both effect slices are preserved.
-    This backend never invents a second operation from screen decorations.
-    """
-    action = record.get("server_action")
-    intent = action.get("intent") if isinstance(action, Mapping) else action
-    trigger = str(record.get("trigger") or "").strip()
-    if not isinstance(intent, str) or not occurrence_family(trigger):
-        return None
+def _confirmed_payload_partition(trigger, intent, occurrence_family):
     # A server receive may be expressed as a nominal UI confirmation
     # followed by an explicit client payload, rather than "On receiving".
     # The original opening clause is separate and still owns its guards.
@@ -164,6 +161,23 @@ def effect_partition(record, occurrence_family):
                     "opening_effect": trigger,
                     "submission_effect": confirmation["remaining"],
                     "received_operands": operands}
+    return None
+
+
+def effect_partition(record, occurrence_family):
+    """Admit an exact source boundary across trigger and effect records.
+
+    The opening and submission clauses and both effect slices are preserved.
+    This backend never invents a second operation from screen decorations.
+    """
+    action = record.get("server_action")
+    intent = action.get("intent") if isinstance(action, Mapping) else action
+    trigger = str(record.get("trigger") or "").strip()
+    if not isinstance(intent, str) or not occurrence_family(trigger):
+        return None
+    confirmed = _confirmed_payload_partition(trigger, intent, occurrence_family)
+    if confirmed is not None:
+        return confirmed
     received = _received_submission_partition(trigger, intent, occurrence_family)
     if received is not None:
         return received
