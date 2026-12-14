@@ -250,7 +250,7 @@ def produce_requirement_design_data(
         value = _source_data_from_nodes(candidate)
         if partial_table is not None:
             from .runtime_data_record_views import extend_conversion_table
-            value = extend_conversion_table(partial_table, value)
+            value = extend_conversion_table(partial_table, value, record=record)
         plan = _compile_typed_design_value(
             value, source_name, required_java_type, task=context)
         return {"source_value": value, "java_plan": plan}
@@ -297,7 +297,7 @@ def produce_requirement_design_data(
     value = accepted["source_value"]
     if partial_table is not None:
         from .runtime_data_record_views import extend_conversion_table
-        if extend_conversion_table(partial_table, value) != value:
+        if extend_conversion_table(partial_table, value, record=record) != value:
             raise ValueError("DESIGN_CONVERSION_CACHED_IDENTITY_DRIFT")
     plan = _compile_typed_design_value(
         value, source_name, required_java_type, task=context,
@@ -507,7 +507,7 @@ def verify_design_source_receipt(
                 if matching[0].get("runtime_conversion_table_complete", True):
                     if value != fixed and value != list(fixed.values()):
                         raise ValueError("DESIGN_CONVERSION_COMPLETE_TABLE_DRIFT")
-                elif extend_conversion_table(fixed, value) != value:
+                elif extend_conversion_table(fixed, value, record=matching[0]) != value:
                     raise ValueError("DESIGN_CONVERSION_FIXED_TABLE_DRIFT")
     actual_root = (
         "map" if isinstance(value, dict)

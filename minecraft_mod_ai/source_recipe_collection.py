@@ -87,7 +87,7 @@ def materialize_recipe_collection(
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
     runtime_conversions=None, required_recipe=False, runtime_only=False,
-    execution_behaviors=(), registry_records=(),
+    execution_behaviors=(), registry_records=(), require_resource_authority=False,
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -106,11 +106,22 @@ def materialize_recipe_collection(
         "source_registry_definitions": list(registry_records),
         "materialized_item_targets": item_rows,
     }
+    # Generic data resources must obtain their source execution role BEFORE
+    # requesting any recipe rows. A lookup retains its normal data owner and
+    # cannot even propose a synthetic registered item or conversion edge.
+    resource_role = None
+    if require_resource_authority:
+        from .conversion_material_admission import resolve_resource_role
+        resource_role = resolve_resource_role(router, source, progress=progress, checkpoint=checkpoint)
+        if resource_role == "read_only_data":
+            if required_recipe:
+                raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
+            return []
     digest = sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v10:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v14:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -197,6 +208,26 @@ def materialize_recipe_collection(
     authored = saved["recipes"]
     if not isinstance(authored, list) or (required_recipe and not authored):
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
+    # The typed source role is decided before item_port() can publish a
+    # new Item for a logical record or debit a nonconsumed world host.
+    for candidate in authored:
+        if not isinstance(candidate, Mapping) or set(candidate) != {
+                "kind", "execution_owner", "ingredients", "result", "runtime_details"}:
+            raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
+        if (not isinstance(candidate["ingredients"], list) or not candidate["ingredients"]
+                or candidate["execution_owner"] not in (
+                    {"runtime_action"} if runtime_only else {"vanilla_recipe", "runtime_action"})
+                or candidate["kind"] not in {"crafting_recipe", "smelting_recipe"}
+                or not isinstance(candidate["runtime_details"], str)):
+            raise ValueError("SOURCE_RECIPE_COLLECTION_FORMAT_INVALID")
+    from .conversion_material_admission import (
+        admit_runtime_material_rows, verify_changed_material_ports,
+    )
+    authored = admit_runtime_material_rows(
+        router, source, authored, progress=progress, checkpoint=checkpoint,
+        require_resource_authority=require_resource_authority, resource_role=resource_role)
+    if required_recipe and not authored:
+        raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
     pending_items = {}
     allowed = {item["id"] for item in item_rows}
 
@@ -266,6 +297,15 @@ def materialize_recipe_collection(
         router, row, original_requirement, catalogue, resolved,
         registry_records=registry_records, execution_behaviors=execution_behaviors,
         progress=progress, checkpoint=checkpoint)
+    # Alias reconciliation and constructive reachability are not semantic
+    # authority to debit a different material. The final catalogue is supplied
+    # for just those rows changed after their initial material admission.
+    if execution_behaviors or registry_records:
+        final_source = {**source, "materialized_item_targets": [
+            {"id": name, **dict(item)} for name, item in sorted(catalogue.items())
+            if item.get("kind") in _RECIPE_ITEM_KINDS]}
+        verify_changed_material_ports(router, final_source, proposed, resolved,
+                                      progress=progress, checkpoint=checkpoint)
     recipes = []
     signatures = set()
     for owner, kind, ingredients, output, details in resolved:

@@ -57,6 +57,8 @@ _CONTENT_OWNER_FILES = (
     "content_design_graph.py",
     "content_design_contract.py",
     "source_recipe_collection.py",
+    "conversion_material_admission.py",
+    "runtime_material_contract.py",
     "design_record_runtime.py",
     "bounded_record_template.py",
     "single_record_template.py",
@@ -639,6 +641,19 @@ class PlannerCheckpoint:
             self._data["content_design"] = None
         if not isinstance(self._data.get("content_progress"), dict):
             self._data["content_progress"] = {}
+
+    def invalidate_content(self, catalog: Mapping[str, Any]) -> None:
+        """Discard incompatible derived content, never the reviewed worksheet."""
+        with self._lock:
+            before = deepcopy(self._data)
+            try:
+                self._select_catalog(catalog)
+                self._data["content_progress"] = {}
+                self._data["content_design"] = None
+                self._write()
+            except BaseException:
+                self._data = before
+                raise
 
     def content_progress(self, catalog: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:

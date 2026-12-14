@@ -710,6 +710,10 @@ def test_live_registry_conversion_does_not_publish_unguarded_native_recipe(monke
         schema = kw["response_schema"]
         if "kind" in schema["properties"]:
             return {"kind": "recipe_collection"}
+        if "resource_role" in schema["properties"]:
+            return {"resource_role": "material_transfer"}
+        if "0" in schema["properties"]:
+            return {"0": {"inputs": ["consumed_item"], "output": "produced_item"}}
         variants = schema["properties"]["recipes"]["items"]["anyOf"]
         owners = sorted({variant["properties"]["execution_owner"]["const"] for variant in variants})
         assert owners == ["runtime_action"]
@@ -758,6 +762,10 @@ def test_resource_catalog_preserves_execution_evidence_from_actual_worksheet_sha
     def author(router, role, messages, **kwargs):
         schema = kwargs["response_schema"]["properties"]
         context = json.loads(messages[-1]["content"])
+        if "resource_role" in schema:
+            return {"resource_role": "material_transfer"}
+        if "0" in schema:
+            return {"0": {"inputs": ["consumed_item"], "output": "produced_item"}}
         assert context["source_execution_behaviors"] == rows
         if "kind" in schema:
             # Even when the classifier selects a native family, runtime

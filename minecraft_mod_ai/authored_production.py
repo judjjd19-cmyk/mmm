@@ -1097,12 +1097,16 @@ def compile_authored_design(
         raise TypeError("compile_authored_design requires AuthoredPlan")
     if not getattr(plan, "typed_plan_ir", {}):
         raise ValueError("TYPED_PLAN_REQUIRED: AuthoredPlan must contain Typed PlanIR.")
+    from .runtime_material_contract import assert_material_graph_current
+    assert_material_graph_current(plan.content_design)
     from .content_relation_adjudication import restore_saved_content_relations
     plan = restore_saved_content_relations(router, plan)
     from .autonomous_native_partition import restore_legacy_partitions
     plan = restore_legacy_partitions(plan)
-    from .source_recipe_collection import repair_saved_runtime_conversions
-    plan = repair_saved_runtime_conversions(router, plan)
+    # Material frontier repair belongs to content authoring, before its
+    # admission receipt and Typed IR are frozen. A later mutation would
+    # bypass the source role gate and invalidate every existing consumer.
+    assert_material_graph_current(plan.content_design)
     from .runtime_conversion_authority import bind_conversion_authorities
     plan = bind_conversion_authorities(router, plan)
     structured = normalize_structured_sections(plan.structured_sections)
