@@ -147,7 +147,7 @@ def resolve_resource_role(router, source, *, progress=None, checkpoint=None):
     A data-only result preserves the original worksheet and its independent
     producer/consumer duties. It never discharges an actual gameplay action.
     """
-    key = "material-resource-owner-v1:" + _digest(source)
+    key = "material-resource-owner-v2:" + _digest(source)
     schema = _object({"resource_role": {"type": "string", "enum": [
         "read_only_data", "material_transfer"]}})
     saved = (progress or {}).get(key)
@@ -165,7 +165,12 @@ def resolve_resource_role(router, source, *, progress=None, checkpoint=None):
             "material_transfer means this exact record actually owns "
             "concrete consumed-material to produced-material mappings, "
             "including a collection that must be concretely authored from "
-            "this source. A separate action using the record is not enough. "
+            "this source. An ingredient-category/tag-to-item-output recipe table "
+            "owns a material mapping when its original action consumes the matched "
+            "physical inputs and produces the declared item outputs. Material ports "
+            "must be resolved to concrete identities later; a logical category itself "
+            "is not an inventory item. A separate action merely using configuration "
+            "is not enough. "
             "Preserve every independent source action and original data "
             "resource regardless of the chosen resource representation.",
             "Resolve exact source resource execution ownership")

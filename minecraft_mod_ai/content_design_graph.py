@@ -187,6 +187,8 @@ def _typed_resource_definition_kind(
     progress: Mapping[str, object] | None,
     checkpoint,
     execution_behaviors=(),
+    registry_records=(),
+    require_transfer=False,
 ) -> str | None:
     """Classify an ambiguous data row using its original, exact owner.
 
@@ -211,8 +213,10 @@ def _typed_resource_definition_kind(
         for entity_id, node in sorted(entities.items())
         if node.get("kind") in {"item", "block", "entity"}
     ]
-    choices = ["none"]
-    if any(node["kind"] in {"item", "block"} for node in target_rows):
+    choices = [] if require_transfer else ["none"]
+    # A material-transfer owner may require new item identities at its ports.
+    # Absence from the initial catalogue is not evidence of a data-only source.
+    if require_transfer or any(node["kind"] in {"item", "block"} for node in target_rows):
         choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection", "recipe_components", "runtime_conversion"))
     if len(choices) == 1:
         return None
@@ -221,9 +225,11 @@ def _typed_resource_definition_kind(
         "original_requirement": requirements[source_id],
         "canonical_data_record": dict(row),
         "source_execution_behaviors": list(execution_behaviors),
+        "source_registry_definitions": list(registry_records),
         "existing_concrete_targets": target_rows,
+        "material_transfer_already_admitted": require_transfer,
     }
-    binding = "resource-kind-typed-v5:" + sha256(
+    binding = "resource-kind-typed-v6:" + sha256(
         json.dumps(
             {"source": source, "choices": choices},
             sort_keys=True, ensure_ascii=False, default=str,
@@ -260,9 +266,11 @@ def _typed_resource_definition_kind(
                         "Select recipe_components when independent recipe files accompany "
                         "live rules. Select runtime_conversion when this exact record owns "
                         "concrete item conversions that require a live guard or custom action. "
-                        "A generic catalog, UI, or feature family without concrete conversions "
-                        "is none. Preserve separate recipes "
-                        "and use existing item identities."
+                        + ("This source is already a material-transfer owner. Choose only "
+                           "its representation; do not erase its mappings. "
+                           if require_transfer else
+                           "A generic catalog, UI, or feature family without concrete conversions is none. ")
+                        + "Preserve separate recipes and use existing item identities."
                     ),
                 },
                 {"role": "user", "content": json.dumps(
@@ -293,6 +301,7 @@ def _materialize_authored_resource_definitions(
     progress: Mapping[str, object] | None = None,
     checkpoint=None,
     runtime_conversions=None,
+    resource_roles=None,
 ) -> tuple[str, ...]:
     """Derive resource-definition nodes only after primary content exists.
 
@@ -334,10 +343,31 @@ def _materialize_authored_resource_definitions(
             if isinstance(record, Mapping)
             and record.get("source_requirement_id") == row.get("source_requirement_id")
         ]
+        explicit_kind = resource_definition_kind_for_data_resource(str(row.get("kind") or ""))
+        resource_role = None
+        source_id = row.get("source_requirement_id")
+        if explicit_kind is None and source_id in requirements and callable(getattr(router, "generate_text", None)):
+            from .source_recipe_collection import recipe_source_context
+            from .conversion_material_admission import resolve_resource_role
+            source = recipe_source_context(
+                row, requirements[source_id], entities,
+                execution_behaviors=execution_behaviors, registry_records=registry_records)
+            # Decide the role before asking how to represent a conversion.
+            # The shape selector cannot silently turn a known transfer into none.
+            resource_role = resolve_resource_role(
+                router, source, progress=progress, checkpoint=checkpoint)
+            if resource_roles is not None:
+                resource_roles[str(index)] = {
+                    "source_record_sha256": sha256(data_resource_source_json(row).encode("utf-8")).hexdigest(),
+                    "resource_role": resource_role,
+                }
+            if resource_role == "read_only_data":
+                continue
         kind = _typed_resource_definition_kind(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
-            execution_behaviors=execution_behaviors,
+            execution_behaviors=execution_behaviors, registry_records=registry_records,
+            require_transfer=resource_role == "material_transfer",
         )
         # A worksheet's resource label is not permission to publish a native
         # conversion. Explicit and inferred recipes use the same source-owned
@@ -349,7 +379,6 @@ def _materialize_authored_resource_definitions(
                 continue
             from .source_recipe_collection import materialize_recipe_collection
 
-            explicit_kind = resource_definition_kind_for_data_resource(str(row.get("kind") or ""))
             # A generic data registry has no independent native execution
             # authority when its source owns live runtime reads or writes.
             # Preserve the mapping for the real action rather than publishing
@@ -374,8 +403,9 @@ def _materialize_authored_resource_definitions(
                     execution_behaviors=execution_behaviors,
                     registry_records=registry_records,
                     require_resource_authority=explicit_kind is None,
-                    required_recipe=resource_definition_kind_for_data_resource(
-                        str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
+                    resource_role=resource_role,
+                    required_recipe=explicit_kind in {"crafting_recipe", "smelting_recipe"}
+                                    or resource_role == "material_transfer"):
                 entity_id = recipe["entity_id"]
                 if entity_id in entities:
                     raise SlotFillError(
@@ -1183,6 +1213,7 @@ def compile_content_graph(
                 entry["source_clauses"].append(clause)
 
     runtime_conversions = {}
+    resource_roles = {}
     _materialize_authored_resource_definitions(
         entities,
         host_constraints,
@@ -1191,6 +1222,7 @@ def compile_content_graph(
         progress=progress,
         checkpoint=save,
         runtime_conversions=runtime_conversions,
+        resource_roles=resource_roles,
     )
     data_resource_rows = host_constraints.get("data_resources", ())
     resource_sources = {
@@ -1885,6 +1917,7 @@ def compile_content_graph(
         "_content_domains": sorted({m.kind for m in modules}),
         "_content_entities": list(entities.values()),
         "_runtime_item_conversions": runtime_conversions,
+        "_material_resource_roles": resource_roles,
         **({"_request_requirements": request_requirements,
             "_residual_request_features": [req for req in request_requirements
                                            if req["requirement_id"] not in content_bound_refs]}

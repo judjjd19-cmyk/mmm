@@ -382,7 +382,9 @@ def _production_proposal(
             raise ValueError("RECOVERY_SOURCE_REMAINDER_AUTHORED_PLAN_REQUIRED")
         stale_relations = isinstance(authored, dict) and needs_relation_audit(authored.get("content_design"))
         from .runtime_material_contract import needs_material_reauthoring
-        stale_materials = isinstance(authored, dict) and needs_material_reauthoring(authored.get("content_design"))
+        stale_materials = isinstance(authored, dict) and needs_material_reauthoring(
+            authored.get("content_design"), (authored.get("structured_sections") or {}).get(
+                "resources_and_ui", {}).get("specification", {}).get("data_resources", ()))
         from .source_phase_authority import needs_source_review
         from .state_source_draft_repair import has_predicate_context_write_conflict
         from .source_interaction_partition import needs_exact_interaction_partition

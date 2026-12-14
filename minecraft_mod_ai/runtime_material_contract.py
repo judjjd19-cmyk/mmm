@@ -13,7 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 
 KEY = "_runtime_material_admission"
-_SCHEMA = "mmm/runtime-material-admission-v1"
+_SCHEMA = "mmm/runtime-material-admission-v2"
+RESOURCE_ROLES = "_material_resource_roles"
 _OWNERS = ("conversion_material_admission.py", "source_recipe_collection.py",
            "recipe_item_identity.py", "conversion_dependencies.py",
            "content_design_graph.py", "runtime_data_record_views.py",
@@ -43,8 +44,24 @@ def material_receipt(design):
     if not isinstance(tables, Mapping):
         raise ValueError("RUNTIME_MATERIAL_TABLE_INVALID")
     native = _native_recipe_nodes(design)
-    if not tables and not native:
+    roles = design.get(RESOURCE_ROLES, {})
+    if not isinstance(roles, Mapping):
+        raise ValueError("RUNTIME_MATERIAL_RESOURCE_ROLES_INVALID")
+    if not tables and not native and not roles:
         return None
+    for index, entry in roles.items():
+        if (not isinstance(index, str) or not index.isdecimal()
+                or str(int(index)) != index or not isinstance(entry, Mapping)
+                or set(entry) != {"source_record_sha256", "resource_role"}
+                or entry["resource_role"] not in {"read_only_data", "material_transfer"}):
+            raise ValueError("RUNTIME_MATERIAL_RESOURCE_ROLE_INVALID")
+        owned = [row for row in tables.get(index, ())]
+        owned.extend(node for node in native if node.get("source_resource_record_index") == int(index))
+        if bool(owned) != (entry["resource_role"] == "material_transfer"):
+            raise ValueError("RUNTIME_MATERIAL_RESOURCE_ROLE_PROJECTION_MISSING_OR_EXTRA: " + index)
+        for row in owned:
+            if row.get("source_record_sha256", row.get("source_resource_record_sha256")) != entry["source_record_sha256"]:
+                raise ValueError("RUNTIME_MATERIAL_RESOURCE_SOURCE_DRIFT: " + index)
     entities = {}
     for node in design.get("_content_entities", ()):
         if not isinstance(node, Mapping) or not isinstance(node.get("entity_id"), str):
@@ -87,7 +104,7 @@ def material_receipt(design):
             elif not isinstance(port, str) or not port.startswith("minecraft:"):
                 raise ValueError("RUNTIME_MATERIAL_PORT_NOT_REGISTERED")
     return {"schema": _SCHEMA, "policy_sha256": _policy_identity(),
-            "graph_sha256": _digest([tables, native, referenced])}
+            "graph_sha256": _digest([tables, native, referenced, roles])}
 
 
 def stamp_authored_material_graph(design):
@@ -100,11 +117,24 @@ def stamp_authored_material_graph(design):
         design.pop(KEY, None)
 
 
-def needs_material_reauthoring(design):
+def needs_material_reauthoring(design, source_rows=None):
     if not isinstance(design, Mapping):
         return False
+    if source_rows is not None and design.get("_request_requirements"):
+        from .content_design_contract import resource_definition_kind_for_data_resource
+        from .authored_content_contract import data_resource_source_json
+        expected = {str(i): hashlib.sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
+                    for i, row in enumerate(source_rows)
+                    if isinstance(row, Mapping) and row.get("source_requirement_id")
+                    and resource_definition_kind_for_data_resource(str(row.get("kind") or "")) is None}
+        roles = design.get(RESOURCE_ROLES, {})
+        if (not isinstance(roles, Mapping) or set(roles) != set(expected)
+                or any(not isinstance(roles[i], Mapping)
+                       or roles[i].get("source_record_sha256") != digest
+                       for i, digest in expected.items())):
+            return True
     if (not design.get("_runtime_item_conversions") and not _native_recipe_nodes(design)
-            and KEY not in design):
+            and not design.get(RESOURCE_ROLES) and KEY not in design):
         return False
     try:
         receipt = material_receipt(design)
@@ -114,7 +144,8 @@ def needs_material_reauthoring(design):
 
 
 def invalidate_stale_material_projection(plan):
-    if not needs_material_reauthoring(plan.content_design):
+    rows = plan.structured_sections.get("resources_and_ui", {}).get("specification", {}).get("data_resources", ())
+    if not needs_material_reauthoring(plan.content_design, rows):
         return plan
     # All dependent content modules/facts and Typed IR must be reconstructed
     # together. The exact original source worksheet, request and preserved
@@ -131,6 +162,6 @@ def invalidate_stale_material_projection(plan):
     return replace(plan, content_design=preserved)
 
 
-def assert_material_graph_current(design):
-    if needs_material_reauthoring(design):
+def assert_material_graph_current(design, source_rows=None):
+    if needs_material_reauthoring(design, source_rows):
         raise ValueError("RUNTIME_MATERIAL_REAUTHOR_REQUIRED: compile the preserved authored worksheet")

@@ -82,15 +82,9 @@ def _repair_conversion_inputs(router, row, original_requirement, catalogue, reso
     return repair_material_frontier(resolved, roots, choose_inputs)
 
 
-def materialize_recipe_collection(
-    row: Mapping, original_requirement: str,
-    entities: Mapping[str, Mapping], *,
-    source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
-    runtime_conversions=None, required_recipe=False, runtime_only=False,
-    execution_behaviors=(), registry_records=(), require_resource_authority=False,
-) -> list[dict]:
-    if not callable(getattr(router, "generate_text", None)):
-        return []
+def recipe_source_context(row, original_requirement, entities, *,
+                          execution_behaviors=(), registry_records=()):
+    """Identical original source evidence at every representation boundary."""
     item_rows = [
         {"id": name, "kind": item["kind"], "role": str(item.get("role") or ""),
          "source_clauses": list(item.get("source_clauses") or ()),
@@ -106,22 +100,47 @@ def materialize_recipe_collection(
         "source_registry_definitions": list(registry_records),
         "materialized_item_targets": item_rows,
     }
+    return source
+
+
+def materialize_recipe_collection(
+    row: Mapping, original_requirement: str,
+    entities: Mapping[str, Mapping], *,
+    source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
+    runtime_conversions=None, required_recipe=False, runtime_only=False,
+    execution_behaviors=(), registry_records=(), require_resource_authority=False,
+    resource_role=None,
+) -> list[dict]:
+    if not callable(getattr(router, "generate_text", None)):
+        return []
+    source = recipe_source_context(row, original_requirement, entities,
+                                   execution_behaviors=execution_behaviors,
+                                   registry_records=registry_records)
+    item_rows = source["materialized_item_targets"]
     # Generic data resources must obtain their source execution role BEFORE
     # requesting any recipe rows. A lookup retains its normal data owner and
     # cannot even propose a synthetic registered item or conversion edge.
-    resource_role = None
     if require_resource_authority:
         from .conversion_material_admission import resolve_resource_role
-        resource_role = resolve_resource_role(router, source, progress=progress, checkpoint=checkpoint)
+        if resource_role is None:
+            resource_role = resolve_resource_role(router, source, progress=progress, checkpoint=checkpoint)
         if resource_role == "read_only_data":
             if required_recipe:
                 raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
             return []
+        if resource_role != "material_transfer":
+            raise ValueError("MATERIAL_RESOURCE_ROLE_INVALID")
+        # The source already owns an actual material conversion. Empty output
+        # is not an optional representation of that source.
+        required_recipe = True
+    elif required_recipe:
+        # Explicit source recipe declarations are material authorities.
+        resource_role = "material_transfer"
     digest = sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v14:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v15:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -195,8 +214,12 @@ def materialize_recipe_collection(
                     "data fields, concrete values and contextual distinctions required "
                     "by this conversion (such as grouping, conditions, output metadata "
                     "or quantities). A custom registry must not be replaced by a native "
-                    "recipe or a stripped-down table. Return no rows if there is no "
-                    "actual conversion in this source."),
+                    "recipe or a stripped-down table. "
+                    + ("This exact resource has already been admitted as a material-transfer "
+                       "owner. Materialize its actual mappings; do not reclassify it as data-only. "
+                       "At least one complete conversion is required."
+                       if required_recipe else
+                       "Return no rows if there is no actual conversion in this source.")),
                 },
                 {"role": "user", "content": json.dumps(source, ensure_ascii=False,
                                                         separators=(",", ":"))},
