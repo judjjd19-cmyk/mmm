@@ -16,11 +16,15 @@ _CONFIRM_RECEIVE = re.compile(
     r"(?:packet|message|payload))?)(?=\s*(?:[.;:]|$))", re.I)
 _CONTROL = re.compile(r"\b(?:screen|menu|gui|ui|interface|dialog|button|control)\b", re.I)
 _SUBMISSION = re.compile(r"\b(?:press(?:es|ed|ing)?|click(?:s|ed|ing)?|"
-                         r"confirm(?:s|ed|ing|ation)?|submit(?:s|ted|ting)?|submission)\b", re.I)
+                         r"confirm(?:s|ed|ing)?|submit(?:s|ted|ting)?)\b"
+                         r"|\b(?:confirmation|submission)\s*$", re.I)
 _NEGATION = re.compile(r"\b(?:not|never|without|unless|before|example|hypothetical)\b", re.I)
 _OPEN = re.compile(r"\b(?:opens?|opening|displays?|shows?)\b", re.I)
-_CLIENT_TRANSPORT = re.compile(r"\b(?:payload|packet|message)\b", re.I)
-_CLIENT = re.compile(r"\bclient\b", re.I)
+_CLIENT_OPEN_REQUEST = re.compile(
+    r"\b(?:sends?|transmits?|dispatches?)\b[^.;\n]{0,100}"
+    r"\b(?:payload|packet|message)\b[^.;\n]{0,100}\bto\s+(?:the\s+)?client"
+    r"(?:\s+(?:instructing|telling|requesting)\s+(?:it|the\s+client))?"
+    r"\s+to\s+(?:open|display|show)\b", re.I)
 _SERVER = re.compile(r"\bserver\b", re.I)
 _MUTATION = re.compile(r"\b(?:consum\w*|deduct\w*|remov\w*|award\w*|grant\w*|"
                        r"increment\w*|decrement\w*|mutat\w*|destroy\w*|teleport\w*|"
@@ -52,6 +56,9 @@ def confirmed_client_receive(text):
     remaining = remainder[1:].strip() if remainder else ""
     # Do not collapse two independent receipt transactions into one.
     if any(_CONFIRM_RECEIVE.match(remaining[cut.end():])
+           or re.match(r"(?:on|upon|after)\s+(?:receiving|receipt\s+of)\b"
+                       r"[^.;\n]{1,240}\bfrom\s+(?:the\s+)?client\b",
+                       remaining[cut.end():], re.I)
            for cut in _SENTENCE_START.finditer(remaining)):
         return None
     return {"activation": match["activation"].strip(),
@@ -64,7 +71,7 @@ def payload_open_boundary(trigger, occurrence_family):
     before, after = before.strip(), after.strip()
     if (not separator or not occurrence_family(before)
             or not _OPEN.search(after) or not _CONTROL.search(_words(after))
-            or not _CLIENT_TRANSPORT.search(after) or not _CLIENT.search(after)
+            or not _CLIENT_OPEN_REQUEST.search(after)
             or not _SERVER.search(after) or _MUTATION.search(before + " " + after)):
         return None
     return before, after

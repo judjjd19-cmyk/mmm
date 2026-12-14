@@ -104,3 +104,10 @@ def test_daily_clock_consumer_keeps_daily_cadence_and_other_writes():
     assert current["state_writes"] == ["progress"]
     assert not updated.request_scope.get("clock_behavior_delegations")
     assert not current.get("runtime_state_reads")
+
+
+def test_mentions_do_not_create_false_cadence_or_receipt():
+    from minecraft_mod_ai.source_activation_boundaries import confirmed_client_receive
+    assert clock_unit("On every second tick") is None
+    assert confirmed_client_receive("On screen confirmation label changes, the server receives the token list from the client packet. Record the data.") is None
+    assert confirmed_client_receive("On screen confirmation button press, the server receives the token list from the client packet. Grant it. On receiving another_list from the client, grant the other.") is None

@@ -19,8 +19,12 @@ _CLOCK = re.compile(
     r"^\s*(?:(?:on|at|when|upon)\s+)?(?:(?:each|every|the|a|an|new|next)\s+)*"
     r"(?:(?:in[- ]game|game[- ]time|world)\s+)?"
     r"(?P<unit>tick|second|minute|hour|day|week|month|season|year)s?\s+"
-    r"(?:transition|boundary|change|start|end|advance|tick|cycle)(?:s|d)?\b", re.I)
-_DAILY_TICK = re.compile(r"^\s*(?:(?:on|at|when|upon)\s+)?(?:each\s+)?daily\s+(?:tick|boundary|cycle|transition)\b", re.I)
+    r"(?:transition|boundary|change|start|end|advance)(?:s|d)?\b", re.I)
+_DAILY_TICK = re.compile(
+    r"^\s*(?:(?:on|at|when|upon)\s+)?"
+    r"(?:(?:each\s+)?daily\s+(?:tick|boundary|cycle|transition)"
+    r"|(?:each|every)\s+(?:in[- ]game|game|world)\s+day(?:\s+(?:tick|cycle|boundary|transition))?"
+    r"|once\s+per\s+(?:in[- ]game|game|world)\s+day)\b", re.I)
 _REPEATED_TICK = re.compile(r"^\s*(?:on\s+)?(?:each|every)\s+(?:server[- ]world|world|in[- ]game)\s+tick\b", re.I)
 _ALTERNATIVE = re.compile(r"(?:,\s*|;\s*|\s+)(?:or|and)\s+|;\s*", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
