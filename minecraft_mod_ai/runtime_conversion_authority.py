@@ -42,7 +42,7 @@ def make_authority(record, index, value, *, context_sha256=""):
             raise ValueError("RUNTIME_CONVERSION_AUTHORITY_FIXED_TABLE_DRIFT")
         complete = deepcopy(fixed)
     else:
-        complete = extend_conversion_table(fixed, value)
+        complete = extend_conversion_table(fixed, value, record=record)
     return {"schema": SCHEMA, "source_sha256": source_identity(record, index),
             "value": complete, "value_sha256": digest(complete),
             "context_sha256": context_sha256}
@@ -83,7 +83,7 @@ def _author(router, *, record, index, requirement, related):
     tree = author_conversion_metadata(
         router, table=fixed, record=evidence, source_quote=quote,
         identity=identity, collect_pages=collect, decode_nodes=_source_data_from_nodes)
-    return extend_conversion_table(fixed, _source_data_from_nodes(tree))
+    return extend_conversion_table(fixed, _source_data_from_nodes(tree), record=record)
 
 
 def _related_source_records(sections, rid):
