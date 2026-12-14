@@ -469,8 +469,14 @@ def bind_clock_behavior_consumers(plan):
             writes = aliases.intersection((*row.get("state_writes", ()),
                                            *row.get("runtime_state_writes", ())))
             approved_boundary = _approved_clock_writer(row, policy["evidence"])
-            if writes and not approved_boundary:
-                if policy["evidence"].get("kind") != KIND:
+            from .compound_runtime_interactions import clock_unit
+            # A daily (or finer) consumer is NOT a phase-transition consumer.
+            # Even when a draft mixed in the global clock assignment, preserve
+            # its independent cadence instead of replacing it with epoch changes.
+            independent_cadence = clock_unit(row.get("trigger")) in {
+                "tick", "second", "minute", "hour", "day"}
+            if writes and (not approved_boundary or independent_cadence):
+                if policy["evidence"].get("kind") != KIND and not approved_boundary:
                     raise ValueError("CLOCK_STATE_INDEPENDENT_WRITER: " + row["behavior_id"] + "/" + name)
                 # The early producer review established that this exact scalar
                 # has no independently authorized writer. Consumer drafts
@@ -484,7 +490,7 @@ def bind_clock_behavior_consumers(plan):
                     "clock_policy_sha256": _digest(policy),
                     "trigger": row.get("trigger"), "effects": row.get("effects"),
                 }
-            if not approved_boundary:
+            if not approved_boundary or independent_cadence:
                 continue
             if not (writes or aliases.intersection((*row.get("state_reads", ()),
                                                     *row.get("runtime_state_reads", ())))):

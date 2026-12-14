@@ -20,7 +20,8 @@ from .clock_owned_state import CONSTANTS, LEVEL, SERVER, _read_member
 # mentioned in a condition, duration, transition, cooldown or negative clause.
 _DAILY = re.compile(
     r"^(?:(?:on|at)\s+)?(?:(?:each|every)\s+(?:in[- ]game|game|world)\s+day"
-    r"(?:\s+(?:cycle|boundary|tick))?|once\s+per\s+(?:in[- ]game|game|world)\s+day)\b",
+    r"(?:\s+(?:cycle|boundary|tick|transition))?|once\s+per\s+(?:in[- ]game|game|world)\s+day"
+    r"|(?:each\s+)?daily\s+(?:tick|boundary|cycle|transition))\b",
     re.I,
 )
 _MODE = "host_instance_daily_attempt"

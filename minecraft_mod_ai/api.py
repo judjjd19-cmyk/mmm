@@ -385,6 +385,10 @@ def _production_proposal(
         stale_materials = isinstance(authored, dict) and needs_material_reauthoring(authored.get("content_design"))
         from .source_phase_authority import needs_source_review
         from .state_source_draft_repair import has_predicate_context_write_conflict
+        from .source_interaction_partition import needs_exact_interaction_partition
+        stale_interactions = (isinstance(authored, dict)
+                              and proposal.base_proposal.spec.platform.minecraft_version == "26.2"
+                              and needs_exact_interaction_partition(authored.get("structured_sections") or {}))
         stale_state_authority = isinstance(authored, dict) and (
             has_predicate_context_write_conflict(authored.get("structured_sections") or {})
             or (proposal.base_proposal.spec.platform.minecraft_version == "26.2"
@@ -407,6 +411,7 @@ def _production_proposal(
             "RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state": stale_relations,
             "RECOVERY_RECOMPILE_STALE_MATERIALS: preserve authored worksheet": stale_materials,
             "RECOVERY_RECOMPILE_STATE_PRODUCER_AUTHORITY": stale_state_authority,
+            "RECOVERY_RECOMPILE_INDEPENDENT_OCCURRENCES": stale_interactions,
             "RECOVERY_RECOMPILE_STALE_SOURCE_REMAINDERS: preserve authored plan": stale_remainders,
             "RECOVERY_RECOMPILE_NATIVE_INTERACTION_OWNERS": stale_native,
             "RECOVERY_REVIEW_ORIGINAL_REQUEST_SCOPE": needs_saved_scope_review(authored, proposal.requested_prompt),

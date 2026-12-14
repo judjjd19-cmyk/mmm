@@ -19,7 +19,8 @@ _CLOCK = re.compile(
     r"^\s*(?:(?:on|at|when|upon)\s+)?(?:(?:each|every|the|a|an|new|next)\s+)*"
     r"(?:(?:in[- ]game|game[- ]time|world)\s+)?"
     r"(?P<unit>tick|second|minute|hour|day|week|month|season|year)s?\s+"
-    r"(?:transition|boundary|change|start|end|advance)(?:s|d)?\b", re.I)
+    r"(?:transition|boundary|change|start|end|advance|tick|cycle)(?:s|d)?\b", re.I)
+_DAILY_TICK = re.compile(r"^\s*(?:(?:on|at|when|upon)\s+)?(?:each\s+)?daily\s+(?:tick|boundary|cycle|transition)\b", re.I)
 _REPEATED_TICK = re.compile(r"^\s*(?:on\s+)?(?:each|every)\s+(?:server[- ]world|world|in[- ]game)\s+tick\b", re.I)
 _ALTERNATIVE = re.compile(r"(?:,\s*|;\s*|\s+)(?:or|and)\s+|;\s*", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -38,6 +39,8 @@ def clock_unit(trigger):
     match = _CLOCK.match(text)
     if match:
         return match["unit"].casefold()
+    if _DAILY_TICK.match(text):
+        return "day"
     return "tick" if _REPEATED_TICK.match(text) else None
 
 
@@ -178,7 +181,17 @@ def project_runtime_interaction(row):
     for item in clock_parts:
         native_parts = _native_action_parts(item)
         for part in native_parts or [item]:
-            result.extend(_project_feedback(part))
+            from .source_activation_boundaries import embedded_native_slices
+            action = part["server_action"]
+            intent = action.get("intent", "") if isinstance(action, Mapping) else action
+            slices = embedded_native_slices(intent, occurrence_family, clock_unit)
+            if slices is None:
+                result.extend(_project_feedback(part))
+                continue
+            for activation, effect in slices:
+                projected = _project(part, activation or part["trigger"], effect,
+                                     feedback=part.get("client_feedback", "") if activation is None else "")
+                result.extend(_project_feedback(projected))
     return result
 
 

@@ -547,6 +547,11 @@ class CompleteGameDesignPlanner:
         # production. A missing/unbound target is handled at target binding.
         bound_adapter = self._production_target_adapter()
         from .source_phase_authority import needs_source_review, invalidate_behavior_projection
+        from .source_interaction_partition import needs_exact_interaction_partition
+        if (getattr(bound_adapter, "minecraft_version", "") == "26.2"
+                and needs_exact_interaction_partition(plan.structured_sections)):
+            plan = invalidate_behavior_projection(plan)
+            print("PLAN_TYPED_IR_INVALIDATED: separate source opening from submission", flush=True)
         from .state_source_draft_repair import (
             has_predicate_context_write_conflict, repair_source_state_drafts,
         )
