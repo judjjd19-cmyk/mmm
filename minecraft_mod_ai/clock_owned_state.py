@@ -447,6 +447,25 @@ def clock_epoch_getter(name):
     return "getMmmClockEpoch_" + clock_epoch_port(name).rsplit("_", 1)[1]
 
 
+def _project_clock_consumer_reads(row, aliases, name):
+    for field in ("state_writes", "runtime_state_writes"):
+        if field in row:
+            row[field] = [value for value in row[field] if value not in aliases]
+    row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), name]))
+
+
+def _preserve_clock_write_provenance(delegates, prior):
+    # Already delegated state writes must not be regenerated when reusing a
+    # finalized scope. Preserve the original accepted write provenance.
+    for bid, entries in delegates.items():
+        for name, entry in entries.items():
+            old = prior.get(bid, {}).get(name)
+            if (old is not None and not entry["original_write_refs"]
+                    and all(old.get(key) == entry[key] for key in
+                            ("state_name", "clock_policy_sha256", "trigger", "effects"))):
+                entry["original_write_refs"] = old["original_write_refs"]
+
+
 def bind_clock_behavior_consumers(plan):
     """Move a verified clock-derived write to its single host lifecycle.
 
@@ -481,10 +500,7 @@ def bind_clock_behavior_consumers(plan):
                 # The early producer review established that this exact scalar
                 # has no independently authorized writer. Consumer drafts
                 # can observe it, but cannot manufacture a write port.
-                for field in ("state_writes", "runtime_state_writes"):
-                    if field in row:
-                        row[field] = [value for value in row[field] if value not in aliases]
-                row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), name]))
+                _project_clock_consumer_reads(row, aliases, name)
                 read_projections.setdefault(row["behavior_id"], {})[name] = {
                     "original_write_refs": sorted(writes),
                     "clock_policy_sha256": _digest(policy),
@@ -496,10 +512,7 @@ def bind_clock_behavior_consumers(plan):
                                                     *row.get("runtime_state_reads", ())))):
                 continue
             original = deepcopy(row)
-            for field in ("state_writes", "runtime_state_writes"):
-                if field in row:
-                    row[field] = [value for value in row[field] if value not in aliases]
-            row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), name]))
+            _project_clock_consumer_reads(row, aliases, name)
             # The phase label repeats every cycle; use the absolute epoch
             # so a persisted receiver can catch up after unloaded cycles.
             epoch = clock_epoch_port(name)
@@ -520,15 +533,7 @@ def bind_clock_behavior_consumers(plan):
     if not delegates:
         return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
     prior = scope.get("clock_behavior_delegations", {})
-    # Already delegated state writes must not be regenerated when reusing a
-    # finalized scope. Preserve the original accepted write provenance.
-    for bid, entries in delegates.items():
-        for name, entry in entries.items():
-            old = prior.get(bid, {}).get(name)
-            if (old is not None and not entry["original_write_refs"]
-                    and all(old.get(key) == entry[key] for key in
-                            ("state_name", "clock_policy_sha256", "trigger", "effects"))):
-                entry["original_write_refs"] = old["original_write_refs"]
+    _preserve_clock_write_provenance(delegates, prior)
     scope["clock_behavior_delegations"] = delegates
     return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
 
