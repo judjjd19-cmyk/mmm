@@ -260,6 +260,16 @@ def test_registry_tag_native_fallback_uses_normalized_resource_ids() -> None:
 
 
 
+def _material_authority_fixture(schema, messages, *, role="material_transfer"):
+    fields = schema["properties"]
+    if "resource_role" in fields:
+        return {"resource_role": role}
+    if fields and all(key.isdecimal() for key in fields):
+        return {key: {"inputs": ["consumed_item"] * value["properties"]["inputs"]["minItems"],
+                      "output": "produced_item"} for key, value in fields.items()}
+    return None
+
+
 def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selector(
     monkeypatch,
 ) -> None:
@@ -271,10 +281,14 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     def choose(_router, role, messages, **kwargs):
         assert role == "planner"
         schema = kwargs["response_schema"]
+        authority = _material_authority_fixture(schema, messages)
+        if authority is not None:
+            return authority
         if "recipes" in schema["properties"]:
+            assert schema["properties"]["recipes"]["minItems"] == 1
             return {"recipes": [_recipe("ingot", ["ore"])]}
         assert set(schema["properties"]["kind"]["enum"]) == {
-            "none", "crafting_recipe", "smelting_recipe",
+            "crafting_recipe", "smelting_recipe",
             "recipe_collection", "recipe_components", "runtime_conversion",
         }
         source = __import__("json").loads(messages[1]["content"])
@@ -304,7 +318,7 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     assert entities[selected[0]]["kind"] == "crafting_recipe"
     assert entities[selected[0]]["source_resource_record_index"] == 0
     assert len(evidence) == 1
-    assert len(progress) == 2
+    assert len(progress) == 4
     # The original evidence and output are bound to one checkpoint. A re-run
     # never reclassifies from fresh prose or model randomness.
     replay = _materialize_authored_resource_definitions(
@@ -351,7 +365,7 @@ def test_ambiguous_data_selector_may_reject_unproven_single_recipe(
 
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *a, **k: {"kind": "none"},
+        lambda *a, **k: {"resource_role": "read_only_data"},
     )
     entities = {"ingot": _primary("item", "ingot")}
     created = _materialize_authored_resource_definitions(
@@ -464,9 +478,13 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
 
     calls = []
     def author(_router, role, messages, **kwargs):
-        if "kind" in kwargs["response_schema"]["properties"]:
+        schema = kwargs["response_schema"]
+        authority = _material_authority_fixture(schema, messages)
+        if authority is not None:
+            return authority
+        if "kind" in schema["properties"]:
             return {"kind": "recipe_collection"}
-        calls.append(kwargs["response_schema"])
+        calls.append(schema)
         return {"recipes": [_recipe("baked_apple", ["raw_apple"], "smelting_recipe")]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     original = {"raw_apple": _primary("item", "raw_apple"),
@@ -510,6 +528,8 @@ def test_source_recipe_collection_fails_closed_on_unowned_item():
     from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 
     def wrong(role, messages, **kwargs):
+        if "resource_role" in kwargs["response_schema"]["properties"]:
+            return '{"resource_role":"material_transfer"}'
         if "kind" in kwargs["response_schema"]["properties"]:
             return '{"kind":"recipe_collection"}'
         return __import__("json").dumps({"recipes": [
@@ -534,6 +554,9 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     )
 
     def choose(_router, role, messages, **kwargs):
+        authority = _material_authority_fixture(kwargs["response_schema"], messages)
+        if authority is not None:
+            return authority
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
         return {"recipes": [
