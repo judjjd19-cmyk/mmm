@@ -82,6 +82,25 @@ def _conversion_ports(plan):
             for action, view in views.items()}
 
 
+def _read_only_openers(plan):
+    from .source_interaction_partition import PARTITION, validate_partition_rows
+    from .source_open_submit_clauses import nominal_selection_operand
+    from .source_ui_actions import action_record_identity
+    records = plan.structured_sections.get("resources_and_ui", {}).get(
+        "specification", {}).get("interactions", ())
+    validate_partition_rows(records)
+    receipts = plan.request_scope.get("source_ui_behavior_plan", {})
+    result = set()
+    for row in records:
+        partition = row.get(PARTITION, {})
+        if partition.get("part") != "open" or not nominal_selection_operand(partition.get("submission")):
+            continue
+        receipt = receipts.get(action_record_identity(row))
+        if receipt and receipt.get("behavior_id"):
+            result.add(receipt["behavior_id"])
+    return result
+
+
 def checked_inventory_plan(plan, *, rebind=False):
     saved = getattr(plan, "request_scope", {}).get(KEY, {})
     if not isinstance(saved, dict):
@@ -92,9 +111,14 @@ def checked_inventory_plan(plan, *, rebind=False):
     if set(saved) - candidates.keys() and not rebind:
         raise ValueError("NATIVE_INVENTORY_BEHAVIOR_DRIFT")
     ports = _conversion_ports(plan)
+    openers = _read_only_openers(plan)
     accepted = {}
     for bid, entry in saved.items():
         _validate_ops(entry["operations"])
+        if bid in openers and entry["operations"]:
+            if rebind:
+                continue
+            raise ValueError("NATIVE_INVENTORY_OPENING_MUTATION_FORBIDDEN: " + bid)
         if bid not in candidates:
             continue
         conversion = entry.get("conversion")
@@ -123,8 +147,14 @@ def bind_inventory_plan(router, plan, version):
     if not candidates:
         return plan
     from .autonomous_native_partition import break_owner
+    openers = _read_only_openers(plan)
     result = {}
     for bid, row in candidates.items():
+        if bid in openers:
+            if row.get("state_writes") or row.get("runtime_state_writes"):
+                raise ValueError("SOURCE_OPENING_STAGE_WRITE_CONFLICT: " + bid)
+            result[bid] = _receipt(row, [])
+            continue
         # The source partition already proves an explicit native inventory
         # output. Do not ask a second model to omit that mandatory effect.
         if break_owner(plan.request_scope, bid) is not None:
