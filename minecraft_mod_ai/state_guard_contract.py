@@ -49,10 +49,30 @@ def comparison_branches(original, symbols, family):
     arithmetic = deepcopy(by_kind["arithmetic"])
     for side in ("left", "right"):
         arithmetic["properties"][side] = {"oneOf": deepcopy(leaves)}
-    # These calls have numeric results even when their inputs are collections.
-    # The runtime family check additionally rejects nonnumeric arithmetic inputs.
-    call = deepcopy(by_kind["call"])
-    numeric = {"oneOf": [*leaves, arithmetic, call]}
+    # Numeric functions have different input families. Preserve collection
+    # counting and summation without allowing abs/min/max of declared strings.
+    calls = []
+    sum_leaves = deepcopy(leaves)
+    collection_names = sorted(name for name in symbols.declared_names
+        if family({"kind": "state_ref", "name": name}, symbols) in {"map", "list"})
+    if collection_names:
+        # Replace the numeric state_ref alternative rather than adding a
+        # second branch that could accept the same object under oneOf.
+        sum_leaves = [leaf for leaf in sum_leaves
+                      if leaf["properties"]["kind"]["const"] != "state_ref"]
+        state = deepcopy(by_kind["state_ref"])
+        state["properties"]["name"] = {"type": "string",
+                                       "enum": sorted([*names, *collection_names])}
+        sum_leaves.append(state)
+    for functions, inputs in ((["abs", "min", "max"], leaves),
+                              (["sum"], sum_leaves),
+                              (["count", "size", "len"], None)):
+        call = deepcopy(by_kind["call"])
+        call["properties"]["name"]["enum"] = functions
+        if inputs is not None:
+            call["properties"]["args"]["items"] = {"oneOf": deepcopy(inputs)}
+        calls.append(call)
+    numeric = {"oneOf": [*leaves, arithmetic, *calls]}
     for side in ("left", "right"):
         ordered["properties"][side] = deepcopy(numeric)
     return [equality, ordered]
@@ -78,6 +98,13 @@ def _references_value(node):
     return isinstance(node, list) and any(_references_value(v) for v in node)
 
 
+def _contains_boolean_keyword_ref(node):
+    if isinstance(node, Mapping):
+        return ((node.get("kind") == "context_ref" and node.get("name") in {"true", "false"})
+                or any(_contains_boolean_keyword_ref(v) for v in node.values()))
+    return isinstance(node, list) and any(_contains_boolean_keyword_ref(v) for v in node)
+
+
 def _validate_replacement_comparison(node, symbols):
     """A repair cannot replace a real source predicate by constants or a self-test."""
     if node.get("kind") in {"and", "or"}:
@@ -89,7 +116,7 @@ def _validate_replacement_comparison(node, symbols):
                       and right.get("kind") in {"state_ref", "context_ref"}
                       and left.get("name") == right.get("name")
                       and left.get("name") in symbols.declared_names)
-    if (left == right or same_reference
+    if (left == right or same_reference or _contains_boolean_keyword_ref(node)
             or not (_references_value(left) or _references_value(right))):
         raise ValueError("STATE_GUARD_REPAIR_SOURCE_REQUIRED: " + repr(node))
 

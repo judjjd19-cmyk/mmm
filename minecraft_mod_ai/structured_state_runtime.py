@@ -2421,10 +2421,14 @@ private static boolean $mmmEquals(Object left, Object right) {
 }
 
 private static int $mmmCompare(Object left, Object right) {
-    if (left instanceof Number || right instanceof Number) {
-        return $mmmDecimal(left).compareTo($mmmDecimal(right));
+    // Unknown event inputs are resolved at runtime. They do not gain
+    // numeric authority from their spelling, Java truthiness or a fallback
+    // lexicographic comparison. Equality retains its separate semantics.
+    if (!(left instanceof Number) || !(right instanceof Number)) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_ORDERED_OPERAND_TYPE: expected two numeric values");
     }
-    return String.valueOf(left).compareTo(String.valueOf(right));
+    return $mmmDecimal(left).compareTo($mmmDecimal(right));
 }
 
 private static java.math.BigDecimal $mmmSumValue(Object value) {
