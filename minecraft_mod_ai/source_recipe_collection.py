@@ -82,6 +82,121 @@ def _repair_conversion_inputs(router, row, original_requirement, catalogue, reso
     return repair_material_frontier(resolved, roots, choose_inputs)
 
 
+def _author_legacy_recipe_rows(router, source, item_rows, required_recipe, runtime_only):
+    from .fixed_template_generation import generate_fixed_template_value
+    from .token_budgeted_text import token_budgeted_array, token_budgeted_text
+
+    # A sparse list of actual directed conversions, not a boolean scan of
+    # every possible output followed by a forced nonempty ingredient list.
+    # A missing item may be declared directly at the port that uses it.
+    item_id = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{1,63}$", "maxLength": 64}
+    new_item = {"type": "object", "properties": {
+        "new_item_id": item_id,
+        "role": token_budgeted_text(),
+    }, "required": ["new_item_id", "role"], "additionalProperties": False}
+    existing = [item["id"] for item in item_rows]
+    vanilla_ref = token_budgeted_text(
+        {"type": "string", "pattern": r"^minecraft:[a-z0-9_./-]+$"},
+        allow_pattern=True)
+    item_ref = {"anyOf": [
+        *([{"type": "string", "enum": existing}] if existing else []),
+        vanilla_ref, new_item,
+    ]}
+
+    def recipe_shape(owner, kind, ingredients):
+        fields = {"execution_owner": {"const": owner}, "kind": {"const": kind},
+                  "result": item_ref, "ingredients": ingredients,
+                  "runtime_details": (token_budgeted_text({"type": "string"})
+                                      if owner == "runtime_action" else {"const": ""})}
+        return {"type": "object", "properties": fields,
+                "required": list(fields), "additionalProperties": False}
+
+    variants = [recipe_shape("runtime_action", kind,
+                token_budgeted_array(item_ref, min_items=1))
+                for kind in ("crafting_recipe", "smelting_recipe")]
+    if not runtime_only:
+        # These are native Minecraft shapeless/furnace format limits,
+        # not an arbitrary limit on custom gameplay or collection size.
+        variants.extend(recipe_shape("vanilla_recipe", kind,
+            {"type": "array", "items": item_ref, "minItems": 1, "maxItems": limit})
+            for kind, limit in (("crafting_recipe", 9), ("smelting_recipe", 1)))
+    schema = {"type": "object", "properties": {
+        "recipes": token_budgeted_array({"anyOf": variants},
+                                        min_items=1 if required_recipe else 0),
+    }, "required": ["recipes"], "additionalProperties": False}
+    return generate_fixed_template_value(
+        router, "planner", (
+            {"role": "system", "content": (
+                "Author the actual sparse ingredient-to-result conversions belonging "
+                "to this exact resource and its execution behavior. Identify each "
+                "real result and only its required ingredients together. This resource "
+                "owns only the conversions described by exact_source_record; other "
+                "execution behaviors are contextual, not additional recipe requests. "
+                "Use the supplied same-owner registry definitions as the authority for "
+                "the identities, ingredient quantities, and results of this resource. "
+                "Do not create an alternative collection when those definitions already "
+                "specify one. Preserve every quantity as repetitions of its item port; "
+                "runtime_details supplements the table, not a second quantity authority. Never "
+                "convert the whole item catalogue into a recipe. Repeat an ingredient "
+                "only for a real required quantity. Existing items are selected by "
+                "their exact ID, including registered blocks which already have a BlockItem. "
+                "For actual built-in Minecraft items use their existing minecraft: namespace "
+                "identifier, never create a mod copy. Only if a genuinely new mod item "
+                "is required and absent, declare its new_item_id and role at that port. "
+                "Reuse the same identity for the same item. Do not "
+                "substitute seeds, generic item categories, or unrelated dishes "
+                "for a specifically required item. Avoid duplicate conversions. "
+                "Use vanilla_recipe only for an independently usable ordinary "
+                "native shapeless recipe or furnace recipe. Guarded or action-owned "
+                "conversions are runtime_action. For runtime_details, return empty "
+                "only if the source's entire data record can be represented by a "
+                "simple ingredients/result table; otherwise preserve the additional "
+                "data fields, concrete values and contextual distinctions required "
+                "by this conversion (such as grouping, conditions, output metadata "
+                "or quantities). A custom registry must not be replaced by a native "
+                "recipe or a stripped-down table. Return no rows if there is no "
+                "actual conversion in this source."),
+            },
+            {"role": "user", "content": json.dumps(source, ensure_ascii=False,
+                                                    separators=(",", ":"))},
+        ), response_schema=schema, enable_tools=False,
+        description="Author source-owned sparse item conversions",
+    )
+
+
+def _resolve_legacy_recipe_ports(router, row, original_requirement, source, entities, pending_items, proposed, *,
+                                 registry_records, execution_behaviors, progress, checkpoint):
+    # Material identity is settled BEFORE graph/registry IDs and recipe
+    # hashes are frozen. Existing-item reuse is not a string-similarity
+    # heuristic: a closed semantic decision selects an actual catalogue ID.
+    from .conversion_material_admission import verify_changed_material_ports
+    from .recipe_item_identity import reconcile_recipe_item_identities
+    aliases, refinements = reconcile_recipe_item_identities(
+        router, row, source, entities, pending_items, proposed,
+        progress=progress, checkpoint=checkpoint,
+    )
+    # Bind all material identities before freezing their conversion edges.
+    resolved = [(owner, kind, [aliases.get(item, item) for item in ingredients],
+                 aliases.get(output, output), details)
+                for owner, kind, ingredients, output, details in proposed]
+    catalogue = {**entities, **{name: item for name, item in pending_items.items()
+                                if name not in aliases}}
+    resolved, _repairs = _repair_conversion_inputs(
+        router, row, original_requirement, catalogue, resolved,
+        registry_records=registry_records, execution_behaviors=execution_behaviors,
+        progress=progress, checkpoint=checkpoint)
+    # Alias reconciliation and constructive reachability are not semantic
+    # authority to debit a different material. The final catalogue is supplied
+    # for just those rows changed after their initial material admission.
+    if execution_behaviors or registry_records:
+        final_source = {**source, "materialized_item_targets": [
+            {"id": name, **dict(item)} for name, item in sorted(catalogue.items())
+            if item.get("kind") in _RECIPE_ITEM_KINDS]}
+        verify_changed_material_ports(router, final_source, proposed, resolved,
+                                      progress=progress, checkpoint=checkpoint)
+    return resolved, aliases, refinements
+
+
 def materialize_recipe_collection(
     row: Mapping, original_requirement: str,
     entities: Mapping[str, Mapping], *,
@@ -123,86 +238,14 @@ def materialize_recipe_collection(
     ).hexdigest()
     identity = "recipe-collection-v14:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
-    if saved is None:
-        from .fixed_template_generation import generate_fixed_template_value
-        from .token_budgeted_text import token_budgeted_array, token_budgeted_text
-
-        # A sparse list of actual directed conversions, not a boolean scan of
-        # every possible output followed by a forced nonempty ingredient list.
-        # A missing item may be declared directly at the port that uses it.
-        item_id = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{1,63}$", "maxLength": 64}
-        new_item = {"type": "object", "properties": {
-            "new_item_id": item_id,
-            "role": token_budgeted_text(),
-        }, "required": ["new_item_id", "role"], "additionalProperties": False}
-        existing = [item["id"] for item in item_rows]
-        vanilla_ref = token_budgeted_text(
-            {"type": "string", "pattern": r"^minecraft:[a-z0-9_./-]+$"},
-            allow_pattern=True)
-        item_ref = {"anyOf": [
-            *([{"type": "string", "enum": existing}] if existing else []),
-            vanilla_ref, new_item,
-        ]}
-
-        def recipe_shape(owner, kind, ingredients):
-            fields = {"execution_owner": {"const": owner}, "kind": {"const": kind},
-                      "result": item_ref, "ingredients": ingredients,
-                      "runtime_details": (token_budgeted_text({"type": "string"})
-                                          if owner == "runtime_action" else {"const": ""})}
-            return {"type": "object", "properties": fields,
-                    "required": list(fields), "additionalProperties": False}
-
-        variants = [recipe_shape("runtime_action", kind,
-                    token_budgeted_array(item_ref, min_items=1))
-                    for kind in ("crafting_recipe", "smelting_recipe")]
-        if not runtime_only:
-            # These are native Minecraft shapeless/furnace format limits,
-            # not an arbitrary limit on custom gameplay or collection size.
-            variants.extend(recipe_shape("vanilla_recipe", kind,
-                {"type": "array", "items": item_ref, "minItems": 1, "maxItems": limit})
-                for kind, limit in (("crafting_recipe", 9), ("smelting_recipe", 1)))
-        schema = {"type": "object", "properties": {
-            "recipes": token_budgeted_array({"anyOf": variants},
-                                            min_items=1 if required_recipe else 0),
-        }, "required": ["recipes"], "additionalProperties": False}
-        saved = generate_fixed_template_value(
-            router, "planner", (
-                {"role": "system", "content": (
-                    "Author the actual sparse ingredient-to-result conversions belonging "
-                    "to this exact resource and its execution behavior. Identify each "
-                    "real result and only its required ingredients together. This resource "
-                    "owns only the conversions described by exact_source_record; other "
-                    "execution behaviors are contextual, not additional recipe requests. "
-                    "Use the supplied same-owner registry definitions as the authority for "
-                    "the identities, ingredient quantities, and results of this resource. "
-                    "Do not create an alternative collection when those definitions already "
-                    "specify one. Preserve every quantity as repetitions of its item port; "
-                    "runtime_details supplements the table, not a second quantity authority. Never "
-                    "convert the whole item catalogue into a recipe. Repeat an ingredient "
-                    "only for a real required quantity. Existing items are selected by "
-                    "their exact ID, including registered blocks which already have a BlockItem. "
-                    "For actual built-in Minecraft items use their existing minecraft: namespace "
-                    "identifier, never create a mod copy. Only if a genuinely new mod item "
-                    "is required and absent, declare its new_item_id and role at that port. "
-                    "Reuse the same identity for the same item. Do not "
-                    "substitute seeds, generic item categories, or unrelated dishes "
-                    "for a specifically required item. Avoid duplicate conversions. "
-                    "Use vanilla_recipe only for an independently usable ordinary "
-                    "native shapeless recipe or furnace recipe. Guarded or action-owned "
-                    "conversions are runtime_action. For runtime_details, return empty "
-                    "only if the source's entire data record can be represented by a "
-                    "simple ingredients/result table; otherwise preserve the additional "
-                    "data fields, concrete values and contextual distinctions required "
-                    "by this conversion (such as grouping, conditions, output metadata "
-                    "or quantities). A custom registry must not be replaced by a native "
-                    "recipe or a stripped-down table. Return no rows if there is no "
-                    "actual conversion in this source."),
-                },
-                {"role": "user", "content": json.dumps(source, ensure_ascii=False,
-                                                        separators=(",", ":"))},
-            ), response_schema=schema, enable_tools=False,
-            description="Author source-owned sparse item conversions",
-        )
+    source_bound = require_resource_authority and resource_role == "material_transfer"
+    if source_bound:
+        from .recipe_source_contract import author_source_bound_collection
+        saved = {"recipes": author_source_bound_collection(
+            router, source, entities, runtime_only=runtime_only,
+            progress=progress, checkpoint=checkpoint)}
+    elif saved is None:
+        saved = _author_legacy_recipe_rows(router, source, item_rows, required_recipe, runtime_only)
     if not isinstance(saved, Mapping) or set(saved) != {"recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
     authored = saved["recipes"]
@@ -221,11 +264,12 @@ def materialize_recipe_collection(
                 or not isinstance(candidate["runtime_details"], str)):
             raise ValueError("SOURCE_RECIPE_COLLECTION_FORMAT_INVALID")
     from .conversion_material_admission import (
-        admit_runtime_material_rows, verify_changed_material_ports,
+        admit_runtime_material_rows,
     )
-    authored = admit_runtime_material_rows(
-        router, source, authored, progress=progress, checkpoint=checkpoint,
-        require_resource_authority=require_resource_authority, resource_role=resource_role)
+    if not source_bound:
+        authored = admit_runtime_material_rows(
+            router, source, authored, progress=progress, checkpoint=checkpoint,
+            require_resource_authority=require_resource_authority, resource_role=resource_role)
     if required_recipe and not authored:
         raise ValueError("SOURCE_RECIPE_REQUIRED_MATERIAL_TRANSFER_MISSING")
     pending_items = {}
@@ -279,33 +323,15 @@ def materialize_recipe_collection(
         ingredients = [item_port(ref) for ref in raw_ingredients]
         proposed.append((owner, kind, ingredients, output, details))
 
-    # Material identity is settled BEFORE graph/registry IDs and recipe
-    # hashes are frozen. Existing-item reuse is not a string-similarity
-    # heuristic: a closed semantic decision selects an actual catalogue ID.
-    from .recipe_item_identity import reconcile_recipe_item_identities
-    aliases, refinements = reconcile_recipe_item_identities(
-        router, row, source, entities, pending_items, proposed,
-        progress=progress, checkpoint=checkpoint,
-    )
-    # Bind all material identities before freezing their conversion edges.
-    resolved = [(owner, kind, [aliases.get(item, item) for item in ingredients],
-                 aliases.get(output, output), details)
-                for owner, kind, ingredients, output, details in proposed]
-    catalogue = {**entities, **{name: item for name, item in pending_items.items()
-                                if name not in aliases}}
-    resolved, _repairs = _repair_conversion_inputs(
-        router, row, original_requirement, catalogue, resolved,
-        registry_records=registry_records, execution_behaviors=execution_behaviors,
-        progress=progress, checkpoint=checkpoint)
-    # Alias reconciliation and constructive reachability are not semantic
-    # authority to debit a different material. The final catalogue is supplied
-    # for just those rows changed after their initial material admission.
-    if execution_behaviors or registry_records:
-        final_source = {**source, "materialized_item_targets": [
-            {"id": name, **dict(item)} for name, item in sorted(catalogue.items())
-            if item.get("kind") in _RECIPE_ITEM_KINDS]}
-        verify_changed_material_ports(router, final_source, proposed, resolved,
-                                      progress=progress, checkpoint=checkpoint)
+    if source_bound:
+        # Source-bound port identities and multiplicities were already admitted.
+        # Neither a second alias selector nor a frontier repair may rewrite them.
+        resolved, aliases, refinements = proposed, {}, {}
+    else:
+        resolved, aliases, refinements = _resolve_legacy_recipe_ports(
+            router, row, original_requirement, source, entities, pending_items, proposed,
+            registry_records=registry_records, execution_behaviors=execution_behaviors,
+            progress=progress, checkpoint=checkpoint)
     recipes = []
     signatures = set()
     for owner, kind, ingredients, output, details in resolved:
@@ -377,7 +403,7 @@ def materialize_recipe_collection(
                     "source_id": entity_id, "target_id": output}] if output in entities else []),
             ],
         })
-    if (progress or {}).get(identity) is None:
+    if not source_bound and (progress or {}).get(identity) is None:
         payload = saved
         if checkpoint is not None:
             checkpoint(identity, payload)

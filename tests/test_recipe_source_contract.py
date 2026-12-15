@@ -1,0 +1,85 @@
+"""Source rows own topology, quantity and material identity before publication."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from minecraft_mod_ai import fixed_template_generation
+from minecraft_mod_ai.recipe_source_contract import TransferContractRejected
+from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
+
+
+CLAUSES = ("A: consumes 2 raw copper to make Copper Plate.",
+           "B: consumes 3 raw tin to make Tin Plate.")
+RECORD = {"kind": "registry", "purpose": " ".join(CLAUSES), "source_requirement_id": "r"}
+ENTITIES = {name: {"entity_id": name, "kind": "item", "role": name,
+                   "requirement_refs": ["r"], "source_clauses": ["Process materials"],
+                   "implementation_obligations": [name]}
+            for name in ("copper_plate", "tin_plate")}
+UNITS = [{"source_ref": "resource.purpose", "clause": clause, "result_quote": result,
+          "input_occurrences": [raw] * count}
+         for clause, result, raw, count in zip(CLAUSES, ("Copper Plate", "Tin Plate"),
+                                               ("raw copper", "raw tin"), (2, 3), strict=True)]
+BINDINGS = {"u" + str(i): {"execution_owner": "runtime_action", "kind": "crafting_recipe",
+                          "inputs": {"i0": {"new_item_id": raw, "role": "Unprocessed material"}},
+                          "result": result, "runtime_details": "Process at station"}
+            for i, (raw, result) in enumerate((("raw_copper", "copper_plate"), ("raw_tin", "tin_plate")))}
+
+
+def run(entities, progress, transfers):
+    return materialize_recipe_collection(RECORD, "Process materials", entities,
+        router=SimpleNamespace(generate_text=lambda: None), source_record_index=0,
+        require_resource_authority=True, runtime_only=True, runtime_conversions=transfers,
+        progress=progress)
+
+
+def test_source_contract_repairs_whole_conflated_collection_before_registration(monkeypatch):
+    calls = []
+    conflated = {"source_ref": "resource.purpose", "clause": RECORD["purpose"],
+                 "result_quote": "Copper Plate", "input_occurrences": ["raw copper", "raw tin"]}
+    bad_binding = deepcopy(BINDINGS["u0"])
+    bad_binding["inputs"]["i1"] = {"new_item_id": "raw_tin", "role": "Raw tin"}
+    answers = iter([{"resource_role": "material_transfer"}, {"units": [conflated]},
+                    {"u0": bad_binding}, {"coverage": "incomplete", "u0": "conflated"},
+                    {"units": UNITS}, BINDINGS,
+                    {"coverage": "complete", "u0": "exact", "u1": "exact"}])
+    def answer(router, role, messages, **kwargs):
+        calls.append((kwargs["description"], json.loads(messages[-1]["content"])))
+        return next(answers)
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", answer)
+    entities, progress, transfers = deepcopy(ENTITIES), {}, {}
+    assert run(entities, progress, transfers) == []
+    assert [r["result"] for r in transfers["0"]] == ["copper_plate", "tin_plate"]
+    assert [r["ingredients"] for r in transfers["0"]] == [["raw_copper"] * 2, ["raw_tin"] * 3]
+    assert set(entities) == {*ENTITIES, "raw_copper", "raw_tin"}
+    assert len(calls) == 7
+    assert "conflated" in calls[4][1]["prior_rejection"]
+    replay = {}
+    assert run(deepcopy(ENTITIES), progress, replay) == []
+    assert replay == transfers and len(calls) == 7
+    assert not any(k.startswith("recipe-material-identities-v1") for k in progress)
+
+
+def test_failed_source_contract_cannot_publish_items_or_transfer_rows(monkeypatch):
+    invalid = deepcopy(UNITS)
+    invalid[0]["clause"] = "A fabricated source quote"
+    answers = iter([{"resource_role": "material_transfer"}, {"units": invalid}, {"units": invalid}])
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", lambda *a, **k: next(answers))
+    entities, progress, transfers = deepcopy(ENTITIES), {}, {}
+    with pytest.raises(TransferContractRejected, match="WITNESS_NOT_UNIQUE"):
+        run(entities, progress, transfers)
+    assert entities == ENTITIES and transfers == {}
+    assert not any(k.startswith("recipe-source-contract") for k in progress)
+
+
+def test_known_result_cannot_be_replaced_by_unrelated_material(monkeypatch):
+    bad = deepcopy(BINDINGS)
+    bad["u0"]["result"] = "tin_plate"
+    answers = iter([{"resource_role": "material_transfer"}, {"units": UNITS}, bad,
+                    {"units": UNITS}, BINDINGS,
+                    {"coverage": "complete", "u0": "exact", "u1": "exact"}])
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", lambda *a, **k: next(answers))
+    entities, transfers = deepcopy(ENTITIES), {}
+    assert run(entities, {}, transfers) == []
+    assert transfers["0"][0]["result"] == "copper_plate"
