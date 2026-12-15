@@ -63,6 +63,10 @@ class Router:
                 entry["ports"] = []
         if self.change == "missing_alternative":
             decision["stage1"].pop()
+        if self.change == "missing_path_read":
+            decision["stage1"][1]["ports"] = []
+        if self.change == "shared_write":
+            decision["stage1"][1]["ports"].append("p1")
         return decision
 
 
@@ -91,6 +95,8 @@ def test_sequence_binds_distinct_owners_and_accesses_without_new_handler():
     ("wrong_write", "WRITE_AUTHORITY_MISMATCH"),
     ("lost_read", "ACCESS_COVERAGE"),
     ("missing_alternative", "ACTIVATION_COVERAGE"),
+    ("missing_path_read", "ALTERNATIVE_READ_MISSING"),
+    ("shared_write", "SHARED_WRITE_REQUIRES_COMMON_OWNER"),
 ])
 def test_invalid_sequence_allocation_never_removes_source(change, error):
     plan = fixture()
@@ -121,3 +127,25 @@ def test_empty_access_schema_is_valid_and_compound_peer_is_not_an_owner():
     plan.request_scope["behavior_requirements"].append(extra)
     choices = _candidates(raw, sequence_parts(raw), plan.request_scope["behavior_requirements"])
     assert "composite_peer" not in choices[1]
+
+
+
+def test_native_and_command_alternatives_bind_by_distinct_occurrence_type():
+    from minecraft_mod_ai.source_sequence_ownership import _candidates, sequence_parts
+    plan = fixture()
+    raw = plan.request_scope["behavior_requirements"][-1]
+    raw["trigger"] = raw["trigger"].replace("docking interaction", "right-click on a placed docking block")
+    choices = _candidates(raw, sequence_parts(raw), plan.request_scope["behavior_requirements"])
+    assert set(choices[1]) == {"native", "command"}
+    bound = bind_ordered_behavior_sequences(Router(), plan)
+    validate_ordered_behavior_sequences(bound)
+
+
+def test_reconciled_owner_cannot_drop_a_live_declared_state_port():
+    plan = fixture()
+    plan.structured_sections["state_model"]["specification"]["variables"] = [
+        {"name": "selection", "type": "string", "owner": "player"}]
+    bound = bind_ordered_behavior_sequences(Router(), plan)
+    bound.request_scope["behavior_requirements"][1]["state_reads"] = []
+    with pytest.raises(ValueError, match="LIVE_STATE_PORT_LOST"):
+        validate_ordered_behavior_sequences(bound)

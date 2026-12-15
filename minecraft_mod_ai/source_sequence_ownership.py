@@ -28,7 +28,7 @@ _EFFECT_CUT = re.compile(
 _EFFECT_BODY = re.compile(r"^\s*(?:on|when|upon|after)\s+[^,;.!?\n]{1,280},\s*", re.I)
 _COMMAND = re.compile(r"\bcommand\b", re.I)
 _ALTERNATIVE = re.compile(r"\s+or\s+", re.I)
-_OCCURRENCE_NOUN = re.compile(r"\b(?:interaction|command|click|tick|button|event|submission)\b", re.I)
+_OCCURRENCE_NOUN = re.compile(r"\b(?:interaction|command|click\w*|tick|button|event|submission)\b", re.I)
 
 
 def sequence_parts(row):
@@ -52,9 +52,13 @@ def sequence_parts(row):
     return result
 
 
-def _alternative_count(trigger):
+def _alternative_parts(trigger):
     parts = _ALTERNATIVE.split(trigger)
-    return len(parts) if len(parts) > 1 and all(_OCCURRENCE_NOUN.search(p) for p in parts) else 1
+    return parts if len(parts) > 1 and all(_OCCURRENCE_NOUN.search(p) for p in parts) else [trigger]
+
+
+def _alternative_count(trigger):
+    return len(_alternative_parts(trigger))
 
 
 def _ports(row):
@@ -63,9 +67,24 @@ def _ports(row):
                 (field, name) for field in _FIELDS for name in dict.fromkeys(row.get(field, ())))}
 
 
-def _candidates(row, stages, rows):
+def _peer_compatible(activation, peer):
     from .host_action_occurrence import select_original_player_action
 
+    family = runtime_occurrence_family(activation)
+    unit = clock_unit(activation)
+    actual = runtime_occurrence_family(peer)
+    trigger = peer["trigger"]
+    if unit:
+        return actual == family and clock_unit(trigger) == unit
+    if _COMMAND.search(activation):
+        return actual != "sampled_world_clock" and bool(_COMMAND.search(trigger))
+    if family:
+        return actual == family
+    return (actual != "sampled_world_clock" and not _COMMAND.search(trigger)
+            and (actual is not None or select_original_player_action(peer) is not None))
+
+
+def _candidates(row, stages, rows):
     peers = [peer for peer in rows
              if peer["behavior_id"] != row["behavior_id"]
              and peer["requirement_id"] == row["requirement_id"]
@@ -74,24 +93,28 @@ def _candidates(row, stages, rows):
              and not _compound_native_activation(peer["trigger"])]
     result = []
     for stage in stages:
-        family = runtime_occurrence_family(stage["trigger"])
-        unit = clock_unit(stage["trigger"])
-        choices = {}
-        for peer in peers:
-            trigger = peer["trigger"]
-            actual = runtime_occurrence_family(peer)
-            if unit:
-                compatible = actual == family and clock_unit(trigger) == unit
-            elif family:
-                compatible = actual == family
-            else:
-                compatible = actual != "sampled_world_clock" and (
-                    actual is not None or _COMMAND.search(trigger)
-                    or select_original_player_action(peer) is not None)
-            if compatible:
-                choices[peer["behavior_id"]] = peer
-        result.append(choices)
+        alternatives = _alternative_parts(stage["trigger"])
+        result.append({peer["behavior_id"]: peer for peer in peers
+                       if any(_peer_compatible(part, peer) for part in alternatives)})
     return result
+
+
+def _covers_alternatives(stage, owners):
+    # Each independent activation needs a distinct compatible source port.
+    # A bipartite matching checks the modality constraints without assigning
+    # a gameplay meaning by textual similarity or duplicate owner count.
+    alternatives = _alternative_parts(stage["trigger"])
+    assigned = {}
+    def match(index, seen):
+        for bid, peer in owners.items():
+            if bid in seen or not _peer_compatible(alternatives[index], peer):
+                continue
+            seen.add(bid)
+            if bid not in assigned or match(assigned[bid], seen):
+                assigned[bid] = index
+                return True
+        return False
+    return all(match(i, set()) for i in range(len(alternatives)))
 
 
 def _write_stage_authority(row, stages, ports, sections):
@@ -140,11 +163,23 @@ def _validate_allocation(stages, choices, ports, authority, decision):
         selected = decision[f"stage{i}"]
         if len(selected) != _alternative_count(stage["trigger"]):
             raise ValueError("SOURCE_SEQUENCE_ACTIVATION_COVERAGE")
-        if _alternative_count(stage["trigger"]) > 1 and _COMMAND.search(stage["trigger"]):
-            command_count = sum(bool(_COMMAND.search(choices[i][entry["owner"]]["trigger"]))
-                                for entry in selected)
-            if command_count != 1:
-                raise ValueError("SOURCE_SEQUENCE_ALTERNATIVE_OWNER_MISMATCH")
+        selected_owners = {entry["owner"]: choices[i][entry["owner"]] for entry in selected
+                           if entry["owner"] in choices[i]}
+        if len(selected_owners) != len(selected) or not _covers_alternatives(stage, selected_owners):
+            raise ValueError("SOURCE_SEQUENCE_ALTERNATIVE_OWNER_MISMATCH")
+        # Every alternative runs the same source effect body. Its reads
+        # must be available on every path, not merely somewhere in the
+        # graph. A shared write needs a real common transaction producer;
+        # assigning it to just one alternative silently drops the other.
+        if len(selected) > 1:
+            stage_ports = {key for entry in selected for key in entry["ports"]}
+            for key in stage_ports:
+                if key not in ports:
+                    raise ValueError("SOURCE_SEQUENCE_PORT_UNKNOWN")
+                if ports[key]["field"].endswith("writes"):
+                    raise ValueError("SOURCE_SEQUENCE_SHARED_WRITE_REQUIRES_COMMON_OWNER")
+                if any(key not in entry["ports"] for entry in selected):
+                    raise ValueError("SOURCE_SEQUENCE_ALTERNATIVE_READ_MISSING")
         for entry in selected:
             owner = entry["owner"]
             if owner in used or owner not in choices[i]:
@@ -177,6 +212,8 @@ def validate_ordered_behavior_sequences(plan):
     active = {row["behavior_id"]: row for row in scope.get("behavior_requirements", ())}
     if not isinstance(receipts, dict):
         raise ValueError("SOURCE_SEQUENCE_LEDGER_INVALID")
+    variables = {row["name"] for row in plan.structured_sections.get("state_model", {})
+                 .get("specification", {}).get("variables", ()) if "name" in row}
     for bid, receipt in receipts.items():
         raw = receipt.get("source_behavior", {})
         stages = sequence_parts(raw)
@@ -197,6 +234,21 @@ def validate_ordered_behavior_sequences(plan):
                     or stages[stage]["body"] not in owner.get("effects", "")):
                 raise ValueError("SOURCE_SEQUENCE_OWNER_DRIFT: " + bid)
             owners.add(entry["owner"])
+            for key in entry["ports"]:
+                port = receipt["ports"].get(key)
+                if not isinstance(port, dict):
+                    raise ValueError("SOURCE_SEQUENCE_PORT_UNKNOWN")
+                field, name = port["field"], port["name"]
+                if field not in {"state_reads", "state_writes"} or name not in variables:
+                    continue
+                if name in scope.get("clock_owned_state_policies", {}):
+                    # Existing clock authority has its own delegated-writer
+                    # verification at the downstream state boundary.
+                    continue
+                binding = scope.get("behavior_state_bindings", {}).get(name, {})
+                targets = {name, binding.get("state_name", name)}
+                if not targets.intersection(owner.get(field, ())):
+                    raise ValueError("SOURCE_SEQUENCE_LIVE_STATE_PORT_LOST: " + bid + "/" + key)
         choices = _candidates(raw, stages, list(active.values()))
         decision = {"decision": "bind", **{
             f"stage{i}": [{"owner": item["owner"], "ports": item["ports"]}
