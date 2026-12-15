@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 
 from .fixed_template_generation import _validate_native_arguments
+from .host_port_schema import closed_object as closed
 from .java_operation_ir import java_literal
 from .structured_output import StructuredOutputValidationError
 from .typed_resources import JsonResource
@@ -1097,9 +1098,6 @@ def collection_predicate_options(runtime_inputs, numeric_sources):
         if not isinstance(typed, dict) or not typed:
             continue
         keys = sorted(typed)
-        def closed(fields):
-            return {"type": "object", "properties": fields,
-                    "required": list(fields), "additionalProperties": False}
         options.append(closed({
             "map_id": {"type": "string", "enum": [name]},
             "key": {"type": "string", "enum": keys},

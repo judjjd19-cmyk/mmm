@@ -11,7 +11,7 @@ import json
 from copy import deepcopy
 
 RESOURCE_KINDS = frozenset({"crafting_recipe", "smelting_recipe", "registry_tag"})
-AUDIT_VERSION = "mmm/content-edge-adjudication-v4"
+from .physical_owner_recovery import RELATION_AUDIT_VERSION as AUDIT_VERSION
 
 
 def _digest(value):
