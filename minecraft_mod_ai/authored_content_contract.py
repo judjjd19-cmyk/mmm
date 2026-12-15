@@ -40,6 +40,27 @@ GAMEPLAY_CONTENT_DRIVER_CONCERNS: dict[str, tuple[str, ...]] = {
 }
 
 
+def gameplay_record_requirement(record, section, concern, ordinal, requested_prompt):
+    """One stable source identity shared by discovery and replay checks."""
+    statement = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    label = f"{section}.{concern}[{ordinal}]"
+    digest = hashlib.sha256(
+        (requested_prompt + "\n" + label + "\n" + statement).encode("utf-8")
+    ).hexdigest()[:16]
+    return {
+        "requirement_id": f"gameplay_{digest}",
+        "statement": f"Implement gameplay obligation {label}: {statement}",
+        "source_span": {"text": statement},
+        "design_context": {
+            "requested_prompt": requested_prompt,
+            "source_section": section,
+            "source_concern": concern,
+            "source_index": ordinal,
+            "gameplay_record": deepcopy(record),
+        },
+    }
+
+
 def _gameplay_content_requirements(
     structured_sections: Mapping[str, Any],
     *,
@@ -63,25 +84,8 @@ def _gameplay_content_requirements(
         available = active_concern_records(structured_sections, section)
         for concern in concerns:
             for ordinal, record in enumerate(available.get(concern, ())):
-                statement = json.dumps(record, ensure_ascii=False, sort_keys=True)
-                if not statement.strip():
-                    continue
-                label = f"{section}.{concern}[{ordinal}]"
-                digest = hashlib.sha256(
-                    (requested_prompt + "\n" + label + "\n" + statement).encode("utf-8")
-                ).hexdigest()[:16]
-                requirements.append({
-                    "requirement_id": f"gameplay_{digest}",
-                    "statement": f"Implement gameplay obligation {label}: {statement}",
-                    "source_span": {"text": statement},
-                    "design_context": {
-                        "requested_prompt": requested_prompt,
-                        "source_section": section,
-                        "source_concern": concern,
-                        "source_index": ordinal,
-                        "gameplay_record": deepcopy(record),
-                    },
-                })
+                requirements.append(gameplay_record_requirement(
+                    record, section, concern, ordinal, requested_prompt))
     return requirements
 
 

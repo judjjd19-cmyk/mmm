@@ -19,7 +19,7 @@ SCOPE = {"requirements": [{"requirement_id": "device", "statement": PROMPT}]}
 
 
 def fixture():
-    return {
+    sections = {
         "state_model": {"specification": {"variables": [
             {"name": "device_records", "owner": "server", "type": "map",
              "default": "{}", "domain": "Map<Position, Record>", "unit": "unitless"}]}},
@@ -32,6 +32,19 @@ def fixture():
              "source_requirement_id": "device"},
         ]}},
     }
+    # Use the actual canonical section schema for catalog tests. Rejected
+    # lookup variants below intentionally exercise the narrow replay gate.
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    for section, container in sections.items():
+        container["constraint_evidence_refs"] = []
+        spec = container["specification"]
+        for concern in DETAIL_RECORDS[section]:
+            if concern != "inapplicable_concerns":
+                spec.setdefault(concern, [])
+        spec["inapplicable_concerns"] = [
+            {"concern": name, "reason": "Not applicable to this fixture."}
+            for name, rows in spec.items() if name != "inapplicable_concerns" and not rows]
+    return sections
 
 
 def test_canonical_lookup_has_no_material_discovery_task_and_keeps_source():

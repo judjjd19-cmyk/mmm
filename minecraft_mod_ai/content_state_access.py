@@ -73,9 +73,15 @@ def lookup_owners(sections, scope, gameplay_requirements):
 
 
 def expected_lookup_owners(sections, scope, prompt):
-    from .authored_content_contract import _gameplay_content_requirements
-    return lookup_owners(sections, scope, _gameplay_content_requirements(
-        sections, requested_prompt=prompt))
+    # A recovery admission check must not reinterpret every unrelated
+    # worksheet or fail merely because a legacy snapshot contains a partial
+    # section. The canonical schema is independently checked by production.
+    from .authored_content_contract import gameplay_record_requirement
+    steps = sections.get("algorithm", {}).get("specification", {}).get("steps", ())
+    records = [dict(row) for row in steps if isinstance(row, Mapping)]
+    return lookup_owners(sections, scope, (
+        gameplay_record_requirement(row, "algorithm", "steps", index, prompt)
+        for index, row in enumerate(records) if row.get("operation") == "lookup"))
 
 
 def lookup_projection_current(design, expected):
