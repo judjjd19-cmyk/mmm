@@ -83,3 +83,41 @@ def test_known_result_cannot_be_replaced_by_unrelated_material(monkeypatch):
     entities, transfers = deepcopy(ENTITIES), {}
     assert run(entities, {}, transfers) == []
     assert transfers["0"][0]["result"] == "copper_plate"
+
+
+def test_source_witnesses_never_cross_requirement_owners():
+    from minecraft_mod_ai.recipe_source_contract import _source_texts
+
+    source = {
+        "exact_source_record": {"kind": "registry", "source_requirement_id": "r"},
+        "original_requirement": "Transform material A into material B.",
+        "source_registry_definitions": [
+            {"definition": "Owned source definition", "source_requirement_id": "r"},
+            {"definition": "Unowned definition"},
+            {"definition": "Foreign definition", "source_requirement_id": "foreign"},
+        ],
+        "source_execution_behaviors": [
+            {"requirement_id": "r", "record": {"source_requirement_id": "r", "server_action": "Exact owned transfer"}},
+            {"requirement_id": "foreign", "record": {"source_requirement_id": "r", "server_action": "Foreign wrapper"}},
+            {"requirement_id": "r", "record": {"source_requirement_id": "foreign", "server_action": "Foreign record"}},
+            {"requirement_id": "r", "runtime_state_reads": ["Inferred model state"]},
+        ],
+    }
+    texts = _source_texts(source)
+    assert texts["requirement"] == source["original_requirement"]
+    assert texts["registry[0].definition"] == "Owned source definition"
+    assert texts["execution[0].record.server_action"] == "Exact owned transfer"
+    assert not any(k.startswith(("registry[1]", "registry[2]", "execution[1]", "execution[2]", "execution[3]")) for k in texts)
+
+
+def test_new_item_identity_cannot_declare_two_different_materials(monkeypatch):
+    bad = deepcopy(BINDINGS)
+    bad["u1"]["inputs"]["i0"] = {"new_item_id": "raw_copper", "role": "Different material"}
+    answers = iter([{"resource_role": "material_transfer"}, {"units": UNITS}, bad,
+                    {"units": UNITS}, bad])
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", lambda *a, **k: next(answers))
+    entities, progress, transfers = deepcopy(ENTITIES), {}, {}
+    with pytest.raises(TransferContractRejected, match="NEW_ITEM_DECLARATION_DRIFT"):
+        run(entities, progress, transfers)
+    assert entities == ENTITIES and transfers == {}
+    assert not any(k.startswith("recipe-source-contract") for k in progress)

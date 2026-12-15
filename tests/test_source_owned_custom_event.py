@@ -451,7 +451,7 @@ def test_symlink_within_project_is_not_safe_output_location(tmp_path):
     path = next(tmp_path / filename for filename in plan["files"] if "/mixin/" in filename)
     path.parent.mkdir(parents=True, exist_ok=True)
     target = tmp_path / "existing.java"
-    target.write_text(plan["files"][str(path.relative_to(tmp_path))])
+    target.write_bytes(plan["files"][path.relative_to(tmp_path).as_posix()].encode("utf-8"))
     path.symlink_to(target)
     with pytest.raises(ValueError, match="SOURCE_SITE_PATH_UNSAFE"):
         materialize_verified_custom_event(
@@ -540,3 +540,24 @@ def test_event_materialization_rolls_back_even_if_atomic_write_raises_after_repl
     assert all(not (tmp_path / name).exists() for name in expected["files"])
     receipt_folder = tmp_path / ".mmm/source-producers"
     assert not receipt_folder.exists() or not list(receipt_folder.glob("*.json"))
+
+
+def test_generated_source_receipts_reject_newline_only_byte_changes(tmp_path):
+    from minecraft_mod_ai.source_owned_custom_event import read_verified_custom_event_receipts
+
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b'{"id":"custommod"}\r\n')
+    result = materialize_verified_custom_event(
+        project_root=tmp_path, symbols=SYMBOLS, source_site_ref="opaqueMethod",
+        behavior_id="buy_module", package="example.generated")
+    for relative, content in result["files"].items():
+        assert (tmp_path / relative).read_bytes() == content.encode("utf-8")
+    assert (tmp_path / ".mmm/source-producer.lock").is_file()
+    source = next(tmp_path / relative for relative in result["files"] if relative.endswith(".java"))
+    raw = source.read_bytes()
+    assert b"\n" in raw and b"\r\n" not in raw
+    source.write_bytes(raw.replace(b"\n", b"\r\n"))
+    with pytest.raises(ValueError, match="SOURCE_SITE_.*(?:DRIFT|MISMATCH|CONFLICT)"):
+        read_verified_custom_event_receipts(project_root=tmp_path, symbols=SYMBOLS,
+            behavior_ids=["buy_module"], package="example.generated")

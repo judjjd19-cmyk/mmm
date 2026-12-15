@@ -61,13 +61,13 @@ def test_selected_host_set_reaches_all_registration_jobs_and_timer(tmp_path, mon
     assert "BLOCK = Registry.register" not in source
     path = tmp_path / spec["target_path"]
     path.parent.mkdir(parents=True)
-    path.write_text(source, encoding="utf-8")
+    path.write_bytes(source.encode("utf-8"))
     context = {"project_root": str(tmp_path), "target": {"minecraft_version": "26.2"},
                "host_verified_prerequisite_api": [{"authority": "materialized_prerequisite_declarations",
                 "path": spec["target_path"], "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}]}
     timer_owner, = materialized_timer_owners(context).values()
     assert timer_owner["block_ids"] == ["testmod:bench", "testmod:press"]
-    path.write_text(source.replace("BLOCK_0, BLOCK_1).build()", "BLOCK_0).build()"), encoding="utf-8")
+    path.write_bytes(source.replace("BLOCK_0, BLOCK_1).build()", "BLOCK_0).build()").encode("utf-8"))
     context["host_verified_prerequisite_api"][0]["source_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     assert materialized_timer_owners(context) == {}
 

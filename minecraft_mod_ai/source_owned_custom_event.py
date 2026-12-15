@@ -40,8 +40,8 @@ def _atomic_write(path: Path, contents: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".mmm-source-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(contents)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(contents.encode("utf-8"))
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -246,13 +246,11 @@ def materialize_verified_custom_event(
     manifest = root / "src/main/resources/fabric.mod.json"
     if not manifest.is_file() or manifest.is_symlink():
         raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_REQUIRED")
-    import fcntl
+    from .checkpoint_transaction import checkpoint_file_lock
     from .project_write_lock import project_write_lock
-    lock = root / ".mmm/source-producer.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    with project_write_lock(root), lock.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    lock = root / ".mmm/source-producer"
+    with project_write_lock(root), checkpoint_file_lock(lock):
+        metadata = json.loads(manifest.read_bytes().decode("utf-8"))
         if not isinstance(metadata, dict) or not isinstance(metadata.get("id"), str):
             raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_INVALID")
         mixins = metadata.get("mixins", [])
@@ -286,7 +284,7 @@ def materialize_verified_custom_event(
             path = candidate.resolve()
             if path != candidate.absolute() or not path.is_relative_to(root):
                 raise ValueError("SOURCE_SITE_PATH_UNSAFE")
-            if path.exists() and path.read_text(encoding="utf-8") != contents:
+            if path.exists() and path.read_bytes().decode("utf-8") != contents:
                 raise ValueError("SOURCE_SITE_EXISTING_FILE_CONFLICT: " + relative)
         digest = hashlib.sha256(
             (behavior_id + "\0" + source_site_ref + "\0" + at).encode()
@@ -301,7 +299,7 @@ def materialize_verified_custom_event(
         expected_receipt = json.dumps(receipt, sort_keys=True, ensure_ascii=False) + "\n"
         if receipt_path.is_symlink():
             raise ValueError("SOURCE_SITE_RECEIPT_SYMLINK")
-        if receipt_path.exists() and receipt_path.read_text(encoding="utf-8") != expected_receipt:
+        if receipt_path.exists() and receipt_path.read_bytes().decode("utf-8") != expected_receipt:
             raise ValueError("SOURCE_SITE_RECEIPT_CONFLICT")
 
         # Each replace is atomic, but several replaces are not one
@@ -320,7 +318,7 @@ def materialize_verified_custom_event(
         # The proof receipt is the last write after all source and manifest files.
         if not receipt_path.exists():
             changes.append((receipt_path, expected_receipt))
-        original_manifest = manifest.read_text(encoding="utf-8")
+        original_manifest = manifest.read_bytes().decode("utf-8")
         try:
             for path, contents in changes:
                 _atomic_write(path, contents)
@@ -333,14 +331,14 @@ def materialize_verified_custom_event(
             for path, contents in reversed(changes):
                 try:
                     if path == manifest:
-                        actual = path.read_text(encoding="utf-8")
+                        actual = path.read_bytes().decode("utf-8")
                         if actual == original_manifest:
                             continue
                         if actual != contents:
                             raise ValueError("manifest changed to unknown bytes")
                         _atomic_write(path, original_manifest)
                     elif path.exists() or path.is_symlink():
-                        if path.is_symlink() or path.read_text(encoding="utf-8") != contents:
+                        if path.is_symlink() or path.read_bytes().decode("utf-8") != contents:
                             raise ValueError("new source changed to unknown bytes")
                         path.unlink()
                 except BaseException as rollback_error:
@@ -349,7 +347,7 @@ def materialize_verified_custom_event(
             for path, _contents in changes:
                 try:
                     restored = (
-                        path.read_text(encoding="utf-8") == original_manifest
+                        path.read_bytes().decode("utf-8") == original_manifest
                         if path == manifest else
                         not path.exists() and not path.is_symlink()
                     )
@@ -362,7 +360,6 @@ def materialize_verified_custom_event(
                     "SOURCE_SITE_WRITE_ROLLBACK_UNCERTAIN: " + repr(rollback_errors)
                 ) from write_error
             raise
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     return result
 
 
@@ -383,7 +380,7 @@ def read_verified_custom_event_receipts(
         raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_SYMLINK")
     if not manifest.is_file():
         return []
-    config = json.loads(manifest.read_text(encoding="utf-8"))
+    config = json.loads(manifest.read_bytes().decode("utf-8"))
     if not isinstance(config, dict) or not isinstance(config.get("id"), str):
         raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_INVALID")
     present = config.get("mixins", [])
@@ -402,7 +399,7 @@ def read_verified_custom_event_receipts(
     for receipt_path in folder.glob("*.json"):
         if receipt_path.is_symlink():
             raise ValueError("SOURCE_SITE_RECEIPT_SYMLINK")
-        data = json.loads(receipt_path.read_text(encoding="utf-8"))
+        data = json.loads(receipt_path.read_bytes().decode("utf-8"))
         if not isinstance(data, dict) or data.get("schema") != "mmm/inspected-custom-source-receipt-v1":
             raise ValueError("SOURCE_SITE_RECEIPT_SCHEMA_INVALID")
         behavior_id = data.get("behavior_id")
@@ -428,7 +425,7 @@ def read_verified_custom_event_receipts(
             "java_version": data["java_version"],
             "at": data["at"],
         }, sort_keys=True, ensure_ascii=False) + "\n"
-        if receipt_path.read_text(encoding="utf-8") != expected_bytes:
+        if receipt_path.read_bytes().decode("utf-8") != expected_bytes:
             raise ValueError("SOURCE_SITE_RECEIPT_CONTENT_MISMATCH")
         expected = plan_verified_custom_event(
             symbols=symbols, source_site_ref=data["source_site_ref"],
@@ -453,7 +450,7 @@ def read_verified_custom_event_receipts(
                     or not path.is_relative_to(root)
                     or not path.is_file()):
                 raise ValueError("SOURCE_SITE_MATERIALIZED_FILE_MISSING")
-            if path.read_text(encoding="utf-8") != contents:
+            if path.read_bytes().decode("utf-8") != contents:
                 raise ValueError("SOURCE_SITE_MATERIALIZED_FILE_MISMATCH")
         checked[behavior_id] = expected["callback"]
     return list(checked.values())
