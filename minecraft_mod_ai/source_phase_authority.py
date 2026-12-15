@@ -128,7 +128,7 @@ def invalidate_behavior_projection(plan):
         "behavior_execution_owners", "block_instance_sampling",
         "placed_instance_state_contracts", "native_inventory_transaction_contracts",
         "clock_behavior_delegations", "clock_consumer_projections",
-        "autonomous_native_partitions", "source_operation_graph_decisions",
+        "autonomous_native_partitions", "source_operation_graph_decisions", "ordered_behavior_sequence_owners",
         "cross_scope_dataflow_decisions", "cross_scope_dataflow_owners",
         "callback_state_owner_rebindings", "conversion_player_effect_contracts",
     ):
