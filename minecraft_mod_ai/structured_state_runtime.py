@@ -697,6 +697,21 @@ def _ordered_operand_family(node, symbols):
         name = node.get("name")
         if name in symbols.declared_names:
             return _state_variable_value_kind(symbols.variables.get(name))
+    if isinstance(node, Mapping) and node.get("kind") == "arithmetic":
+        families = {_ordered_operand_family(node.get(side), symbols)
+                    for side in ("left", "right")}
+        if not families <= {"number", "unknown"}:
+            return "nonnumeric_arithmetic"
+        return "unknown" if "unknown" in families else "number"
+    if isinstance(node, Mapping) and node.get("kind") == "call":
+        if node.get("name") in {"min", "max", "abs", "sum"}:
+            allowed = {"number", "unknown"}
+            if node.get("name") == "sum":
+                allowed |= {"map", "list"}
+            if any(_ordered_operand_family(arg, symbols) not in allowed
+                   for arg in node.get("args", ())):
+                return "nonnumeric_function_argument"
+        return "number"
     return _state_expr_value_family(node, symbols)
 
 
@@ -2406,10 +2421,14 @@ private static boolean $mmmEquals(Object left, Object right) {
 }
 
 private static int $mmmCompare(Object left, Object right) {
-    if (left instanceof Number || right instanceof Number) {
-        return $mmmDecimal(left).compareTo($mmmDecimal(right));
+    // Unknown event inputs are resolved at runtime. They do not gain
+    // numeric authority from their spelling, Java truthiness or a fallback
+    // lexicographic comparison. Equality retains its separate semantics.
+    if (!(left instanceof Number) || !(right instanceof Number)) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_ORDERED_OPERAND_TYPE: expected two numeric values");
     }
-    return String.valueOf(left).compareTo(String.valueOf(right));
+    return $mmmDecimal(left).compareTo($mmmDecimal(right));
 }
 
 private static java.math.BigDecimal $mmmSumValue(Object value) {

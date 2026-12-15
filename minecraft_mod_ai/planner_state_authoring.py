@@ -911,22 +911,24 @@ def _author_condition_right(
 
 def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field, index,
                                         current, symbols, on_additional_call=None):
-    """Repair only invalid ordered operands; retain the rest of the condition."""
+    """Repair a damaged typed relation without rewriting accepted sibling predicates."""
     from functools import partial
-    from .state_guard_contract import OrderedGuardRepair, operand_schema
+    from .state_guard_contract import OrderedGuardRepair, operand_schema, comparison_branches
     from .structured_state_runtime import _validate_state_comparisons, _ordered_operand_family
 
     decide = partial(_author_condition_object, router, prompt, concern=concern,
                      field=field, index=index, symbols=symbols)
     numeric = sorted(name for name in symbols.declared_names
                      if _state_variable_value_kind(symbols.variables.get(name)) == "number")
-    schema = operand_schema(state_expr_schema(symbols)["oneOf"], numeric)
-    OrderedGuardRepair(decide=decide, requires_numeric=_requires_numeric_state_type,
+    original = state_expr_schema(symbols)
+    schema = operand_schema(original["oneOf"], numeric)
+    result = OrderedGuardRepair(decide=decide, requires_numeric=_requires_numeric_state_type,
                        symbols=symbols, context=current, charge=on_additional_call,
                        family=_ordered_operand_family, schema=schema,
+                       comparison_schemas=comparison_branches(original, symbols, _ordered_operand_family),
                        validate_expr=validate_state_expr_ir).walk(expr)
-    _validate_state_comparisons(expr, symbols)
-    return expr
+    _validate_state_comparisons(result, symbols)
+    return result
 
 
 def _authoring_mutations_schema(symbols):
