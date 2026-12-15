@@ -281,22 +281,33 @@ def _bound_build_receipt(runner_module, root, source_manifest, *, version, comma
     )
 
 
+def _receipt_input_matches(root: Path, report: Any) -> bool:
+    return (getattr(report, "passed", False)
+            and getattr(report, "build_input_manifest_sha256", None) == build_input_manifest_sha256(root))
+
+
+def _receipt_file_digest(root: Path, report: Any, path_field: str, digest_field: str) -> str | None:
+    digest = _file_digest(root, getattr(report, path_field, None))
+    if digest is None or getattr(report, digest_field, None) != "sha256:" + digest:
+        return None
+    return digest
+
+
+def _receipt_gametest_digest(root: Path, report: Any) -> str | None:
+    if not _passing_gametest_xml(root, getattr(report, "gametest_report", None)):
+        return None
+    return _receipt_file_digest(root, report, "gametest_report", "gametest_report_sha256")
+
+
 def _cache_entry(root: Path, report: Any, *, run_gametest: bool) -> dict[str, Any] | None:
-    if (not getattr(report, "passed", False)
-            or getattr(report, "build_input_manifest_sha256", None) != build_input_manifest_sha256(root)):
+    if not _receipt_input_matches(root, report):
         return None
-    jar_digest = _file_digest(root, getattr(report, "jar_path", None))
-    if jar_digest is None or getattr(report, "jar_sha256", None) != "sha256:" + jar_digest:
+    jar_digest = _receipt_file_digest(root, report, "jar_path", "jar_sha256")
+    if jar_digest is None:
         return None
-    gametest_digest: str | None = None
-    if run_gametest:
-        report_path = getattr(report, "gametest_report", None)
-        if not _passing_gametest_xml(root, report_path):
-            return None
-        gametest_digest = _file_digest(root, report_path)
-        if (gametest_digest is None or getattr(report, "gametest_report_sha256", None)
-                != "sha256:" + gametest_digest):
-            return None
+    gametest_digest = _receipt_gametest_digest(root, report) if run_gametest else None
+    if run_gametest and gametest_digest is None:
+        return None
     return {
         "report": copy.deepcopy(report),
         "jar_sha256": jar_digest,
