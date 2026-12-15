@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 
 KEY = "_physical_owner_catalogue"
-VERSION = "mmm/physical-owner-catalogue-v1"
+VERSION = "mmm/physical-owner-catalogue-v2"
 
 
 class PhysicalHostSetUnresolved(ValueError):
@@ -136,13 +136,23 @@ def catalogue_receipt(design):
     if not isinstance(contracts, Mapping) or set(contracts) != types:
         raise ValueError("CONTENT_PHYSICAL_HOST_COVERAGE_INCOMPLETE")
     attached = {eid: set() for eid in types}
+    proofs = {}
     for edge in design.get("_content_relations", ()):
         source, target = edge.get("source_id"), edge.get("target_id")
         if (source in types and edge.get("relation_type") == "requires"
                 and entities.get(target, {}).get("kind") == "block"):
             proof = edge.get("relation_evidence", {})
-            if proof.get("attachment") != "physical_block_entity_host":
+            if (not isinstance(proof, Mapping)
+                    or proof.get("attachment") != "physical_block_entity_host"
+                    or proof.get("contract") != "mmm/content-edge-adjudication-v4"
+                    or proof.get("requirement_id") not in entities[source].get("requirement_refs", ())
+                    or not isinstance(proof.get("source_clause"), str)
+                    or not proof["source_clause"].strip()):
                 raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_PROOF_REQUIRED: " + source)
+            pair = (source, target)
+            if pair in proofs:
+                raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_DUPLICATE: " + source)
+            proofs[pair] = dict(proof)
             attached[source].add(target)
     reverse = {}
     for source in sorted(types):
@@ -155,8 +165,35 @@ def catalogue_receipt(design):
             if block in reverse and reverse[block] != source:
                 raise ValueError("BLOCK_ENTITY_BLOCK_FACTORY_CONFLICT: " + block)
             reverse[block] = source
+    # Validate the lowered producer graph as well as the semantic catalogue.
+    # Initial compilation uses dataclasses; cached proposals use dictionaries.
+    modules = {module["module_id"]: module["kind"] for module in design.get("modules", ())}
+    facts = [fact if isinstance(fact, Mapping) else fact.to_dict()
+             for fact in design.get("_implementation_facts", ())]
+    exists = {(fact.get("subject"), fact.get("fact_type")) for fact in facts}
+    for source in types:
+        if modules.get(source) != "block_entity" or (source, "BLOCK_ENTITY_EXISTS") not in exists:
+            raise ValueError("CONTENT_PHYSICAL_STATE_PRODUCER_MISSING: " + source)
+    for block in reverse:
+        if modules.get(block) != "block" or (block, "BLOCK_EXISTS") not in exists:
+            raise ValueError("CONTENT_PHYSICAL_BLOCK_PRODUCER_MISSING: " + block)
+    lowered = {}
+    for fact in facts:
+        pair = (fact.get("subject"), fact.get("object"))
+        value = fact.get("value")
+        if (fact.get("fact_type") != "CONTENT_RELATION" or pair[0] not in types
+                or entities.get(pair[1], {}).get("kind") != "block"
+                or not isinstance(value, Mapping) or value.get("relation") != "requires"):
+            continue
+        if pair in lowered:
+            raise ValueError("CONTENT_PHYSICAL_FACT_DUPLICATE: " + pair[0])
+        lowered[pair] = value.get("relation_evidence")
+    if lowered != proofs:
+        raise ValueError("CONTENT_PHYSICAL_LOWERED_ATTACHMENT_DRIFT")
     payload = {"version": VERSION, "contracts": contracts,
                "owners": {source: sorted(attached[source]) for source in sorted(types)},
+               "proofs": [{"source": pair[0], "target": pair[1], "evidence": proof}
+                          for pair, proof in sorted(proofs.items())],
                "types": {eid: entities[eid] for eid in sorted(types | set(reverse))}}
     return {"schema": VERSION, "sha256": hashlib.sha256(json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")

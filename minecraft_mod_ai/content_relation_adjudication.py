@@ -309,12 +309,15 @@ def _physical_host_witnesses(normalized, source, blocks, entities, pair_contexts
                 evidence.setdefault((rid, witness["text"]), witness)
     # Prefer exact approved role/obligation records attached to this type.
     # A witness is copied from existing records, never generated as text.
-    refs = [rid for rid in entity.get("requirement_refs", ())
-            if any(key[0] == rid for key in evidence)]
-    for rid in refs:
-        for value in [entity.get("role"), *entity.get("implementation_obligations", ())]:
-            if isinstance(value, str) and value.strip():
-                evidence.setdefault((rid, value), {"requirement_id": rid, "text": value})
+    if not normalized.get("require_explicit_physical_hosts"):
+        # Compatibility for direct legacy callers. The production graph
+        # must not cite its own generated storage role as source authority.
+        refs = [rid for rid in entity.get("requirement_refs", ())
+                if any(key[0] == rid for key in evidence)]
+        for rid in refs:
+            for value in [entity.get("role"), *entity.get("implementation_obligations", ())]:
+                if isinstance(value, str) and value.strip():
+                    evidence.setdefault((rid, value), {"requirement_id": rid, "text": value})
     witnesses = {"w" + str(i): row for i, row in enumerate(evidence.values())}
     if not witnesses:
         # Legacy direct graph callers can lack owned requirement refs.

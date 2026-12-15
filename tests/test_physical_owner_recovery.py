@@ -94,11 +94,36 @@ def test_receipt_rejects_implicit_or_missing_host_and_detects_drift():
     with pytest.raises(PhysicalHostSetUnresolved):
         catalogue_receipt(design)
     design["_physical_host_contracts"]["state"] = {"mode": "existing_blocks", "blocks": ["plant"]}
+    proof = {"attachment": "physical_block_entity_host",
+             "contract": "mmm/content-edge-adjudication-v4",
+             "requirement_id": "r", "source_clause": "Grow a placed instance"}
     design["_content_relations"].append({
         "source_id": "state", "target_id": "plant", "relation_type": "requires",
-        "relation_evidence": {"attachment": "physical_block_entity_host"},
+        "relation_evidence": proof,
     })
+    design["modules"] = [{"module_id": "state", "kind": "block_entity"},
+                         {"module_id": "plant", "kind": "block"}]
+    design["_implementation_facts"] = [
+        {"subject": "state", "fact_type": "BLOCK_ENTITY_EXISTS"},
+        {"subject": "plant", "fact_type": "BLOCK_EXISTS"},
+        {"subject": "state", "object": "plant", "fact_type": "CONTENT_RELATION",
+         "value": {"relation": "requires", "relation_evidence": deepcopy(proof)}},
+    ]
     design[KEY] = catalogue_receipt(design)
     assert not needs_physical_reauthoring(design)
+    lowered_drift = deepcopy(design)
+    lowered_drift["_implementation_facts"][-1]["value"]["relation_evidence"]["source_clause"] = "changed"
+    assert needs_physical_reauthoring(lowered_drift)
+    missing_producer = deepcopy(design)
+    missing_producer["_implementation_facts"].pop(1)
+    assert needs_physical_reauthoring(missing_producer)
     design["_content_relations"][0]["target_id"] = "unrelated"
     assert needs_physical_reauthoring(design)
+
+
+def test_explicit_host_policy_survives_input_projection():
+    from minecraft_mod_ai.task_template_input import task_context
+
+    template = {"input_schema": {"type": "object", "properties": {}}}
+    context = {"require_explicit_physical_hosts": True, "foreign": "discard"}
+    assert task_context(template, context) == {"require_explicit_physical_hosts": True}
