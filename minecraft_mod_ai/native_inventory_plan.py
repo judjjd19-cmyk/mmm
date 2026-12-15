@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from dataclasses import replace
 from jsonschema import Draft202012Validator
@@ -211,6 +212,29 @@ def feature_inventory_bindings(plan, requirements):
             if r["operations"] and r["requirement_id"] in requirements}
 
 
+def _inventory_write_port(name, runtime_bindings):
+    """Normalize only a source-bound native player stack-collection alias.
+
+    A vague inventory-related field (capacity, permissions, equipment, other
+    entity inventory, etc.) is not an inventory transfer participant.
+    The transaction receipt and independently bound native observation must
+    both exist before this alias can borrow the physical inventory owner.
+    """
+    if name in INVENTORY_WRITE_NAMES:
+        return "player.inventory"
+    entry = runtime_bindings.get(name)
+    if (not isinstance(entry, dict) or entry.get("binding") != "world_state"
+            or entry.get("original_name") != name or entry.get("observation") != name
+            or entry.get("semantic_status") != "host_native_runtime_owner"):
+        return name
+    if re.fullmatch(
+            r"player(?:'s)?\s+inventory\s+(?:item\s+)?stack\s+contents"
+            r"(?:\s*\(native observation of [^()\r\n]+\))?",
+            name, re.I):
+        return "player.inventory"
+    return name
+
+
 def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     data = json.loads(bindings.get(BINDING) or "{}")
     if not data:
@@ -247,7 +271,9 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         # backend. Dedicated reversible participants are required first.
         # Native inventory aliases are the same platform-owned collection,
         # not a new unmaterialized state writer.
-        writes = set(row.get("runtime_state_writes") or ())
+        runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
+        writes = {_inventory_write_port(name, runtime_bindings)
+                  for name in (row.get("runtime_state_writes") or ())}
         if effects and "block.state" in writes:
             raise ValueError("NATIVE_CONVERSION_WORLD_PLAYER_PARTICIPANT_REQUIRED: " + bid)
         owned = set(effects["write_owners"]) if effects else set()
