@@ -208,7 +208,9 @@ def native_interaction_records(sections, *, requirement_ids=None):
 
 def native_interactions(sections, *, requirement_ids=None):
     from .compound_runtime_interactions import project_runtime_interactions
-    return project_runtime_interactions(native_interaction_records(sections, requirement_ids=requirement_ids))
+    return [row for row in project_runtime_interactions(
+        native_interaction_records(sections, requirement_ids=requirement_ids))
+            if is_native_interaction(row)]
 
 
 def native_action_contract(record):

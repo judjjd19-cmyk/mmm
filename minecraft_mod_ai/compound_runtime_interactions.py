@@ -44,8 +44,37 @@ def _tick_clock_unit(text):
     return "tick" if _REPEATED_TICK.match(text) else None
 
 
+# Source timing is separate from a mutation. A named dispatch/detection
+# observed during a daily tick is a sampled boundary, not permission to run
+# its guarded effect unconditionally on each tick.
+_ORDERED_SEQUENCE = re.compile(
+    r",\s*and\s+(?:(?:a|the)\s+)?subsequent\s+|;\s*(?:then|subsequently)\s+",
+    re.I)
+_CLOCK_DETECTION = re.compile(
+    r"^\s*(?:(?:on|when|upon)\s+)?[^.;,\n]{0,160}?"
+    r"\b(?:event|dispatch|detection|transition|boundary)\b[^.;,\n]{0,80}?"
+    r"\bduring\s+(?:each\s+|every\s+)?daily\s+"
+    r"(?:[A-Za-z-]+\s+){0,3}(?:tick|detection|cycle|boundary|transition)\b",
+    re.I)
+
+
+def ordered_trigger_sequence(trigger):
+    """Exact independent sequence coordinates; never split a mere guard."""
+    text = str(trigger or "")
+    cuts = list(_ORDERED_SEQUENCE.finditer(text))
+    if len(cuts) != 1:
+        return None
+    cut = cuts[0]
+    left, right = text[:cut.start()].strip(), text[cut.end():].strip()
+    return (left, right) if left and right else None
+
+
 def clock_unit(trigger):
     text = str(trigger or "")
+    if ordered_trigger_sequence(text):
+        return None
+    if _CLOCK_DETECTION.match(text) and occurrence_family(text) is None:
+        return "day"
     match = _CLOCK.match(text)
     if match:
         return match["unit"].casefold()
@@ -178,6 +207,101 @@ def _native_action_parts(row):
             for part, effect in zip(parts, effects, strict=True)]
 
 
+# A list of explicit source activations may share an event family, but
+# each target-specific transaction still has one owner. Match labelled
+# effect slices to their original trigger clauses using distinct source
+# anchors. Ambiguous alignment is never resolved by order alone.
+_VIEW_ONLY = re.compile(
+    r"^\s*(?:(?:the\s+)?(?:player|user)\s+)?"
+    r"(?:opens?|views?)\b[^.;\n]{1,180}\bto\s+view\b", re.I)
+_VIEW_MUTATION = re.compile(
+    r"\b(?:consum\w*|deduct\w*|remov\w*|grant\w*|mutat\w*|destroy\w*|"
+    r"spawn\w*|increment\w*|decrement\w*|transfer\w*|exchang\w*|"
+    r"confirm\w*|submit\w*|crafts?|purchases?|buys?|sells?)\b", re.I)
+_ANCHOR_STOP = {"the", "and", "with", "while", "from", "for", "that",
+                "this", "player", "server", "client", "interaction", "event"}
+
+
+def _source_anchors(text):
+    from .player_action_modality import _forms
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(text or ""))
+    return {form for word in re.findall(r"[a-z][a-z0-9]{2,}", text.casefold())
+            if word not in _ANCHOR_STOP for form in _forms(word)}
+
+
+def _labelled_stage_projection(row):
+    # A semicolon-separated source list and a fully labelled effect list
+    # are explicit coordinates, not permission to infer a new action.
+    clauses = [part.strip() for part in str(row.get("trigger") or "").split(";")]
+    if len(clauses) < 2 or not all(clauses):
+        return None
+    action = row["server_action"]
+    intent = action.get("intent", "") if isinstance(action, Mapping) else str(action)
+    headings = list(_ACTION_EFFECT.finditer(intent))
+    if len(headings) < 2 or intent[:headings[0].start()].strip():
+        return None
+    native = [(i, clause) for i, clause in enumerate(clauses)
+              if occurrence_family(clause)]
+    clocks = [(i, clause) for i, clause in enumerate(clauses)
+              if not occurrence_family(clause) and sampled_clock_trigger(clause)]
+    views = [(i, clause) for i, clause in enumerate(clauses)
+             if not occurrence_family(clause) and not sampled_clock_trigger(clause)]
+    if not native or any(not _VIEW_ONLY.match(clause) or _VIEW_MUTATION.search(clause)
+                         for _, clause in views):
+        return None
+    feedback = str(row.get("client_feedback") or "")
+    if any(not (_source_anchors(clause) & _source_anchors(feedback)) for _, clause in views):
+        return None
+    anchors = {i: _source_anchors(clause) for i, clause in native}
+    distinct = {i: words - set().union(*(other for j, other in anchors.items() if j != i))
+                for i, words in anchors.items()}
+    used = set()
+    result = []
+    matched_order = []
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(intent)
+        effect = intent[heading.start():end].strip()
+        activation = heading["header"].strip().rstrip(":").strip()
+        cadence = clock_unit(activation)
+        if cadence:
+            matching = [(i, clause) for i, clause in clocks if clock_unit(clause) == cadence]
+            if len(matching) > 1:
+                return None
+            if matching:
+                i, activation = matching[0]
+                if i in used:
+                    return None
+                used.add(i)
+        else:
+            effect_anchors = _source_anchors(effect)
+            scores = {i: len(words & effect_anchors) for i, words in distinct.items()}
+            best = max(scores.values(), default=0)
+            winners = [i for i, score in scores.items() if score == best and score > 0]
+            if len(winners) != 1 or winners[0] in used:
+                return None
+            i = winners[0]
+            activation = clauses[i]
+            used.add(i)
+            matched_order.append(i)
+        result.append(_project(row, activation, effect,
+                               feedback=feedback if not result else ""))
+    if used != {i for i, _ in (*native, *clocks)} or matched_order != sorted(matched_order):
+        return None
+    # Presentation clauses remain individually visible to the approved
+    # worksheet compiler. They do not receive a gameplay transaction.
+    result.extend(_project(row, clause, clause, feedback="") for _, clause in views)
+    return result
+
+
+def _compound_native_activation(trigger):
+    sequence = ordered_trigger_sequence(trigger)
+    if sequence:
+        return bool(occurrence_family(sequence[0]) or sampled_clock_trigger(sequence[0]))
+    parts = [part.strip() for part in str(trigger or "").split(";")]
+    return sum(bool(occurrence_family(part) or sampled_clock_trigger(part))
+               for part in parts) > 1
+
+
 def _project_native_effects(part):
     result = []
     from .source_activation_boundaries import embedded_native_slices
@@ -199,6 +323,9 @@ def project_runtime_interaction(row):
             or not isinstance(action, (str, Mapping))
             or (isinstance(action, Mapping) and action.get("inputs"))):
         return [row]
+    labelled = _labelled_stage_projection(row)
+    if labelled is not None:
+        return labelled
     clock_parts = _project_clock_branches(row)
     result = []
     for item in clock_parts:
@@ -213,7 +340,8 @@ def project_runtime_interactions(rows):
 
 
 def compatible_runtime_behavior(row, family):
-    if explicit_compound_trigger(row.get("trigger")) is not None:
+    if (explicit_compound_trigger(row.get("trigger")) is not None
+            or _compound_native_activation(row.get("trigger"))):
         return False
     actual = runtime_occurrence_family(row)
     if family == "sampled_world_clock":
@@ -232,7 +360,8 @@ def runtime_interaction_event_matches(record, event):
 
 def source_clock_candidates(behavior, candidates):
     """None means the existing native selector owns this occurrence."""
-    if explicit_compound_trigger(behavior.get("trigger")) is not None:
+    if (explicit_compound_trigger(behavior.get("trigger")) is not None
+            or _compound_native_activation(behavior.get("trigger"))):
         return []
     if not sampled_clock_trigger(behavior.get("trigger")):
         return None

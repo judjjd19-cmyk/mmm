@@ -688,11 +688,17 @@ def _merge_native_effects(baseline, record):
 
 
 def _native_behavior_candidates(router, rows, claimed, record, event):
-    from .compound_runtime_interactions import compatible_runtime_behavior, runtime_interaction_event_matches
+    from .compound_runtime_interactions import (
+        compatible_runtime_behavior, runtime_interaction_event_matches, runtime_occurrence_family,
+    )
+    from .source_interaction_partition import PARTITION
+    partition = record.get(PARTITION)
+    exact_open = isinstance(partition, dict) and partition.get("part") == "open"
     candidates = [row for row in rows if row["behavior_id"] not in claimed
                   and row["requirement_id"] == record["source_requirement_id"]
                   and row.get("source_status", "grounded") == "grounded"
                   and compatible_runtime_behavior(row, event["family"])
+                  and (not exact_open or runtime_occurrence_family(row) == event["family"])
                   and (not row.get("event_binding") or
                        runtime_interaction_event_matches(record, row["event_binding"]))]
     # Reuse a single original occurrence only when the exact record
