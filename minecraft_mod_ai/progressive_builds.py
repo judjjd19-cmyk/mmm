@@ -254,12 +254,16 @@ def _unaliased_file_within(raw: str | Path, directory: Path) -> Path:
     Calling resolve() before is_symlink() would silently erase evidence of a
     symlink into the same output tree. Reject path aliases before opening bytes.
     """
-    root = Path(directory).resolve()
+    lexical_root = Path(os.path.abspath(os.fspath(directory)))
+    root = lexical_root.resolve()
     lexical = Path(os.path.abspath(os.fspath(raw)))
     try:
-        relative = lexical.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("PROGRESSIVE_FILE_OUTSIDE_ALLOWED_DIRECTORY") from exc
+        relative = lexical.relative_to(lexical_root)
+    except ValueError:
+        try:
+            relative = lexical.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("PROGRESSIVE_FILE_OUTSIDE_ALLOWED_DIRECTORY") from exc
     if not relative.parts:
         raise ValueError("PROGRESSIVE_FILE_NOT_REGULAR")
     candidate = root

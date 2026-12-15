@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -69,7 +70,9 @@ def test_native_archive_preserves_provenance_and_detects_tampering(tmp_path, mon
     monkeypatch.setenv("MMM_NATIVE_RUNTIME_CACHE_DIR", str(tmp_path / "runtime"))
     restored = helper.restore_native_archive(root, cuda_arch="75", source_ref=source_ref)
     assert restored and restored.read_bytes() == binary.read_bytes()
-    assert restored.stat().st_mode & 0o111
+    # POSIX execute bits are not represented by Windows stat/chmod.
+    if os.name != "nt":
+        assert restored.stat().st_mode & 0o111
     assert (restored.parent / "libggml-cuda.so").read_bytes() == b"dummy cuda library"
     assert helper.restore_native_archive(root, cuda_arch="89", source_ref=source_ref) is None
     p.write_bytes(p.read_bytes() + b"corruption")

@@ -68,6 +68,8 @@ def test_managed_shutdown_rejects_pid_reuse_without_signaling(monkeypatch):
 
 
 def test_managed_shutdown_escalates_stuck_child_with_bounded_grace(monkeypatch):
+    # This fixture simulates the Linux /proc and signal ABI even on Windows.
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
     signaled = []
     monkeypatch.setattr(watchdog, "_process_start_ticks", lambda _pid: 123)
     monkeypatch.setattr(Path, "read_bytes", lambda _self: b"llama-server --model test.gguf")

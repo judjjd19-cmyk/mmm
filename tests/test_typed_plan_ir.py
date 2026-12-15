@@ -41,6 +41,7 @@ def run_java(tmp_path, plan, harness, *, capabilities=None, state=False):
     (tmp_path / "AuthoredProgram.java").write_text(source, encoding="utf-8")
     (tmp_path / "Harness.java").write_text(
         "package fixture; public class Harness { public static void main(String[] args) {"
+        + "System.setOut(new java.io.PrintStream(System.out, true, java.nio.charset.StandardCharsets.UTF_8));"
         + harness + "}}", encoding="utf-8",
     )
     sources = ["AuthoredProgram.java", "Harness.java"]
@@ -58,9 +59,9 @@ def run_java(tmp_path, plan, harness, *, capabilities=None, state=False):
                               cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert compiled.returncode == 0, compiled.stderr
     executed = subprocess.run(["java", "-cp", str(tmp_path), "fixture.Harness"],
-                              capture_output=True, text=True, timeout=10)
-    assert executed.returncode == 0, executed.stderr
-    return executed.stdout
+                              capture_output=True, timeout=10)
+    assert executed.returncode == 0, executed.stderr.decode("utf-8", errors="replace")
+    return executed.stdout.decode("utf-8")
 
 
 def test_host_capability_mutation_metadata_is_validated_before_ir_authoring():

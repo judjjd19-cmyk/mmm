@@ -46,18 +46,19 @@ def test_autotune_cache_keeps_multiple_model_fingerprints(monkeypatch, tmp_path)
     assert set(payload["entries"]) == {"model-a", "model-b"}
 
 
-def test_autotune_model_resolution_delegates_to_process_prefetch(monkeypatch) -> None:
+def test_autotune_model_resolution_delegates_to_process_prefetch(monkeypatch, tmp_path) -> None:
     captured = {}
+    model_path = tmp_path / "model.gguf"
 
     def resolve_model_path(config, resolver):
         captured["config"] = config
         captured["resolver"] = resolver
-        return "/tmp/model.gguf"
+        return str(model_path)
 
     monkeypatch.setattr(parallel_runtime, "resolve_model_path", resolve_model_path)
     config = SimpleNamespace(model_id="repo/model", extra={})
 
-    assert Path(autotune._resolve_model_path(config)) == Path("/tmp/model.gguf").resolve()
+    assert Path(autotune._resolve_model_path(config)) == model_path
     assert captured["config"] is config
     assert captured["resolver"] is autotune._resolve_model_path_direct
     assert isinstance(parallel_runtime._PREFETCH_FUTURES, dict)

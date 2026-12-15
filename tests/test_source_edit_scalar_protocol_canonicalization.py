@@ -177,7 +177,7 @@ def test_standard_aliases_are_consumed_when_canonical_value_already_exists(
 ) -> None:
     target = tmp_path / "src/main/resources/example.txt"
     target.parent.mkdir(parents=True)
-    target.write_text("before\n", encoding="utf-8")
+    target.write_bytes(b"before\n")
 
     result = materialize_model_source_edit(
         _Runtime,
@@ -199,3 +199,36 @@ def test_standard_aliases_are_consumed_when_canonical_value_already_exists(
     assert operation["replacements"] == [
         {"old": "before\n", "new": "after\n", "count": 1}
     ]
+
+
+@pytest.mark.parametrize("before,old,new,expected", [
+    (b"before\r\nnext\r\n", "before\n", "after\n", b"after\r\nnext\r\n"),
+    (b"  before\r\n  more\r\nnext\r\n", "before\nmore\n", "after\n", b"after\r\nnext\r\n"),
+    (b"before\nnext\n", "before\r\n", "after\r\n", b"after\nnext\n"),
+])
+def test_line_ending_reconciliation_emits_exact_transaction(tmp_path, before, old, new, expected):
+    from minecraft_mod_ai.source_patch import TransactionalSourcePatcher
+
+    target = tmp_path / "src/main/resources/example.txt"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(before)
+    payload = materialize_model_source_edit(_Runtime, tmp_path, {
+        "operation": "replace_exact", "path": "src/main/resources/example.txt",
+        "old": old, "new": new,
+    })
+    operation = payload["operations"][0]
+    assert operation["operation"] == "edit"
+    assert operation["replacements"][0]["old"].encode("utf-8") in before
+    assert TransactionalSourcePatcher(tmp_path).apply(payload["operations"])["status"] == "APPLIED"
+    assert target.read_bytes() == expected
+
+
+def test_mixed_line_endings_cannot_hide_ambiguous_spans(tmp_path):
+    target = tmp_path / "src/main/resources/example.txt"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"  before\r\n before\r\n")
+    with pytest.raises(_Runtime.AgentToolRuntimeError, match="Exact source-edit precondition failed"):
+        materialize_model_source_edit(_Runtime, tmp_path, {
+            "operation": "replace_exact", "path": "src/main/resources/example.txt",
+            "old": "before\n", "new": "after\n",
+        })
