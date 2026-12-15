@@ -19,7 +19,7 @@ from .source_operation_graph import digest
 from .spec_identity import canonical_spec_id
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
-VERSION = "recipe-source-contract-v1"
+VERSION = "recipe-source-contract-v2"
 
 
 class TransferContractRejected(ValueError):
@@ -42,10 +42,25 @@ def _source_texts(source):
 
     visit(source["exact_source_record"], "resource")
     owner = source["exact_source_record"].get("source_requirement_id")
+    if not isinstance(owner, str) or not owner.strip():
+        raise TransferContractRejected("SOURCE_TRANSFER_REQUIREMENT_OWNER_REQUIRED")
+    visit(source["original_requirement"], "requirement")
     for index, row in enumerate(source.get("source_registry_definitions", ())):
-        if row.get("source_requirement_id", owner) == owner:
+        if isinstance(row, dict) and row.get("source_requirement_id") == owner:
             visit(row, "registry[" + str(index) + "]")
+    for index, record in _owned_execution_records(source, owner):
+        visit(record, "execution[" + str(index) + "].record")
     return texts
+
+
+def _owned_execution_records(source, owner):
+    """Only original, same-owner worksheet records are source witnesses."""
+    for index, behavior in enumerate(source.get("source_execution_behaviors", ())):
+        if not isinstance(behavior, dict) or behavior.get("requirement_id") != owner:
+            continue
+        record = behavior.get("record")
+        if isinstance(record, dict) and record.get("source_requirement_id") == owner:
+            yield index, record
 
 
 def _unit_schema(texts):
@@ -140,10 +155,22 @@ def _project_unit(unit, binding, occupied):
     return row, resolved
 
 
+def _validate_new_item_declarations(rows):
+    declarations = {}
+    for row in rows:
+        for port in [*row["ingredients"], row["result"]]:
+            if isinstance(port, str):
+                continue
+            name, role = port["new_item_id"], port["role"].strip()
+            if declarations.setdefault(name, role) != role:
+                raise TransferContractRejected("SOURCE_TRANSFER_NEW_ITEM_DECLARATION_DRIFT: " + name)
+
+
 def _project_rows(units, bindings, occupied):
     pairs = [_project_unit(unit, bindings["u" + str(index)], occupied)
              for index, unit in enumerate(units)]
     rows, resolved = [p[0] for p in pairs], [p[1] for p in pairs]
+    _validate_new_item_declarations(rows)
     signatures = {digest([owner, kind, sorted(inputs) if owner == "vanilla_recipe" or not details else inputs,
                           output, details.strip()])
                   for owner, kind, inputs, output, details in resolved}
@@ -183,7 +210,7 @@ def _infer(generate, router, schema, context, instruction, description):
 
 def _author_contract(generate, router, source, texts, runtime_only, occupied, rejection):
     units = _infer(generate, router, _unit_schema(texts), {
-        "original_requirement": source["original_requirement"], "source_texts": texts,
+        "source": source, "source_texts": texts,
         "prior_rejection": rejection,
     }, "Partition the exact resource into its complete set of independent physical inventory "
        "conversions before selecting any registry item. Each unit is one executable mapping "
@@ -192,7 +219,9 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
        "a unique minimal exact clause from one source_ref, and copy its exact result and "
        "consumed material phrases from that clause. Do not count summary descriptions twice, "
        "merge separate alternatives, include nonconsumed context, or invent a source quote. "
-       "Registry definitions may elaborate the resource; unrelated definitions are not recipes.",
+       "Registry definitions, the original requirement, and exact same-owner execution "
+       "records may supply missing source detail. Context does not independently grant "
+       "this resource authority over a different action. Do not invent absent material facts.",
        "Partition source-owned transfer units")["units"]
     _validate_units(texts, units)
     bindings = _infer(generate, router, _binding_schema(source, units, runtime_only), {
