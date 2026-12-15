@@ -53,8 +53,8 @@ def add_block_entity_host_candidates(candidates, entities):
     return result
 
 
-def _requires_physical_review(entities):
-    return any(row.get("kind") == "block_entity" for row in entities.values())
+def _requires_relation_review(entities, candidates):
+    return bool(candidates) or any(row.get("kind") == "block_entity" for row in entities.values())
 
 
 def needs_relation_audit(design):
@@ -65,7 +65,7 @@ def needs_relation_audit(design):
     ordinary = [e for e in design.get("_content_relations", ())
                 if entities.get(e.get("source_id"), {}).get("kind") not in RESOURCE_KINDS]
     candidates = add_block_entity_host_candidates([*ordinary, *design.get("_relation_candidates", ())], entities)
-    return (_requires_physical_review(entities) or bool(candidates)) and (
+    return _requires_relation_review(entities, candidates) and (
         design.get("_relation_audit") != audit_identity(design))
 
 

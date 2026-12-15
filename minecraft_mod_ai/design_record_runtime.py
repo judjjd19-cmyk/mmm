@@ -1048,7 +1048,7 @@ def _relation_entities(normalized):
     if len(entity_ids) != len(set(entity_ids)):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_DUPLICATE")
 
-     raw_entities = normalized.get("entities")
+    raw_entities = normalized.get("entities")
     if not isinstance(raw_entities, list):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITIES_REQUIRED")
     entity_kind_by_id: dict[str, str] = {}
