@@ -14,6 +14,7 @@ from dataclasses import replace
 
 from .compound_runtime_interactions import (
     clock_unit, ordered_trigger_sequence, runtime_occurrence_family, _source_anchors,
+    _compound_native_activation,
 )
 from .construction_direct_writer import _digest
 from .fixed_template_generation import _validate_native_arguments
@@ -69,7 +70,8 @@ def _candidates(row, stages, rows):
              if peer["behavior_id"] != row["behavior_id"]
              and peer["requirement_id"] == row["requirement_id"]
              and peer.get("source_status", "grounded") == "grounded"
-             and peer.get("trigger") and not ordered_trigger_sequence(peer["trigger"])]
+             and peer.get("trigger") and not ordered_trigger_sequence(peer["trigger"])
+             and not _compound_native_activation(peer["trigger"])]
     result = []
     for stage in stages:
         family = runtime_occurrence_family(stage["trigger"])
@@ -116,12 +118,13 @@ def _write_stage_authority(row, stages, ports, sections):
 
 def _schema(choices, ports):
     fields = {"decision": {"type": "string", "enum": ["bind", "retain"]}}
+    port_items = {"type": "string", "enum": sorted(ports)} if ports else {"type": "string"}
     for i, owners in enumerate(choices):
         fields[f"stage{i}"] = {"type": "array", "minItems": 0, "maxItems": len(owners),
                                 "items": {"type": "object", "properties": {
                                     "owner": {"type": "string", "enum": sorted(owners)},
                                     "ports": {"type": "array", "uniqueItems": True,
-                                              "items": {"type": "string", "enum": sorted(ports)}}
+                                              "maxItems": len(ports), "items": port_items}
                                 }, "required": ["owner", "ports"], "additionalProperties": False}}
     return {"type": "object", "properties": fields, "required": list(fields),
             "additionalProperties": False}

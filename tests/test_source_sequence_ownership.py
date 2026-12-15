@@ -107,3 +107,17 @@ def test_declined_allocation_keeps_original_and_drift_fails_closed():
     result.request_scope["behavior_requirements"] = result.request_scope["behavior_requirements"][1:]
     with pytest.raises(ValueError, match="OWNER_DRIFT"):
         validate_ordered_behavior_sequences(result)
+
+
+
+def test_empty_access_schema_is_valid_and_compound_peer_is_not_an_owner():
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.source_sequence_ownership import _schema, _candidates, sequence_parts
+    Draft202012Validator.check_schema(_schema([{"a": {}}, {"b": {}}], {}))
+    plan = fixture()
+    raw = plan.request_scope["behavior_requirements"][-1]
+    extra = {**raw, "behavior_id": "composite_peer",
+             "trigger": "Player right-clicks a placed dock block; player right-clicks a placed output block."}
+    plan.request_scope["behavior_requirements"].append(extra)
+    choices = _candidates(raw, sequence_parts(raw), plan.request_scope["behavior_requirements"])
+    assert "composite_peer" not in choices[1]

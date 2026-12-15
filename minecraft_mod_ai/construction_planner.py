@@ -312,6 +312,10 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
         native_contracts = {receipt["behavior_id"]: receipt["occurrence"]
                             for receipt in scope.get("source_ui_behavior_plan", {}).values()
                             if isinstance(receipt.get("occurrence"), dict)}
+        ui_contracts = {receipt["behavior_id"]: receipt["event"]
+                        for receipt in scope.get("source_ui_behavior_plan", {}).values()
+                        if isinstance(receipt.get("event"), dict)
+                        and "occurrence" not in receipt}
         for row in saved:
             row = dict(row)
             for name in ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes"):
@@ -324,7 +328,23 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                               and native.get("trigger") == row.get("trigger")
                               and native.get("family") == runtime_occurrence_family(row)
                               and bool(native.get("family")))
-            if native_trigger:
+            # The confirmed UI action is also an approved worksheet
+            # occurrence, not an invented physical-input claim. Restore its
+            # exact trigger only from a same-owner receipt AND its approved
+            # worksheet source; a naked event name cannot authorize input.
+            ui = ui_contracts.get(row["behavior_id"], {})
+            ui_trigger = ui.get("trigger")
+            approved_ui = (
+                isinstance(ui_trigger, str) and bool(ui_trigger.strip())
+                and ui.get("source_requirement_id") == row["requirement_id"]
+                and (not row.get("trigger") or row.get("trigger") == ui_trigger)
+                and any(entry.get("concern") == "resources_and_ui.interactions"
+                        and entry.get("record", {}).get("trigger") == ui_trigger
+                        for entry in scope.get(WORKSHEET_OCCURRENCES, {}).get(row["requirement_id"], ())))
+            if approved_ui:
+                row["trigger"] = ui_trigger
+                diagnostic = None
+            elif native_trigger:
                 diagnostic = None
             else:
                 row["trigger"], diagnostic = preserve_grounded_trigger(

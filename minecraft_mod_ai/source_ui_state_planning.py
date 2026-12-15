@@ -749,6 +749,13 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             # reads. Restore them from the existing trigger and state ABI.
             receipt = plans[key]
             row = by_id[receipt["behavior_id"]]
+            if "event" in receipt and row.get("trigger") != record["trigger"]:
+                if (str(row.get("trigger") or "").strip()
+                        and source_trigger_identity(row) != source_trigger_identity(record)):
+                    raise ValueError("SOURCE_UI_STATE_PLAN_TRIGGER_DRIFT: " + key)
+                row["trigger"] = record["trigger"]
+                receipt.pop("resolved", None)
+                changed = True
             reads = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
             if reads != list(row.get("state_reads", ())):
                 row["state_reads"] = reads
@@ -789,6 +796,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         # otherwise let the regular native source planner choose the hook.
         if not native:
             row.pop("event_binding", None)
+            row["trigger"] = record["trigger"]
         if baseline is not None:
             row.update({field: [] for field in _FIELDS})
             _retain_original_action_dependencies(
@@ -918,6 +926,7 @@ def validated_ui_plan_rows(bindings, callbacks, behaviors):
                        if k not in {"source_ui_record", "parent_requirement_id"}}
         if (row is None or owner in claimed
                 or row.get("requirement_id") != callback["source_requirement_id"]
+                or row.get("trigger") != callback["trigger"]
                 or receipt.get("dependency_schema") not in _DEPENDENCY_SCHEMAS
                 or receipt.get("record_sha256") != _digest(callback["source_ui_record"])
                 or receipt.get("event") != exact_event

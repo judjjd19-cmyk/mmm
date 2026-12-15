@@ -602,3 +602,31 @@ def test_explicit_partition_recovers_only_matching_triggerless_behavior(selected
         assert rows["submit_owner"] == baseline
         assert receipts[key]["behavior_id"] == synthetic
         assert receipts[key]["distinct_occurrences_sha256"]
+
+
+
+def test_approved_ui_receipt_survives_trigger_provenance_replay():
+    from minecraft_mod_ai.construction_planner import author_behavior_requirements, WORKSHEET_OCCURRENCES
+    plan, record = fixture()
+    record["trigger"] = "On Deliver button confirmation"
+    plan.request_scope["requirements"][0]["statement"] = "Deliver materials."
+    plan.request_scope[WORKSHEET_OCCURRENCES] = {"feature": [
+        {"concern": "resources_and_ui.interactions",
+         "record": {"trigger": record["trigger"], "server_action": record["server_action"]["intent"]}}]}
+    bound = bind_source_ui_behavior_scope(Router(), plan, package="demo")
+    owner = bound.request_scope[PLAN_KEY][action_record_identity(record)]["behavior_id"]
+    for row in bound.request_scope["behavior_requirements"]:
+        if row["behavior_id"] == owner:
+            row["source_quote"] = "Deliver materials."
+            row["trigger"] = ""
+    replay = author_behavior_requirements(bound.request_scope, None)
+    assert next(row.trigger for row in replay if row.behavior_id == owner) == record["trigger"]
+    # The exact validated source receipt is required, not a matching label
+    # borrowed from another requirement or an unapproved input.
+    missing = deepcopy(bound.request_scope)
+    missing.pop(WORKSHEET_OCCURRENCES)
+    replay = author_behavior_requirements(missing, None)
+    assert next(row.trigger for row in replay if row.behavior_id == owner) == ""
+    restored = bind_source_ui_behavior_scope(Router(), bound, package="demo")
+    assert next(row["trigger"] for row in restored.request_scope["behavior_requirements"]
+                if row["behavior_id"] == owner) == record["trigger"]
