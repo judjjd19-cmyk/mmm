@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 
 from .bounded_record_template import run_bounded_record_template
 from .content_design_contract import relation_type_supported_for_content_pair
-from .content_relation_projection import relation_result_metadata
+from .content_relation_projection import relation_entities, relation_result_metadata
 from .content_domain_records import _normalize_content_domain_records
 from .fixed_template_generation import generate_fixed_template_value
 from .model_output_atomicity_contract import effective_structured_output_token_ceiling
@@ -1041,39 +1041,10 @@ def _propose_endpoint_relations(router, template, normalized, *, entities,
     )
 
 
-def _relation_entities(normalized):
-    entity_ids = normalized.get("entity_ids")
-    if not isinstance(entity_ids, list):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_REQUIRED")
-    if len(entity_ids) != len(set(entity_ids)):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_DUPLICATE")
-
-    raw_entities = normalized.get("entities")
-    if not isinstance(raw_entities, list):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITIES_REQUIRED")
-    entity_kind_by_id: dict[str, str] = {}
-    entity_by_id: dict[str, dict[str, Any]] = {}
-    for entity in raw_entities:
-        if not isinstance(entity, dict):
-            raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_INVALID")
-        entity_id = entity.get("entity_id")
-        kind = entity.get("kind")
-        if not isinstance(entity_id, str) or not isinstance(kind, str):
-            raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_INVALID")
-        if entity_id in entity_kind_by_id and entity_kind_by_id[entity_id] != kind:
-            raise TemplateBlocked(f"TEMPLATE_RELATION_ENTITY_KIND_CONFLICT: {entity_id}")
-        entity_kind_by_id[entity_id] = kind
-        entity_by_id[entity_id] = dict(entity)
-    if set(entity_ids) != set(entity_kind_by_id):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_CONTEXT_MISMATCH")
-
-    return entity_ids, entity_kind_by_id, entity_by_id
-
-
 def _run_relations(router, identifier, context, progress, checkpoint):
     template = load_record_template(identifier)
     normalized = task_context(template, context)
-    entity_ids, entity_kind_by_id, entity_by_id = _relation_entities(normalized)
+    entity_ids, entity_kind_by_id, entity_by_id = relation_entities(normalized)
     relation_types = _relation_vocabulary()
     safe_checkpoint = serialized_callback(checkpoint)
     from .content_relation_adjudication import (

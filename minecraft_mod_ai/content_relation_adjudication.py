@@ -325,6 +325,26 @@ def _physical_host_witnesses(normalized, source, blocks, entities, pair_contexts
     return witnesses
 
 
+def _existing_host_selection(router, template, normalized, source, ids, context, schema):
+    from .design_record_runtime import _relation_selector
+    from .model_finite_selection import selected_members
+    from jsonschema import Draft202012Validator
+
+    if not ids:
+        return [], None
+    selection = _relation_selector(router, template, normalized,
+        selector_id=AUDIT_VERSION + ":physical-existing-hosts-v4:" + source,
+        selector_context=context, response_schema=schema, progress=None, checkpoint=None,
+        instruction=("Identify ALL existing registered blocks whose individual placed instances "
+                     "physically own this block entity type. Set their selection ports true and "
+                     "all unrelated ports false. Alternative block variants may share the type. "
+                     "If no existing block is supported, set every port false. Choose a witness "
+                     "from the original approved role or source obligation. No new block, Java, "
+                     "or separate lifetime classification is part of this choice."))
+    Draft202012Validator(schema).validate(selection)
+    return selected_members(ids, selection["blocks"]), selection["witness"]
+
+
 def _select_physical_host_set(router, template, normalized, source, blocks, entity, entities, witnesses, progress, checkpoint):
     """One authoritative set of existing hosts; only an empty set can request a new block.
 
@@ -332,7 +352,7 @@ def _select_physical_host_set(router, template, normalized, source, blocks, enti
     intermediate model answers. An unresolved decision must remain retryable.
     """
     from .design_record_runtime import _relation_selector
-    from .model_finite_selection import membership_schema, selected_members
+    from .model_finite_selection import membership_schema
     from .task_template_input import task_binding
     from jsonschema import Draft202012Validator
 
@@ -365,21 +385,10 @@ def _select_physical_host_set(router, template, normalized, source, blocks, enti
             raise ValueError("BLOCK_ENTITY_HOST_RECEIPT_INVALID: " + source)
         return deepcopy(saved), mode, list(hosts)
 
-    # The model cannot independently assert a contradictory mode. A positive
-    # set necessarily means existing_blocks; no fallback question is sent.
-    selection = _relation_selector(router, template, normalized,
-        selector_id=AUDIT_VERSION + ":physical-existing-hosts-v4:" + source,
-        selector_context=context, response_schema=schema, progress=None, checkpoint=None,
-        instruction=("Identify ALL existing registered blocks whose individual placed instances "
-                     "physically own this block entity type. Set their selection ports true and "
-                     "all unrelated ports false. Alternative block variants may share the type. "
-                     "If no existing block is supported, set every port false. Choose a witness "
-                     "from the original approved role or source obligation. No new block, Java, "
-                     "or separate lifetime classification is part of this choice."))
-    Draft202012Validator(schema).validate(selection)
-    hosts = selected_members(ids, selection["blocks"])
+    hosts, selected_witness = _existing_host_selection(
+        router, template, normalized, source, ids, context, schema)
     if hosts:
-        mode, witness = "existing_blocks", selection["witness"]
+        mode, witness = "existing_blocks", selected_witness
     else:
         # An empty set is NOT automatic authority to invent a new physical block.
         # Reevaluate that distinct question only when there is no selected host.

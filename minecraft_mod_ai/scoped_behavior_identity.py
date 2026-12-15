@@ -71,7 +71,7 @@ def canonical_targets(reference, variables, identity):
 
 
 def logical_field_name(row, reference):
-    if row["name"] == scoped_state_name(row["owner"], reference):
+    if row["name"] == scoped_state_name(row.get("owner", ""), reference):
         return reference
     return row["name"]
 
