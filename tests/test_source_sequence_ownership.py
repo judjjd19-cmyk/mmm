@@ -47,7 +47,7 @@ class Router:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         assert data_name == "source_sequence_owner_allocation"
         payload = json.loads(messages[-1]["content"])
-        assert payload["write_stage_authority"] == {"p1": 0}
+        assert payload["write_stage_authority"] == ({} if self.change == "shared_write" else {"p1": 0})
         assert set(payload["candidates"][0]) == {"clock"}
         assert set(payload["candidates"][1]) == {"native", "command"}
         decision = {"decision": "bind", "stage0": [{"owner": "clock", "ports": ["p1"]}],
@@ -100,6 +100,10 @@ def test_sequence_binds_distinct_owners_and_accesses_without_new_handler():
 ])
 def test_invalid_sequence_allocation_never_removes_source(change, error):
     plan = fixture()
+    if change == "shared_write":
+        # Even without a declared stage restriction, a write cannot be
+        # attached to only one of two alternatives with a shared body.
+        plan.structured_sections["state_model"]["specification"]["updates"] = []
     before = deepcopy(plan)
     with pytest.raises(ValueError, match=error):
         bind_ordered_behavior_sequences(Router(change), plan)

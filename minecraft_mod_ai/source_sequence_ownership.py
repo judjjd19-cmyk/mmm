@@ -176,6 +176,8 @@ def _validate_allocation(stages, choices, ports, authority, decision):
             for key in stage_ports:
                 if key not in ports:
                     raise ValueError("SOURCE_SEQUENCE_PORT_UNKNOWN")
+                if key in authority and authority[key] != i:
+                    raise ValueError("SOURCE_SEQUENCE_WRITE_AUTHORITY_MISMATCH")
                 if ports[key]["field"].endswith("writes"):
                     raise ValueError("SOURCE_SEQUENCE_SHARED_WRITE_REQUIRES_COMMON_OWNER")
                 if any(key not in entry["ports"] for entry in selected):
