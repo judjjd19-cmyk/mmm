@@ -17,7 +17,7 @@ _SCHEMA = "mmm/runtime-material-admission-v1"
 _OWNERS = ("conversion_material_admission.py", "source_recipe_collection.py",
            "recipe_item_identity.py", "conversion_dependencies.py",
            "content_design_graph.py", "runtime_data_record_views.py",
-           "runtime_material_contract.py")
+           "runtime_material_contract.py", "physical_owner_recovery.py")
 
 
 def _digest(value):
@@ -103,6 +103,9 @@ def stamp_authored_material_graph(design):
 def needs_material_reauthoring(design):
     if not isinstance(design, Mapping):
         return False
+    from .physical_owner_recovery import needs_physical_reauthoring
+    if needs_physical_reauthoring(design):
+        return True
     if (not design.get("_runtime_item_conversions") and not _native_recipe_nodes(design)
             and KEY not in design):
         return False

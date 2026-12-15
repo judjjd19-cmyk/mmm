@@ -1071,6 +1071,23 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_CONTEXT_MISMATCH")
 
     safe_checkpoint = serialized_callback(checkpoint)
+    from .content_relation_adjudication import (
+        add_block_entity_host_candidates, adjudicate_relation_graph, recover_missing_physical_hosts,
+    )
+    physical_candidates = add_block_entity_host_candidates([], entity_by_id)
+    physical_pairs = {
+        (row["source_id"], row["target_id"]): _pair_relation_prompt_context(
+            normalized, entity_by_id[row["source_id"]], entity_by_id[row["target_id"]], entity_by_id)
+        for row in physical_candidates
+    }
+    physical_resolution = recover_missing_physical_hosts(
+        router, template, normalized, [], physical_candidates, entities=entity_by_id,
+        pair_contexts=physical_pairs, progress=progress, checkpoint=safe_checkpoint)
+    if context.get("require_explicit_physical_hosts"):
+        from .physical_owner_recovery import PhysicalHostSetUnresolved
+        for source, contract in physical_resolution[1].items():
+            if contract["mode"] != "existing_blocks":
+                raise PhysicalHostSetUnresolved(source, mode=contract["mode"])
     resource_records, resource_sources = _resource_source_relations(
         router,
         template,
@@ -1230,9 +1247,6 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         for record in pair_records:
             key = (record["relation_type"], record["source_id"], record["target_id"])
             candidates.setdefault(key, record)
-    from .content_relation_adjudication import (
-        add_block_entity_host_candidates, adjudicate_relation_graph,
-    )
     proposals = add_block_entity_host_candidates(candidates.values(), entity_by_id)
     pairs = {(row["source_id"], row["target_id"]) for row in proposals}
     selected_contexts = {
@@ -1241,7 +1255,8 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         for source, target in sorted(pairs)
     }
     audited, metadata = adjudicate_relation_graph(router, template, normalized, proposals,
-        entities=entity_by_id, pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint)
+        entities=entity_by_id, pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint,
+        physical_resolution=physical_resolution)
     normalized.update(metadata)
     for record in audited:
         key = _record_key(record)

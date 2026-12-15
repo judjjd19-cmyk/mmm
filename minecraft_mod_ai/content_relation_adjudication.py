@@ -393,7 +393,8 @@ def _select_physical_host_set(router, template, normalized, source, blocks, enti
                          "Do not invent a block identifier or Java code."))
         Draft202012Validator(fallback_schema).validate(fallback)
         if fallback["disposition"] != "owned_block":
-            raise ValueError("BLOCK_ENTITY_HOST_SET_UNRESOLVED: " + source)
+            from .physical_owner_recovery import PhysicalHostSetUnresolved
+            raise PhysicalHostSetUnresolved(source)
         mode, witness = "owned_block", fallback["witness"]
     choice = {"mode": mode, "blocks": hosts, "witness": witness}
     if checkpoint is not None:
@@ -475,15 +476,18 @@ def _saved_relation_candidates(design, normalized, entities):
 
 
 def adjudicate_relation_graph(router, template, normalized, proposals, *, entities, pair_contexts,
-                              progress=None, checkpoint=None):
-    # Physical attachment has exactly one authority. Do not first ask a
-    # generic edge reviewer to classify the very same physical relationship.
+                              progress=None, checkpoint=None, physical_resolution=None):
+    # The physical receiver is a prerequisite, not an ordinary semantic edge.
+    # Discover it first; do not spend a relation pass on a known open graph.
+    if physical_resolution is None:
+        physical_resolution = recover_missing_physical_hosts(
+            router, template, normalized, [], proposals, entities=entities,
+            pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)
+    physical_edges, contracts = physical_resolution
     ordinary = [edge for edge in proposals if not _physical_host_edge(edge, entities)]
     audited = review_source_edges(router, template, normalized, ordinary, entities=entities,
                                  pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)
-    audited, contracts = recover_missing_physical_hosts(router, template, normalized, audited, proposals,
-        entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)
-    return audited, {"_relation_candidates": list(proposals), "_physical_host_contracts": contracts}
+    return [*audited, *physical_edges], {"_relation_candidates": list(proposals), "_physical_host_contracts": contracts}
 
 
 def restore_saved_content_relations(router, plan):

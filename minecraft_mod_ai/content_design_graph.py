@@ -1186,73 +1186,90 @@ def compile_content_graph(
             if clause not in entry["source_clauses"]:
                 entry["source_clauses"].append(clause)
 
-    runtime_conversions = {}
-    _materialize_authored_resource_definitions(
-        entities,
-        host_constraints,
-        owned,
-        router=router,
-        progress=progress,
-        checkpoint=save,
-        runtime_conversions=runtime_conversions,
+    from .physical_owner_recovery import (
+        PhysicalHostSetUnresolved, recover_owner_catalogue, relation_requirements,
     )
-    data_resource_rows = host_constraints.get("data_resources", ())
-    resource_sources = {
-        eid: deepcopy(data_resource_rows[node["source_resource_record_index"]])
-        for eid, node in entities.items()
-        if node.get("host_derived_resource_definition") is True
-    }
+    explicit_physical_hosts = any(
+        ctx.get("design_context", {}).get("source_section") == "request_scope" for ctx in owned)
+    material_base = deepcopy(entities)
+    attempted_owners = set()
+    while True:
+        entities = deepcopy(material_base)
+        runtime_conversions = {}
+        _materialize_authored_resource_definitions(
+            entities,
+            host_constraints,
+            owned,
+            router=router,
+            progress=progress,
+            checkpoint=save,
+            runtime_conversions=runtime_conversions,
+        )
+        data_resource_rows = host_constraints.get("data_resources", ())
+        resource_sources = {
+            eid: deepcopy(data_resource_rows[node["source_resource_record_index"]])
+            for eid, node in entities.items()
+            if node.get("host_derived_resource_definition") is True
+        }
 
-    # Discover each ordered entity pair once, with all of its authored context.
-    # Repeating the full pair graph for every concern multiplied model work and
-    # made shared relations look like duplicate declarations.
-    shared_contexts = []
-    for context in owned:
-        shared = context.get("design_context")
-        if shared is not None and shared not in shared_contexts:
-            shared_contexts.append(shared)
-    source_owned_recipe_relations = [
-        edge
-        for node in entities.values()
-        for edge in node.get("recipe_collection_links", ())
-    ]
-    relation_records = records("design/content_relation", {
-        "relation_discovery_contract": "typed_endpoint_batch_v2",
-        "requirement": prompt,
-        "requirements": [
-            {
-                **{key: context[key] for key in ("requirement_id", "requirement")},
-                **({"source_records": deepcopy(context["source_records"])}
-                   if "source_records" in context else {}),
-            }
-            for context in owned
-        ],
-        "design_contexts": shared_contexts,
-        # Keep provenance alongside shared contexts so relation selectors can
-        # use only clauses owned by their endpoint entities.  Clauses without
-        # entity owners remain global and must never disappear from a selector.
-        "requirement_design_contexts": [
-            {"requirement_id": context["requirement_id"],
-             "design_context": context["design_context"]}
-            for context in owned
-            if "design_context" in context
-        ],
-        "entity_ids": list(entities),
-        "entities": [
-            {
-                **{key: node[key] for key in (
-                    "entity_id", "kind", "role", "implementation_obligations"
-                )},
-                "requirement_refs": list(dict.fromkeys(node["requirement_refs"])),
-                **({"source_resource_record": resource_sources[node["entity_id"]]}
-                   if node["entity_id"] in resource_sources else {}),
-            }
+        # Discover each ordered entity pair once, with all of its authored context.
+        # Repeating the full pair graph for every concern multiplied model work and
+        # made shared relations look like duplicate declarations.
+        shared_contexts = []
+        for context in owned:
+            shared = context.get("design_context")
+            if shared is not None and shared not in shared_contexts:
+                shared_contexts.append(shared)
+        source_owned_recipe_relations = [
+            edge
             for node in entities.values()
-        ],
-        "source_owned_recipe_relations": source_owned_recipe_relations,
-        "source_owned_recipe_ids": [node["entity_id"] for node in entities.values()
-                                    if "recipe_collection_result" in node],
-    })
+            for edge in node.get("recipe_collection_links", ())
+        ]
+        try:
+            relation_records = records("design/content_relation", {
+                "relation_discovery_contract": "typed_endpoint_batch_v2",
+                "requirement": prompt,
+                "requirements": relation_requirements(owned, host_constraints),
+                "require_explicit_physical_hosts": explicit_physical_hosts,
+                "design_contexts": shared_contexts,
+                # Keep provenance alongside shared contexts so relation selectors can
+                # use only clauses owned by their endpoint entities.  Clauses without
+                # entity owners remain global and must never disappear from a selector.
+                "requirement_design_contexts": [
+                    {"requirement_id": context["requirement_id"],
+                     "design_context": context["design_context"]}
+                    for context in owned
+                    if "design_context" in context
+                ],
+                "entity_ids": list(entities),
+                "entities": [
+                    {
+                        **{key: node[key] for key in (
+                            "entity_id", "kind", "role", "implementation_obligations"
+                        )},
+                        "requirement_refs": list(dict.fromkeys(node["requirement_refs"])),
+                        **({"source_resource_record": resource_sources[node["entity_id"]]}
+                           if node["entity_id"] in resource_sources else {}),
+                    }
+                    for node in entities.values()
+                ],
+                "source_owned_recipe_relations": source_owned_recipe_relations,
+                "source_owned_recipe_ids": [node["entity_id"] for node in entities.values()
+                                            if "recipe_collection_result" in node],
+            })
+        except PhysicalHostSetUnresolved as failure:
+            if not explicit_physical_hosts or failure.source_id in attempted_owners:
+                raise
+            attempted_owners.add(failure.source_id)
+            material_base = recover_owner_catalogue(
+                material_base, failure, owned, host_constraints,
+                author=lambda context: _author_content_entity_records(records, context),
+                collision_safe_id=_collision_safe_entity_id,
+                source_clause=_authored_requirement_source_clause,
+            )
+            print("CONTENT_PHYSICAL_OWNER_CATALOGUE_REBUILT: " + failure.source_id, flush=True)
+            continue
+        break
     for edge in relation_records:
         if edge["source_id"] not in entities or edge["target_id"] not in entities:
             raise SlotFillError(f"CONTENT_RELATION_DANGLING: {edge}")
@@ -1905,6 +1922,11 @@ def compile_content_graph(
            or e.get("relation_evidence", {}).get("contract") == AUDIT_VERSION
            for e in relations):
         design["_relation_audit"] = audit_identity(design)
+    if explicit_physical_hosts:
+        from .physical_owner_recovery import KEY as PHYSICAL_OWNER_KEY, catalogue_receipt
+        physical_receipt = catalogue_receipt(design)
+        if physical_receipt is not None:
+            design[PHYSICAL_OWNER_KEY] = physical_receipt
     from .runtime_material_contract import stamp_authored_material_graph
     stamp_authored_material_graph(design)
     return design

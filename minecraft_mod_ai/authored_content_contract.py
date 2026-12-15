@@ -248,7 +248,7 @@ def physical_instance_obligations(sections, requirement_ids):
             "persistence": ("stored_state", "load_behavior"),
             "algorithm": ("steps", "branches", "atomic_mutations"),
             "behavior_contract": ("entry_conditions", "outputs", "ordering_and_timing"),
-            "resources_and_ui": ("registries", "data_resources"),
+            "resources_and_ui": ("registries", "data_resources", "assets"),
         }.items():
             available = active_concern_records(sections, section)
             for concern in concerns:

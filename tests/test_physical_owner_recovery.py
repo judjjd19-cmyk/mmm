@@ -1,0 +1,104 @@
+"""Physical catalogue repair must produce real, source-owned nodes."""
+from copy import deepcopy
+
+import pytest
+
+from minecraft_mod_ai.physical_owner_recovery import (
+    KEY, PhysicalHostSetUnresolved, catalogue_receipt, needs_physical_reauthoring,
+    recover_owner_catalogue, relation_requirements,
+)
+
+
+def _source():
+    entities = {
+        "state": {"entity_id": "state", "kind": "block_entity", "role": "Placed instance state",
+                  "requirement_refs": ["r"], "source_clauses": ["original"],
+                  "implementation_obligations": ["Placed instance state"]},
+        "unrelated": {"entity_id": "unrelated", "kind": "block", "role": "Unrelated object",
+                      "requirement_refs": ["other"], "source_clauses": ["other"],
+                      "implementation_obligations": ["Unrelated object"]},
+    }
+    owned = [
+        {"requirement_id": "r", "requirement": "Grow a placed instance",
+         "design_context": {"source_section": "request_scope"}},
+        {"requirement_id": "other", "requirement": "Separate object",
+         "design_context": {"source_section": "request_scope"}},
+    ]
+    physical = {"physical_instance_obligations": {"r": {
+        "occurrences": {"server_tick": [{"source_requirement_id": "r", "trigger": "server_tick"}]},
+        "source_records": [{"record_ref": "persistence.stored_state[0]",
+                            "record": {"source_requirement_id": "r", "state": "growth"}}],
+    }}}
+    return entities, owned, physical
+
+
+def _recover(entities, owned, physical, author):
+    return recover_owner_catalogue(
+        entities, PhysicalHostSetUnresolved("state"), owned, physical,
+        author=author, collision_safe_id=lambda node, rid, graph: node["entity_id"],
+        source_clause=lambda context: context["requirement"],
+    )
+
+
+def test_repair_is_source_scoped_and_transactional():
+    entities, owned, physical = _source()
+    original = deepcopy(entities)
+
+    def author(context):
+        assert context["requirement_id"] == "r"
+        assert context["allowed_content_kinds"] == ["block"]
+        assert context["minimum_entity_count"] == 0
+        assert all(row["source_requirement_id"] == "r" for row in context["source_records"])
+        assert context["design_context"]["unbound_state_type"]["entity_id"] == "state"
+        return [{"entity_id": "plant", "kind": "block", "role": "Actual placed plant"}]
+
+    result = _recover(entities, owned, physical, author)
+    assert entities == original
+    assert result["unrelated"] == original["unrelated"]
+    assert result["state"] == original["state"]
+    assert result["plant"]["requirement_refs"] == ["r"]
+    assert result["plant"]["source_clauses"] == ["Grow a placed instance"]
+    assert relation_requirements(owned, physical)[0]["source_records"][0]["trigger"] == "server_tick"
+    assert "source_records" not in relation_requirements(owned, physical)[1]
+
+
+def test_native_only_does_not_create_a_phantom_block():
+    entities, owned, physical = _source()
+    before = deepcopy(entities)
+    with pytest.raises(PhysicalHostSetUnresolved, match="state"):
+        _recover(entities, owned, physical, lambda context: [])
+    assert entities == before
+
+
+def test_invalid_owner_kind_does_not_modify_ledger():
+    entities, owned, physical = _source()
+    before = deepcopy(entities)
+    with pytest.raises(ValueError, match="CONTENT_PHYSICAL_NONBLOCK_OWNER"):
+        _recover(entities, owned, physical, lambda context: [
+            {"entity_id": "plant", "kind": "block", "role": "Actual placed plant"},
+            {"entity_id": "seed", "kind": "item", "role": "Seed"},
+        ])
+    assert entities == before
+
+
+def test_receipt_rejects_implicit_or_missing_host_and_detects_drift():
+    entities, owned, physical = _source()
+    result = _recover(entities, owned, physical, lambda context: [
+        {"entity_id": "plant", "kind": "block", "role": "Actual placed plant"}])
+    design = {
+        "_request_requirements": owned, "_content_entities": list(result.values()),
+        "_physical_host_contracts": {"state": {"mode": "owned_block", "blocks": []}},
+        "_content_relations": [],
+    }
+    assert needs_physical_reauthoring(design)
+    with pytest.raises(PhysicalHostSetUnresolved):
+        catalogue_receipt(design)
+    design["_physical_host_contracts"]["state"] = {"mode": "existing_blocks", "blocks": ["plant"]}
+    design["_content_relations"].append({
+        "source_id": "state", "target_id": "plant", "relation_type": "requires",
+        "relation_evidence": {"attachment": "physical_block_entity_host"},
+    })
+    design[KEY] = catalogue_receipt(design)
+    assert not needs_physical_reauthoring(design)
+    design["_content_relations"][0]["target_id"] = "unrelated"
+    assert needs_physical_reauthoring(design)
