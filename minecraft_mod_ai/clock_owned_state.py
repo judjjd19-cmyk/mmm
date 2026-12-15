@@ -551,13 +551,18 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
     )
     reviews = deepcopy(scope.get(REVIEW, {}))
     sections = deepcopy(plan.structured_sections)
+    from .source_state_producer_authority import KEY as PRODUCER_OWNERS, validate_source_state_producer_owners
+    validate_source_state_producer_owners(plan)
     if policies:
         validate_policies(policies, sections, inventory=inventory)
         _restore_aliases(scope, policies)
     state = sections.get("state_model", {}).get("specification", {})
     for variable in state.get("variables", ()):
         name = variable["name"]
-        if name in policies or variable.get("owner") not in {"player", "server", "global", "system", "world"}:
+        # A proven independent per-world producer cannot be delegated to
+        # this save-wide overworld-clock backend.
+        if (name in policies or name in scope.get(PRODUCER_OWNERS, {})
+                or variable.get("owner") not in {"player", "server", "global", "system", "world"}):
             continue
         values = _finite_values(variable)
         source_candidate = candidate_evidence(sections, variable) if values else None

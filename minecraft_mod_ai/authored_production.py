@@ -1326,6 +1326,8 @@ def compile_authored_design(
         from .block_instance_sampling_plan import bind_sampling_plan, validate_sampling_state_owners
         plan = bind_sampling_plan(router, plan, adapter.minecraft_version)
         validate_sampling_state_owners(plan)
+        from .source_state_producer_authority import validate_source_state_producer_owners
+        validate_source_state_producer_owners(plan)
         from .placed_instance_plan import bind_placed_instance_state
         plan = bind_placed_instance_state(router, plan)
         plan = bind_inspected_behavior_occurrences(router, plan)

@@ -126,3 +126,27 @@ def reconcile_source_state_producer_owners(plan):
                      content_design=content, typed_plan_ir={})
     validate_source_state_producer_owners(result)
     return result
+
+
+def project_retired_player_alias_reads(plan):
+    """Resolve exact retired owner spellings on reads, never on writes."""
+    if not plan.request_scope.get(KEY):
+        return plan
+    validate_source_state_producer_owners(plan)
+    scope = deepcopy(plan.request_scope)
+    aliases = {alias: name for name in scope[KEY]
+               for alias in ("player." + name, "player:" + name)}
+    changed = False
+    for row in scope.get("behavior_requirements", ()):
+        if any(alias in aliases for field in ("state_writes", "runtime_state_writes")
+               for alias in row.get(field, ())):
+            raise ValueError("SOURCE_STATE_RETIRED_PLAYER_WRITE: " + row["behavior_id"])
+        for field in ("state_reads", "runtime_state_reads"):
+            existing = list(row.get(field, ()))
+            resolved = [aliases[name] for name in existing if name in aliases]
+            if not resolved:
+                continue
+            row[field] = [name for name in existing if name not in aliases]
+            row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), *resolved]))
+            changed = True
+    return replace(plan, request_scope=scope) if changed else plan
