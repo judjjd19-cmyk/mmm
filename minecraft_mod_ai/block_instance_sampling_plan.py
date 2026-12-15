@@ -239,3 +239,27 @@ def bind_feature_sampling_contracts(plan, bindings, requirement_ids):
                 if row["requirement_id"] in requirement_ids}
     if receipts:
         bindings[BINDING] = json.dumps(receipts, sort_keys=True, separators=(",", ":"))
+
+
+def validate_sampling_state_owners(plan):
+    """Check receiver identity before generating instance Java.
+
+    The concrete sampling event supplies a block and world, not a player
+    or team. The final inspected callback contract remains mandatory.
+    """
+    owners = {v["name"]: v.get("owner") for v in plan.structured_sections.get(
+        "state_model", {}).get("specification", {}).get("variables", ())}
+    behaviors = {row["behavior_id"]: row for row in plan.request_scope.get("behavior_requirements", ())}
+    available = {"server", "global", "system", "world", "dimension", "block"}
+    for identity, receipt in plan.request_scope.get(KEY, {}).items():
+        if not receipt_blocks(receipt):
+            continue
+        row = behaviors.get(identity)
+        if row is None or not receipt_matches(row, receipt):
+            raise ValueError("BLOCK_INSTANCE_SAMPLING_BEHAVIOR_DRIFT: " + identity)
+        missing = sorted({(name, owners[name]) for name in
+                          (*row.get("state_reads", ()), *row.get("state_writes", ()))
+                          if name in owners and owners[name] not in available})
+        if missing:
+            raise ValueError("BLOCK_INSTANCE_SAMPLING_STATE_OWNER_UNSATISFIED: "
+                             + identity + ": " + json.dumps(missing, ensure_ascii=False))

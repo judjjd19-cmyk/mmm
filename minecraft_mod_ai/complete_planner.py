@@ -257,9 +257,15 @@ class CompleteGameDesignPlanner:
         from .clock_owned_state import bind_clock_owned_state
         phase_input = replace(plan, structured_sections=structured_sections,
                               request_scope=request_scope, typed_plan_ir={})
+        from .source_state_producer_authority import reconcile_source_state_producer_owners
+        if getattr(target_adapter, "minecraft_version", "") == "26.2":
+            reconciled = reconcile_source_state_producer_owners(phase_input)
+            if reconciled is not phase_input:
+                prior_content_design.pop("_request_runtime_owners", None)
+                phase_input = reconciled
         from .source_phase_authority import needs_source_review, invalidate_behavior_projection
         if (getattr(target_adapter, "minecraft_version", "") == "26.2"
-                and needs_source_review(structured_sections, request_scope)):
+                and needs_source_review(phase_input.structured_sections, phase_input.request_scope)):
             phase_input = invalidate_behavior_projection(phase_input)
         phase_plan = bind_clock_owned_state(
             self.router, phase_input, getattr(target_adapter, "minecraft_version", ""),
@@ -528,6 +534,9 @@ class CompleteGameDesignPlanner:
     def _refresh_source_authority(plan, bound_adapter):
         from .source_phase_authority import needs_source_review, invalidate_behavior_projection
         from .source_interaction_partition import needs_exact_interaction_partition
+        if getattr(bound_adapter, "minecraft_version", "") == "26.2":
+            from .source_state_producer_authority import reconcile_source_state_producer_owners
+            plan = reconcile_source_state_producer_owners(plan)
         if (getattr(bound_adapter, "minecraft_version", "") == "26.2"
                 and needs_exact_interaction_partition(plan.structured_sections)):
             plan = invalidate_behavior_projection(plan)

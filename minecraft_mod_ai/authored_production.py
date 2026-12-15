@@ -1165,7 +1165,13 @@ def compile_authored_design(
     if adapter.minecraft_version == "26.2" and plan.request_scope.get("requirements"):
         from dataclasses import replace
         from .source_interaction_partition import partition_interactions
+        from .source_state_producer_authority import reconcile_source_state_producer_owners
         from .typed_action_authoring import promote_action_sections
+        reconciled = reconcile_source_state_producer_owners(plan)
+        if reconciled is not plan:
+            plan = reconciled
+            content_design = plan.content_design
+            design["authored_plan"] = plan.to_dict()
         identifiers = {r["requirement_id"] for r in plan.request_scope["requirements"]}
         partitioned = partition_interactions(router, plan.structured_sections,
                                              identifiers, exact_only=True)
@@ -1317,8 +1323,9 @@ def compile_authored_design(
         from .clock_owned_state import bind_clock_behavior_consumers
         plan = bind_clock_behavior_consumers(plan)
         # Freeze instance execution before generic event selection.
-        from .block_instance_sampling_plan import bind_sampling_plan
+        from .block_instance_sampling_plan import bind_sampling_plan, validate_sampling_state_owners
         plan = bind_sampling_plan(router, plan, adapter.minecraft_version)
+        validate_sampling_state_owners(plan)
         from .placed_instance_plan import bind_placed_instance_state
         plan = bind_placed_instance_state(router, plan)
         plan = bind_inspected_behavior_occurrences(router, plan)
