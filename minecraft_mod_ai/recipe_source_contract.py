@@ -40,17 +40,22 @@ def _source_texts(source):
             for index, child in enumerate(value):
                 visit(child, path + "[" + str(index) + "]")
 
-    visit(source["exact_source_record"], "resource")
+    for path, record in _owned_transfer_source_records(source):
+        visit(record, path)
+    return texts
+
+
+def _owned_transfer_source_records(source):
     owner = source["exact_source_record"].get("source_requirement_id")
     if not isinstance(owner, str) or not owner.strip():
         raise TransferContractRejected("SOURCE_TRANSFER_REQUIREMENT_OWNER_REQUIRED")
-    visit(source["original_requirement"], "requirement")
+    yield "resource", source["exact_source_record"]
+    yield "requirement", source["original_requirement"]
     for index, row in enumerate(source.get("source_registry_definitions", ())):
         if isinstance(row, dict) and row.get("source_requirement_id") == owner:
-            visit(row, "registry[" + str(index) + "]")
+            yield "registry[" + str(index) + "]", row
     for index, record in _owned_execution_records(source, owner):
-        visit(record, "execution[" + str(index) + "].record")
-    return texts
+        yield "execution[" + str(index) + "].record", record
 
 
 def _owned_execution_records(source, owner):
