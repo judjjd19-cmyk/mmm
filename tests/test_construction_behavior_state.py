@@ -290,7 +290,7 @@ def test_invalid_state_binding_is_not_saved_before_validation(tmp_path, monkeypa
     monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
     original = plan(writes=["charge"])
 
-    monkeypatch.setattr(state, "_binding", lambda *args: {
+    monkeypatch.setattr(state, "_binding", lambda *args, **kwargs: {
         "original_name": "charge", "binding": "world_state", "observation": "",
     })
     with pytest.raises(ValueError, match="BEHAVIOR_STATE_WORLD_OBSERVATION_REQUIRED"):
@@ -298,7 +298,7 @@ def test_invalid_state_binding_is_not_saved_before_validation(tmp_path, monkeypa
     # An invalid model decision must not poison the replayed checkpoint.
     assert not list(tmp_path.rglob("state-bindings/*.json"))
 
-    monkeypatch.setattr(state, "_binding", lambda *args: {
+    monkeypatch.setattr(state, "_binding", lambda *args, **kwargs: {
         "original_name": "charge", "binding": "world_state",
         "observation": "actual runtime observation",
     })

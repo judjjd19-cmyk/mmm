@@ -208,8 +208,7 @@ def test_zero_block_candidates_still_require_owned_host_decision(monkeypatch, mo
         witness = next(iter(context["witnesses"]))
         properties = kwargs["response_schema"]["properties"]
         calls.append(properties)
-        if "blocks" in properties:
-            return {"blocks": {}, "witness": witness}
+        assert "blocks" not in properties, "empty membership is already known by the host"
         return {"disposition": mode, "witness": witness}
 
     monkeypatch.setattr(runtime, "_relation_selector", choose)
@@ -223,4 +222,28 @@ def test_zero_block_candidates_still_require_owned_host_decision(monkeypatch, mo
         assert edges == []
         assert contracts["storage"]["mode"] == "owned_block"
         assert contracts["storage"]["blocks"] == []
-    assert len(calls) == 2
+    assert len(calls) == 1
+
+
+def test_physical_preflight_never_runs_ordinary_resource_discovery(monkeypatch):
+    entities = [{"entity_id": name, "kind": kind, "role": role, "requirement_refs": ["r"],
+                 "implementation_obligations": [role]} for name, kind, role in (
+        ("station", "block", "Placed station"),
+        ("storage", "block_entity", "Attached storage"))]
+    quote = "The placed station owns the attached storage."
+    context = {"requirement": quote, "requirements": [{"requirement_id": "r", "requirement": quote}],
+               "entity_ids": [e["entity_id"] for e in entities], "entities": entities,
+               "physical_hosts_only": True, "require_explicit_physical_hosts": True}
+
+    def select(*args, **kwargs):
+        payload = kwargs["selector_context"]["physical_host_selection"]
+        return {"blocks": {"station": True}, "witness": next(iter(payload["witnesses"]))}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("resource discovery ran before physical ownership was closed")
+
+    monkeypatch.setattr(runtime, "_relation_selector", select)
+    monkeypatch.setattr(runtime, "_resource_source_relations", unexpected)
+    result, normalized = runtime._run_relations(object(), "design/content_relation", context, {}, None)
+    assert [(e["source_id"], e["target_id"]) for e in result] == [("storage", "station")]
+    assert normalized["_physical_host_contracts"]["storage"]["blocks"] == ["station"]

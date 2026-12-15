@@ -100,12 +100,9 @@ def stamp_authored_material_graph(design):
         design.pop(KEY, None)
 
 
-def needs_material_reauthoring(design):
+def _conversion_projection_stale(design):
     if not isinstance(design, Mapping):
         return False
-    from .physical_owner_recovery import needs_physical_reauthoring
-    if needs_physical_reauthoring(design):
-        return True
     if (not design.get("_runtime_item_conversions") and not _native_recipe_nodes(design)
             and KEY not in design):
         return False
@@ -114,6 +111,11 @@ def needs_material_reauthoring(design):
     except (TypeError, ValueError, KeyError):
         return True
     return receipt != design.get(KEY)
+
+
+def needs_material_reauthoring(design):
+    from .physical_owner_recovery import needs_physical_reauthoring
+    return needs_physical_reauthoring(design) or _conversion_projection_stale(design)
 
 
 def invalidate_stale_material_projection(plan):
