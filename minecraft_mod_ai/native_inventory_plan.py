@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from dataclasses import replace
 from jsonschema import Draft202012Validator
@@ -81,6 +82,25 @@ def _conversion_ports(plan):
             for action, view in views.items()}
 
 
+def _read_only_openers(plan):
+    from .source_interaction_partition import PARTITION, validate_partition_rows
+    from .source_open_submit_clauses import nominal_selection_operand
+    from .source_ui_actions import action_record_identity
+    records = plan.structured_sections.get("resources_and_ui", {}).get(
+        "specification", {}).get("interactions", ())
+    validate_partition_rows(records)
+    receipts = plan.request_scope.get("source_ui_behavior_plan", {})
+    result = set()
+    for row in records:
+        partition = row.get(PARTITION, {})
+        if partition.get("part") != "open" or not nominal_selection_operand(partition.get("submission")):
+            continue
+        receipt = receipts.get(action_record_identity(row))
+        if receipt and receipt.get("behavior_id"):
+            result.add(receipt["behavior_id"])
+    return result
+
+
 def checked_inventory_plan(plan, *, rebind=False):
     saved = getattr(plan, "request_scope", {}).get(KEY, {})
     if not isinstance(saved, dict):
@@ -91,9 +111,14 @@ def checked_inventory_plan(plan, *, rebind=False):
     if set(saved) - candidates.keys() and not rebind:
         raise ValueError("NATIVE_INVENTORY_BEHAVIOR_DRIFT")
     ports = _conversion_ports(plan)
+    openers = _read_only_openers(plan)
     accepted = {}
     for bid, entry in saved.items():
         _validate_ops(entry["operations"])
+        if bid in openers and entry["operations"]:
+            if rebind:
+                continue
+            raise ValueError("NATIVE_INVENTORY_OPENING_MUTATION_FORBIDDEN: " + bid)
         if bid not in candidates:
             continue
         conversion = entry.get("conversion")
@@ -122,8 +147,14 @@ def bind_inventory_plan(router, plan, version):
     if not candidates:
         return plan
     from .autonomous_native_partition import break_owner
+    openers = _read_only_openers(plan)
     result = {}
     for bid, row in candidates.items():
+        if bid in openers:
+            if row.get("state_writes") or row.get("runtime_state_writes"):
+                raise ValueError("SOURCE_OPENING_STAGE_WRITE_CONFLICT: " + bid)
+            result[bid] = _receipt(row, [])
+            continue
         # The source partition already proves an explicit native inventory
         # output. Do not ask a second model to omit that mandatory effect.
         if break_owner(plan.request_scope, bid) is not None:
@@ -211,6 +242,29 @@ def feature_inventory_bindings(plan, requirements):
             if r["operations"] and r["requirement_id"] in requirements}
 
 
+def _inventory_write_port(name, runtime_bindings):
+    """Normalize only a source-bound native player stack-collection alias.
+
+    A vague inventory-related field (capacity, permissions, equipment, other
+    entity inventory, etc.) is not an inventory transfer participant.
+    The transaction receipt and independently bound native observation must
+    both exist before this alias can borrow the physical inventory owner.
+    """
+    if name in INVENTORY_WRITE_NAMES:
+        return "player.inventory"
+    entry = runtime_bindings.get(name)
+    if (not isinstance(entry, dict) or entry.get("binding") != "world_state"
+            or entry.get("original_name") != name or entry.get("observation") != name
+            or entry.get("semantic_status") != "host_native_runtime_owner"):
+        return name
+    if re.fullmatch(
+            r"player(?:'s)?\s+inventory\s+(?:item\s+)?stack\s+contents"
+            r"(?:\s*\(native observation of [^()\r\n]+\))?",
+            name, re.I):
+        return "player.inventory"
+    return name
+
+
 def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     data = json.loads(bindings.get(BINDING) or "{}")
     if not data:
@@ -247,7 +301,9 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         # backend. Dedicated reversible participants are required first.
         # Native inventory aliases are the same platform-owned collection,
         # not a new unmaterialized state writer.
-        writes = set(row.get("runtime_state_writes") or ())
+        runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
+        writes = {_inventory_write_port(name, runtime_bindings)
+                  for name in (row.get("runtime_state_writes") or ())}
         if effects and "block.state" in writes:
             raise ValueError("NATIVE_CONVERSION_WORLD_PLAYER_PARTICIPANT_REQUIRED: " + bid)
         owned = set(effects["write_owners"]) if effects else set()

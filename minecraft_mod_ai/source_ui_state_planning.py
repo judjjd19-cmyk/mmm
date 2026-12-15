@@ -734,6 +734,11 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
     scope = deepcopy(plan.request_scope)
     rows = scope["behavior_requirements"]
     original = deepcopy(rows)
+    # A new source split invalidates prior owner receipts. Remove proven
+    # copied submit tails before a native baseline can be selected again.
+    if not existing:
+        from .source_opening_stage_projection import project_opening_behavior_stages
+        project_opening_behavior_stages(scope, records)
     counts = Counter(source_trigger_identity(row) for row in records.values())
     plans = deepcopy(existing)
     if plans:

@@ -588,6 +588,8 @@ def reconcile_behavior_state(router, plan):
     planning, with an identity containing the exact variables and behaviors.
     Every missing concept is resolved once even when many behaviors share it.
     """
+    from .source_state_producer_authority import project_retired_player_alias_reads
+    plan = project_retired_player_alias_reads(plan)
     scope = deepcopy(plan.request_scope)
     behaviors = scope.get("behavior_requirements", [])
     if not behaviors:

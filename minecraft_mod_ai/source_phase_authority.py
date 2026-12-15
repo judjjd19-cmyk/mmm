@@ -99,9 +99,10 @@ def needs_source_review(sections, scope):
     """Only unreviewed candidates require a new early producer decision."""
     variables = sections.get("state_model", {}).get("specification", {}).get("variables", ())
     policies = scope.get("clock_owned_state_policies", {})
+    from .source_state_producer_authority import KEY as PRODUCER_OWNERS
     reviews = scope.get(REVIEW, {})
     for variable in variables:
-        if variable.get("name") in policies:
+        if variable.get("name") in policies or variable.get("name") in scope.get(PRODUCER_OWNERS, {}):
             continue
         evidence = candidate_evidence(sections, variable)
         if evidence is not None and reviews.get(variable["name"]) != review_identity(variable, evidence, sections):
@@ -123,6 +124,7 @@ def invalidate_behavior_projection(plan):
     for key in (
         "approved_worksheet_occurrences", "approved_state_access_contract",
         "behavior_requirements", "behavior_state_bindings", "source_ui_behavior_plan",
+        "source_opening_stage_projections",
         "behavior_source_remainders", "behavior_owned_source_remainders",
         "behavior_state_scope_joins", "behavior_source_reauthoring",
         "behavior_execution_owners", "block_instance_sampling",

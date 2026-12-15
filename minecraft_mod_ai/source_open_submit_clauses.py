@@ -224,6 +224,70 @@ def _explicit_submission_partition(trigger, intent, occurrence_family):
     return _control_confirmation_partition(trigger, intent, occurrence_family)
 
 
+# A server can publish a list of selectable IDs and open its matching client
+# screen before a later nominal client confirmation. Both sides must name
+# the same payload; the effect must explicitly consume the selected operand.
+_NOMINAL_SUBMISSION = re.compile(
+    r"(?:^|(?<=[.!?;])\s+)(?P<activation>(?:on|upon|after)\s+"
+    r"(?:the\s+)?client\s+(?P<noun>[A-Za-z][A-Za-z0-9_]{0,40})"
+    r"[- ]selection\s+(?:confirmation|submission))\s*,\s*"
+    r"(?=(?:the\s+)?server\b)", re.I)
+_NOMINAL_ONLY = re.compile(
+    r"^(?:on|upon|after)\s+(?:the\s+)?client\s+"
+    r"(?P<noun>[A-Za-z][A-Za-z0-9_]{0,40})[- ]selection\s+"
+    r"(?:confirmation|submission)$", re.I)
+_OUTBOUND_LIST = re.compile(
+    r"\bserver\s+(?:sends?|transmits?)\s+(?:a\s+|an\s+|the\s+)?"
+    r"(?P<payload>[A-Za-z_][A-Za-z0-9_]*(?:Payload|Packet|Message))\b"
+    r"[^.;\n]*\b(?:identifiers?|IDs?)\b[^.;\n]*\bto\s+"
+    r"(?:the\s+)?(?:interacting\s+)?client\b", re.I)
+
+
+def nominal_selection_operand(activation):
+    match = _NOMINAL_ONLY.fullmatch(str(activation or "").strip())
+    if match is None or _UNSAFE_CONFIRMATION.search(match["noun"]):
+        return None
+    noun = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", match["noun"]).casefold()
+    return "selected_" + noun + "_id"
+
+
+def _outbound_selection_partition(record, trigger, intent, occurrence_family):
+    boundaries = list(_NOMINAL_SUBMISSION.finditer(intent))
+    if len(boundaries) != 1:
+        return None
+    boundary = boundaries[0]
+    before = intent[:boundary.start()].strip()
+    after = intent[boundary.end():].strip()
+    activation = boundary["activation"]
+    operand = nominal_selection_operand(activation)
+    if (not before or not after or not operand or _MUTATION.search(before)
+            or _ADDITIONAL_ACTIVATION.search(after)):
+        return None
+    payloads = list(_OUTBOUND_LIST.finditer(before))
+    if len(payloads) != 1:
+        return None
+    payload = payloads[0]["payload"]
+    noun = boundary["noun"]
+    # An identifier list alone is not authority to invent a submitted value:
+    # require the same named selected argument in the server effect.
+    selected = r"\bselected_?" + re.escape(noun.replace("_", "")) + r"(?:_?id)?\b"
+    if not re.search(selected, after, re.I) or not re.search(
+            r"\b" + re.escape(noun) + r"\s+(?:identifiers?|IDs?)\b",
+            payloads[0].group(), re.I):
+        return None
+    feedback = str(record.get("client_feedback") or "")
+    openings = [sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+", feedback)
+                if re.search(r"\bclient\s+(?:opens?|displays?|shows?)\b", sentence, re.I)
+                and _surface(sentence) and re.search(r"\b" + re.escape(payload) + r"\b", sentence)]
+    if len(openings) != 1 or not occurrence_family(trigger):
+        return None
+    # Preserve all explicitly authored opening alternatives in the trigger.
+    # The native opening owner must not execute the alternate command itself.
+    return {"clauses": {"0": trigger, "1": openings[0], "2": activation},
+            "opening_effect": before, "submission_effect": after,
+            "selection_operand": operand}
+
+
 def effect_partition(record, occurrence_family):
     """Admit an exact source boundary across trigger and effect records.
 
@@ -238,6 +302,9 @@ def effect_partition(record, occurrence_family):
     explicit = _explicit_submission_partition(trigger, intent, occurrence_family)
     if explicit is not None:
         return explicit
+    outbound = _outbound_selection_partition(record, trigger, intent, occurrence_family)
+    if outbound is not None:
+        return outbound
     opening = _OPEN_BOUNDARY.search(trigger)
     if opening is None:
         return None
