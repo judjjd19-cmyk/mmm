@@ -329,3 +329,16 @@ verify_colab_pillow_13_dependency_contract:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+
+verify_source_occurrence_partition:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 15m
+  before_script:
+    - python -m pip install --disable-pip-version-check -e ".[dev]"
+  script:
+    - python -m pytest --noconftest -q tests/test_source_activation_boundaries.py tests/test_source_open_submit_clauses.py tests/test_source_interaction_partition.py tests/test_source_ui_state_planning.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
