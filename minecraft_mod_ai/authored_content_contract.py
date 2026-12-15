@@ -230,9 +230,17 @@ def physical_instance_obligations(sections, requirement_ids):
         family = runtime_occurrence_family(row)
         if family in {"block_use", "block_attack", "block_break", "sampled_world_clock"}:
             grouped.setdefault(parent, {}).setdefault(family, []).append(row)
+    # A typed lifecycle entry is also an approved recurring activation.
+    # Preserve it under its own family: a server tick is not necessarily a
+    # sampled world-clock transition. Join only on the exact source owner.
+    entry_points = active_concern_records(sections, "integration").get("entry_points", ())
+    for row in entry_points:
+        parent = row.get(SOURCE_REQUIREMENT) if isinstance(row, Mapping) else None
+        if parent in grouped and row.get("trigger") == "server_tick":
+            grouped[parent].setdefault("server_tick", []).append(deepcopy(row))
     result = {}
     for parent, groups in grouped.items():
-        if ("sampled_world_clock" not in groups
+        if (not {"sampled_world_clock", "server_tick"}.intersection(groups)
                 or not {"block_use", "block_attack", "block_break"}.intersection(groups)):
             continue
         related = []
@@ -240,7 +248,7 @@ def physical_instance_obligations(sections, requirement_ids):
             "persistence": ("stored_state", "load_behavior"),
             "algorithm": ("steps", "branches", "atomic_mutations"),
             "behavior_contract": ("entry_conditions", "outputs", "ordering_and_timing"),
-            "resources_and_ui": ("registries", "data_resources"),
+            "resources_and_ui": ("registries", "data_resources", "assets"),
         }.items():
             available = active_concern_records(sections, section)
             for concern in concerns:

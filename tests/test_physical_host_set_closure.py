@@ -185,3 +185,42 @@ def test_partial_host_projection_is_replaced_by_complete_selection(monkeypatch, 
         assert contracts["storage"]["blocks"] == sorted(hosts)
     assert len(calls) == (1 if hosts else 2)
     assert prior == before
+
+
+@pytest.mark.parametrize("mode", ["owned_block", "unresolved"])
+def test_zero_block_candidates_still_require_owned_host_decision(monkeypatch, mode):
+    from minecraft_mod_ai.content_relation_adjudication import (
+        needs_relation_audit, recover_missing_physical_hosts,
+    )
+    entities = {"storage": {"entity_id": "storage", "kind": "block_entity",
+                            "role": "Placed storage", "requirement_refs": ["r"]}}
+    normalized = {"requirements": [
+        {"requirement_id": "r", "requirement": "A separate placeable storage object."},
+        {"requirement_id": "other", "requirement": "Unrelated feature."},
+    ]}
+    assert needs_relation_audit({"_content_entities": list(entities.values())})
+    calls = []
+
+    def choose(*args, **kwargs):
+        context = kwargs["selector_context"]["physical_host_selection"]
+        assert context["candidate_blocks"] == []
+        assert all(row["requirement_id"] == "r" for row in context["witnesses"].values())
+        witness = next(iter(context["witnesses"]))
+        properties = kwargs["response_schema"]["properties"]
+        calls.append(properties)
+        if "blocks" in properties:
+            return {"blocks": {}, "witness": witness}
+        return {"disposition": mode, "witness": witness}
+
+    monkeypatch.setattr(runtime, "_relation_selector", choose)
+    args = (object(), {}, normalized, [], [])
+    kwargs = {"entities": entities, "pair_contexts": {}}
+    if mode == "unresolved":
+        with pytest.raises(ValueError, match="BLOCK_ENTITY_HOST_SET_UNRESOLVED: storage"):
+            recover_missing_physical_hosts(*args, **kwargs)
+    else:
+        edges, contracts = recover_missing_physical_hosts(*args, **kwargs)
+        assert edges == []
+        assert contracts["storage"]["mode"] == "owned_block"
+        assert contracts["storage"]["blocks"] == []
+    assert len(calls) == 2
