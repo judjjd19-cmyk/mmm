@@ -8,9 +8,10 @@ from minecraft_mod_ai.jvm_owner_bootstrap import owner_command
 
 def test_cold_owner_build_pins_compatible_jdk_without_changing_runtime_java(tmp_path, monkeypatch):
     build_home, runtime_home = tmp_path / 'jdk21', tmp_path / 'jdk25'
+    executable = 'java.exe' if os.name == 'nt' else 'java'
     for home in (build_home, runtime_home):
         (home / 'bin').mkdir(parents=True)
-        (home / 'bin/java').write_text('fixture')
+        (home / 'bin' / executable).write_text('fixture')
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('JAVA_HOME', str(runtime_home))
     monkeypatch.setenv('PATH', str(runtime_home / 'bin'))
@@ -39,7 +40,7 @@ def test_cold_owner_build_pins_compatible_jdk_without_changing_runtime_java(tmp_
     monkeypatch.setattr('minecraft_mod_ai.runner.GradleRunner.ensure_gradle', lambda *a, **k: tmp_path / 'gradle')
     monkeypatch.setattr('minecraft_mod_ai.jvm_owner_bootstrap.subprocess.run', build)
     command = owner_command(tmp_path / 'workspace', java_home=runtime_home, required_major=25)
-    assert command[0] == str(runtime_home / 'bin/java')
+    assert command[0] == str(runtime_home / 'bin' / executable)
     assert os.environ['JAVA_HOME'] == str(runtime_home)
     again = owner_command(tmp_path / 'workspace-again', java_home=runtime_home, required_major=25)
     assert again[0] == command[0]

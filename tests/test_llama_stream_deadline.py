@@ -13,7 +13,9 @@ from minecraft_mod_ai.model_concurrency import (
 
 
 def test_bounded_timeout_clamps_every_http_phase_to_model_deadline() -> None:
-    with bind_model_execution_deadline(time.monotonic() + 0.2):
+    started = time.monotonic()
+    deadline = started + 0.2
+    with bind_model_execution_deadline(deadline):
         timeout = stream_contract._bounded_timeout(
             httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0),
             read_seconds=120.0,
@@ -21,7 +23,7 @@ def test_bounded_timeout_clamps_every_http_phase_to_model_deadline() -> None:
 
     for value in (timeout.connect, timeout.read, timeout.write, timeout.pool):
         assert value is not None
-        assert 0.0 < float(value) <= 0.2
+        assert 0.0 < float(value) <= deadline - started
 
 
 def test_bounded_timeout_fails_closed_when_model_deadline_already_expired() -> None:
@@ -40,7 +42,9 @@ def test_non_completion_post_also_receives_deadline_bounded_timeout() -> None:
             return object()
 
     client = stream_contract._StreamingCompletionClient(RawClient())
-    with bind_model_execution_deadline(time.monotonic() + 0.2):
+    started = time.monotonic()
+    deadline = started + 0.2
+    with bind_model_execution_deadline(deadline):
         client.post(
             "http://localhost:8080/apply-template",
             json={"messages": []},
@@ -51,4 +55,4 @@ def test_non_completion_post_also_receives_deadline_bounded_timeout() -> None:
     assert isinstance(timeout, httpx.Timeout)
     for value in (timeout.connect, timeout.read, timeout.write, timeout.pool):
         assert value is not None
-        assert 0.0 < float(value) <= 0.2
+        assert 0.0 < float(value) <= deadline - started

@@ -97,7 +97,7 @@ def test_requested_project_java_major_rejects_invalid_value(monkeypatch) -> None
 
 def test_ensure_project_jdk_reuses_exact_major(monkeypatch, tmp_path: Path) -> None:
     home = tmp_path / "jdk-25"
-    java = home / "bin" / "java"
+    java = jdtls_bootstrap._jdk_java(home)
     java.parent.mkdir(parents=True)
     java.write_text("", encoding="utf-8")
     java.chmod(0o755)
@@ -116,7 +116,7 @@ def test_ensure_project_jdk_reuses_exact_major(monkeypatch, tmp_path: Path) -> N
 
 def test_ensure_project_jdk_installs_missing_major(monkeypatch, tmp_path: Path) -> None:
     home = tmp_path / "jdk-25"
-    java = home / "bin" / "java"
+    java = jdtls_bootstrap._jdk_java(home)
     java.parent.mkdir(parents=True)
     java.write_text("", encoding="utf-8")
     java.chmod(0o755)

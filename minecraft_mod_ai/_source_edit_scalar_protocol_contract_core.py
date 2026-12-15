@@ -749,43 +749,8 @@ def materialize_model_source_edit(
         payload=payload,
         count=count,
     )
-    norm_text = text.replace("\r\n", "\n")
-    norm_old = replacement["old"].replace("\r\n", "\n")
-    if norm_old != replacement["old"] and norm_old in norm_text:
-        replacement["old"] = norm_old
-        replacement["new"] = replacement["new"].replace("\r\n", "\n")
-        text = norm_text
-
-    found = text.count(replacement["old"])
-    if found == 0:
-        clean_lines = [line_str.strip() for line_str in norm_old.splitlines() if line_str.strip()]
-        if clean_lines:
-            file_lines = norm_text.splitlines()
-            fuzzy_matches = [
-                "\n".join(file_lines[i : i + len(clean_lines)])
-                for i in range(len(file_lines) - len(clean_lines) + 1)
-                if all(
-                    file_lines[i + j].strip() == clean_lines[j]
-                    for j in range(len(clean_lines))
-                )
-            ]
-            found = len(fuzzy_matches)
-            if found == 1:
-                replacement["old"] = fuzzy_matches[0]
-                text = norm_text
-
-    if found == 0 and (not norm_old.strip() or norm_old == norm_text):
-        return {
-            "project_root": project_root_argument,
-            "operations": [
-                {
-                    "operation": "replace",
-                    "path": normalized,
-                    "expected_sha256": expected_sha256,
-                    "content": replacement["new"],
-                }
-            ],
-        }
+    from .source_edit_spans import resolve_source_edit_span
+    replacement, found = resolve_source_edit_span(text, replacement)
 
     if found != replacement["count"]:
         raise runtime_module.AgentToolRuntimeError(

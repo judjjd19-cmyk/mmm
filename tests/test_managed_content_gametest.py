@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -194,8 +195,12 @@ def test_emitted_server_gametest_java_compiles_with_real_javac(tmp_path):
         "  }\n"
         "}\n", encoding="utf-8",
     )
+    from minecraft_mod_ai.java_lsp import _resolve_project_java_home
+
+    java_home = _resolve_project_java_home(21, require_compiler=True)
+    javac = java_home / "bin" / ("javac.exe" if os.name == "nt" else "javac")
     result = subprocess.run(
-        ["javac", "--release", "21", "-encoding", "UTF-8", str(target)],
+        [str(javac), "--release", "21", "-encoding", "UTF-8", str(target)],
         cwd=tmp_path, check=False, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr
