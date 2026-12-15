@@ -327,6 +327,13 @@ def project_runtime_interaction(row):
     if labelled is not None:
         return labelled
     clock_parts = _project_clock_branches(row)
+    # A failed whole-list alignment must not fall through to a partial
+    # embedded-clock split: that would still leave multiple physical
+    # transactions on the same callback. Existing exact labelled/clock
+    # partitioners may proceed only if they actually separate that list.
+    if (_compound_native_activation(row.get("trigger")) and len(clock_parts) == 1
+            and _native_action_parts(row) is None):
+        return [row]
     result = []
     for item in clock_parts:
         native_parts = _native_action_parts(item)
