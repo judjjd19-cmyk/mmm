@@ -12,6 +12,8 @@ def test_gradle_build_does_not_hold_mmm_distribution_lock(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    for name in ("build", "_build_locked", "_ensure_gradle"):
+        monkeypatch.setattr(GradleRunner, name, getattr(GradleRunner, name))
     install_parallel_validation(
         runner_module=runner_module,
         validation_module=validation_execution_contract,

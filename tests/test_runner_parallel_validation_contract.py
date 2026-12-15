@@ -47,6 +47,9 @@ class _BuildReport:
     failure_class: str | None = None
     error_code: str | None = None
     repairable: bool | None = None
+    build_input_manifest_sha256: str | None = None
+    jar_sha256: str | None = None
+    gametest_report_sha256: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -557,6 +560,10 @@ def test_integrated_build_gametest_is_reused_without_legacy_task_call(
     assert report.passed
     assert report.gametest_mode == "integrated_build"
     assert report.gametest_task == "runGameTest"
+    from minecraft_mod_ai.build_input_identity import build_input_manifest_sha256
+    assert report.build_input_manifest_sha256 == build_input_manifest_sha256(project)
+    assert report.jar_sha256 == "sha256:" + hashlib.sha256(Path(report.jar_path).read_bytes()).hexdigest()
+    assert report.gametest_report_sha256 == "sha256:" + hashlib.sha256(Path(report.gametest_report).read_bytes()).hexdigest()
     assert "gametest" not in _FakeGradleRunner.run_calls
     assert "gametest_capabilities" not in _FakeGradleRunner.run_calls
 

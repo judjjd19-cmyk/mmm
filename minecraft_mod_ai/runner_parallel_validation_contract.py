@@ -20,6 +20,7 @@ from .gametest_execution_evidence_contract import (
     report_contains_contract_testcase as _report_contains_contract_testcase_impl,
     structured_gametest_report as _structured_gametest_report_impl,
 )
+from .build_input_identity import build_input_manifest_sha256
 from .runner_target_java_contract import target_java_build_environment
 
 _PROJECT_BUILD_LOCKS_GUARD = threading.Lock()
@@ -259,11 +260,33 @@ def _build_cache_profile(self: Any) -> tuple[Any, ...]:
     )
 
 
+def _bound_build_receipt(runner_module, root, source_manifest, *, version, commands,
+                         jar_path, gametest_report, gametest_mode, gametest_task):
+    """Certify exactly the inputs used by the alternate Gradle execution path."""
+    jar_digest = _file_digest(root, jar_path)
+    report_digest = _file_digest(root, gametest_report) if gametest_report else None
+    stable = (build_input_manifest_sha256(root) == source_manifest and jar_digest is not None
+              and (not gametest_report or report_digest is not None))
+    return runner_module.BuildReport(
+        status="PASS" if stable else "FAIL", gradle_version=version,
+        commands=tuple(commands), jar_path=jar_path, gametest_report=gametest_report,
+        error=None if stable else "Gradle inputs or outputs changed before receipt publication.",
+        gametest_mode=gametest_mode, gametest_task=gametest_task,
+        build_input_manifest_sha256=source_manifest if stable else None,
+        jar_sha256="sha256:" + jar_digest if stable else None,
+        gametest_report_sha256="sha256:" + report_digest if stable and report_digest else None,
+        failure_class=None if stable else "moving_input",
+        error_code=None if stable else "GRADLE_BUILD_SOURCE_OR_OUTPUT_DRIFT",
+        repairable=None if stable else False,
+    )
+
+
 def _cache_entry(root: Path, report: Any, *, run_gametest: bool) -> dict[str, Any] | None:
-    if not getattr(report, "passed", False):
+    if (not getattr(report, "passed", False)
+            or getattr(report, "build_input_manifest_sha256", None) != build_input_manifest_sha256(root)):
         return None
     jar_digest = _file_digest(root, getattr(report, "jar_path", None))
-    if jar_digest is None:
+    if jar_digest is None or getattr(report, "jar_sha256", None) != "sha256:" + jar_digest:
         return None
     gametest_digest: str | None = None
     if run_gametest:
@@ -271,7 +294,8 @@ def _cache_entry(root: Path, report: Any, *, run_gametest: bool) -> dict[str, An
         if not _passing_gametest_xml(root, report_path):
             return None
         gametest_digest = _file_digest(root, report_path)
-        if gametest_digest is None:
+        if (gametest_digest is None or getattr(report, "gametest_report_sha256", None)
+                != "sha256:" + gametest_digest):
             return None
     return {
         "report": copy.deepcopy(report),
@@ -289,22 +313,9 @@ def _cached_report(
     if not isinstance(cached, dict):
         return None
     report = cached.get("report")
-    if not getattr(report, "passed", False):
+    fresh = _cache_entry(root, report, run_gametest=run_gametest)
+    if fresh is None or any(fresh[key] != cached.get(key) for key in ("jar_sha256", "gametest_sha256")):
         return None
-    jar_digest = cached.get("jar_sha256")
-    if not isinstance(jar_digest, str) or _file_digest(
-        root, getattr(report, "jar_path", None)
-    ) != jar_digest:
-        return None
-    if run_gametest:
-        report_path = getattr(report, "gametest_report", None)
-        gametest_digest = cached.get("gametest_sha256")
-        if (
-            not _passing_gametest_xml(root, report_path)
-            or not isinstance(gametest_digest, str)
-            or _file_digest(root, report_path) != gametest_digest
-        ):
-            return None
     return copy.deepcopy(report)
 
 
@@ -634,6 +645,7 @@ def install(*, runner_module: Any, validation_module: Any) -> None:
                 "--no-build-cache" if argument == "--build-cache" else argument
                 for argument in build_args
             )
+        source_manifest = build_input_manifest_sha256(root)
         build_result = self._run(
             name="clean_build" if clean_build else "incremental_build",
             executable=gradle,
@@ -816,16 +828,10 @@ def install(*, runner_module: Any, validation_module: Any) -> None:
                 gametest_report=gametest_report,
                 error="Gradle reported success but no safe remapped release JAR was found.",
             )
-        return runner_module.BuildReport(
-            status="PASS",
-            gradle_version=version,
-            commands=tuple(commands),
-            jar_path=jar_path,
-            gametest_report=gametest_report,
-            error=None,
-            gametest_mode=gametest_mode,
-            gametest_task=gametest_task,
-        )
+        return _bound_build_receipt(runner_module, root, source_manifest,
+            version=version, commands=commands, jar_path=jar_path,
+            gametest_report=gametest_report, gametest_mode=gametest_mode,
+            gametest_task=gametest_task)
 
     target_build_locked._mmm_target_parallel_build_locked = True
     cls._build_locked = target_build_locked

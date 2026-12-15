@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,7 +13,16 @@ from minecraft_mod_ai.external_mcp_binding_contract import (
 from minecraft_mod_ai.external_mcp_binding_contract import (
     install as install_binding,
 )
-from minecraft_mod_ai.external_mcp_router import ExternalMCPRouter
+
+
+@pytest.fixture
+def bound_modules():
+    bridge_class = type("BoundFixtureBridge", (external_agent_bridge.ExternalAgentBridge,), {})
+    router_class = type("BoundFixtureRouter", (external_mcp_router.ExternalMCPRouter,), {})
+    bridge_module = SimpleNamespace(**{**vars(external_agent_bridge), "ExternalAgentBridge": bridge_class})
+    router_module = SimpleNamespace(**{**vars(external_mcp_router), "ExternalMCPRouter": router_class})
+    install_binding(bridge_module, router_module)
+    return bridge_module, router_module
 
 
 def _registry(tmp_path: Path) -> ExternalMCPRegistry:
@@ -45,9 +55,10 @@ def test_bound_provider_runtime_failure_is_unavailable_evidence(
     tmp_path: Path,
     monkeypatch,
     grouped,
+    bound_modules,
 ) -> None:
-    install_binding(external_agent_bridge, external_mcp_router)
-    router = ExternalMCPRouter(_registry(tmp_path))
+    _, router_module = bound_modules
+    router = router_module.ExternalMCPRouter(_registry(tmp_path))
     route = router.registry.routes(
         "source_search",
         stage="generation",
@@ -98,15 +109,17 @@ def test_bound_provider_runtime_failure_is_unavailable_evidence(
 def test_call_without_live_schema_returns_unavailable_evidence(
     tmp_path: Path,
     monkeypatch,
+    bound_modules,
 ) -> None:
-    install_binding(external_agent_bridge, external_mcp_router)
-    bridge = external_agent_bridge.ExternalAgentBridge()
-    router = ExternalMCPRouter(_registry(tmp_path))
+    bridge_module, router_module = bound_modules
+    bridge = bridge_module.ExternalAgentBridge()
+    router = router_module.ExternalMCPRouter(_registry(tmp_path))
     bridge._router = router
 
     async def unavailable_schema(*args, **kwargs):
         raise RuntimeError("schema provider down")
 
+    monkeypatch.setattr(bridge_module, "_provider_schema", unavailable_schema)
     monkeypatch.setattr(external_agent_bridge, "_provider_schema", unavailable_schema)
 
     result = bridge.call(
