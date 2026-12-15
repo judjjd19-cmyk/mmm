@@ -596,13 +596,23 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables, *, p
         if "occurrence" in receipt or ui_id != "source_ui." + key:
             continue
         verbs = activation_verbs({"trigger": record["trigger"]})
+        from .source_interaction_partition import PARTITION, validate_partition_rows
+        partition = record.get(PARTITION)
+        explicit_submission = isinstance(partition, dict) and partition.get("part") == "submit"
+        if explicit_submission:
+            # The receipt proves the trigger existed in the approved worksheet.
+            # Provenance pruning can leave the corresponding behavior trigger
+            # empty; this is not permission to invent a UI action for a tick.
+            validate_partition_rows([record], require_pair=False)
         candidates = {
             owner: row for owner, row in by_id.items()
-            if verbs and owner not in claimed
+            if owner not in claimed
             and row["requirement_id"] == record["source_requirement_id"]
             and not row.get("event_binding")
             and row.get("source_status") != "source_preserved_unresolved"
-            and verbs & activation_verbs(row)
+            and (bool(verbs & activation_verbs(row))
+                 or (explicit_submission and not str(row.get("trigger") or "").strip()
+                     and not row.get("source_site_ref")))
         }
         if not candidates:
             continue

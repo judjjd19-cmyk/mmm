@@ -111,3 +111,61 @@ def test_mentions_do_not_create_false_cadence_or_receipt():
     assert clock_unit("On every second tick") is None
     assert confirmed_client_receive("On screen confirmation label changes, the server receives the token list from the client packet. Record the data.") is None
     assert confirmed_client_receive("On screen confirmation button press, the server receives the token list from the client packet. Grant it. On receiving another_list from the client, grant the other.") is None
+
+
+def test_nominal_control_confirmation_owns_server_transaction_not_opening():
+    # Reproduce the source shape of the failed production without binding
+    # the compiler to any particular mod, registry, control label or item.
+    row = {
+        "source_requirement_id": "r",
+        "trigger": "The player right-clicks a placed ProcessingBlock while holding a valid item. "
+                   "The interaction opens the ProcessingScreen, a two-panel interface. "
+                   "A 'Process' button activates only when valid inputs are slotted.",
+        "server_action": {"intent": "On Process button confirmation, the server validates the slots. "
+                                    "On pass, deduct inputs, grant output, and apply cooldown.",
+                          "inputs": []},
+        "client_feedback": "Show the result and cooldown."}
+    before = deepcopy(row)
+    sections = {"resources_and_ui": {"specification": {"interactions": [row]}}}
+    from minecraft_mod_ai.source_interaction_partition import partition_interactions
+    assert needs_exact_interaction_partition(sections)
+    migrated = partition_interactions(None, sections, {"r"}, exact_only=True)
+    opened, submitted = migrated["resources_and_ui"]["specification"]["interactions"]
+    assert row == before
+    assert is_native_interaction(opened)
+    assert not is_native_interaction(submitted)
+    assert "deduct inputs" not in opened["server_action"]["intent"]
+    assert "valid inputs are slotted" in opened["server_action"]["intent"]
+    assert submitted["trigger"] == "On Process button confirmation"
+    assert submitted["server_action"]["intent"] == row["server_action"]["intent"].split(", ", 1)[1]
+    assert submitted["server_action"]["inputs"] == []
+    validate_partition_rows([opened, submitted])
+    assert not needs_exact_interaction_partition(migrated)
+    assert partition_interactions(None, migrated, {"r"}, exact_only=True) is migrated
+
+
+@pytest.mark.parametrize("intent", [
+    "The server validates the slots and grants output immediately.",
+    "On automatic button confirmation, the server grants output.",
+    "On example button confirmation, the server grants output.",
+    "On Process button confirmation, the server grants output. On Other button confirmation, the server removes output.",
+    "On Process button confirmation, the server receives unknown prose from the client packet. Grant output.",
+])
+def test_nominal_confirmation_does_not_invent_or_collapse_submission(intent):
+    from minecraft_mod_ai.source_open_submit_clauses import effect_partition
+    from minecraft_mod_ai.source_occurrence_integrity import occurrence_family
+    row = {"source_requirement_id": "r",
+           "trigger": "Player right-clicks the ProcessingBlock. The interaction opens ProcessingScreen.",
+           "server_action": {"intent": intent, "inputs": []}, "client_feedback": ""}
+    assert effect_partition(row, occurrence_family) is None
+
+
+def test_nominal_confirmation_does_not_move_native_mutation_to_submit():
+    from minecraft_mod_ai.source_open_submit_clauses import effect_partition
+    from minecraft_mod_ai.source_occurrence_integrity import occurrence_family
+    row = {"source_requirement_id": "r",
+           "trigger": "Player right-clicks the ProcessingBlock and consumes an item. "
+                      "The interaction opens ProcessingScreen.",
+           "server_action": {"intent": "On Process button confirmation, the server grants output.",
+                             "inputs": []}, "client_feedback": ""}
+    assert effect_partition(row, occurrence_family) is None
