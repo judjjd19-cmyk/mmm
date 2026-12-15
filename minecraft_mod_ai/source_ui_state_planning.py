@@ -596,13 +596,23 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables, *, p
         if "occurrence" in receipt or ui_id != "source_ui." + key:
             continue
         verbs = activation_verbs({"trigger": record["trigger"]})
+        from .source_interaction_partition import PARTITION, validate_partition_rows
+        partition = record.get(PARTITION)
+        explicit_submission = isinstance(partition, dict) and partition.get("part") == "submit"
+        if explicit_submission:
+            # The receipt proves the trigger existed in the approved worksheet.
+            # Provenance pruning can leave the corresponding behavior trigger
+            # empty; this is not permission to invent a UI action for a tick.
+            validate_partition_rows([record], require_pair=False)
         candidates = {
             owner: row for owner, row in by_id.items()
-            if verbs and owner not in claimed
+            if owner not in claimed
             and row["requirement_id"] == record["source_requirement_id"]
             and not row.get("event_binding")
             and row.get("source_status") != "source_preserved_unresolved"
-            and verbs & activation_verbs(row)
+            and (bool(verbs & activation_verbs(row))
+                 or (explicit_submission and not str(row.get("trigger") or "").strip()
+                     and not row.get("source_site_ref")))
         }
         if not candidates:
             continue
@@ -678,11 +688,17 @@ def _merge_native_effects(baseline, record):
 
 
 def _native_behavior_candidates(router, rows, claimed, record, event):
-    from .compound_runtime_interactions import compatible_runtime_behavior, runtime_interaction_event_matches
+    from .compound_runtime_interactions import (
+        compatible_runtime_behavior, runtime_interaction_event_matches, runtime_occurrence_family,
+    )
+    from .source_interaction_partition import PARTITION
+    partition = record.get(PARTITION)
+    exact_open = isinstance(partition, dict) and partition.get("part") == "open"
     candidates = [row for row in rows if row["behavior_id"] not in claimed
                   and row["requirement_id"] == record["source_requirement_id"]
                   and row.get("source_status", "grounded") == "grounded"
                   and compatible_runtime_behavior(row, event["family"])
+                  and (not exact_open or runtime_occurrence_family(row) == event["family"])
                   and (not row.get("event_binding") or
                        runtime_interaction_event_matches(record, row["event_binding"]))]
     # Reuse a single original occurrence only when the exact record
@@ -733,6 +749,13 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             # reads. Restore them from the existing trigger and state ABI.
             receipt = plans[key]
             row = by_id[receipt["behavior_id"]]
+            if "event" in receipt and row.get("trigger") != record["trigger"]:
+                if (str(row.get("trigger") or "").strip()
+                        and source_trigger_identity(row) != source_trigger_identity(record)):
+                    raise ValueError("SOURCE_UI_STATE_PLAN_TRIGGER_DRIFT: " + key)
+                row["trigger"] = record["trigger"]
+                receipt.pop("resolved", None)
+                changed = True
             reads = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
             if reads != list(row.get("state_reads", ())):
                 row["state_reads"] = reads
@@ -773,6 +796,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         # otherwise let the regular native source planner choose the hook.
         if not native:
             row.pop("event_binding", None)
+            row["trigger"] = record["trigger"]
         if baseline is not None:
             row.update({field: [] for field in _FIELDS})
             _retain_original_action_dependencies(
@@ -902,6 +926,7 @@ def validated_ui_plan_rows(bindings, callbacks, behaviors):
                        if k not in {"source_ui_record", "parent_requirement_id"}}
         if (row is None or owner in claimed
                 or row.get("requirement_id") != callback["source_requirement_id"]
+                or row.get("trigger") != callback["trigger"]
                 or receipt.get("dependency_schema") not in _DEPENDENCY_SCHEMAS
                 or receipt.get("record_sha256") != _digest(callback["source_ui_record"])
                 or receipt.get("event") != exact_event

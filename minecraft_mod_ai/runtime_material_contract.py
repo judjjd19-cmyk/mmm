@@ -114,7 +114,10 @@ def needs_material_reauthoring(design):
 
 
 def invalidate_stale_material_projection(plan):
-    if not needs_material_reauthoring(plan.content_design):
+    from .content_state_access import needs_lookup_recompile
+    if (not needs_material_reauthoring(plan.content_design)
+            and not needs_lookup_recompile(plan.structured_sections, plan.request_scope,
+                                           plan.requested_prompt, plan.content_design)):
         return plan
     # All dependent content modules/facts and Typed IR must be reconstructed
     # together. The exact original source worksheet, request and preserved

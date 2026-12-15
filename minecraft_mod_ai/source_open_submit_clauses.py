@@ -164,12 +164,64 @@ def _confirmed_payload_partition(trigger, intent, occurrence_family):
     return None
 
 
+# A confirmation heading is an actual authored submission even if the server
+# reads the existing menu slots rather than receiving a separately named payload.
+# Limit this projection to exact, leading control-confirmation syntax and a
+# separate screen-opening sentence. Never infer a submission from feedback.
+_CONTROL_CONFIRMATION = re.compile(
+    r"^\s*(?P<activation>(?:on|upon|after)\s+"
+    r"[^,;.!?\n]{0,100}\b(?:button|control|screen|menu|dialog)\s+"
+    r"(?:confirmation|submission|press|click))\s*,\s*"
+    r"(?=(?:the\s+)?server\b)", re.I)
+_OPEN_SENTENCE = re.compile(
+    r"(?<=[.!?])\s+(?=(?:the\s+)?(?:interaction|action|player|user|server)\s+"
+    r"(?:opens?|displays?|shows?)\b)", re.I)
+_UNSAFE_CONFIRMATION = re.compile(
+    r"\b(?:not|never|without|unless|before|example|hypothetical|automatic(?:ally)?)\b", re.I)
+_ADDITIONAL_ACTIVATION = re.compile(
+    r"(?:^|(?<=[.!?;])\s+)(?:on|upon|after|when|once)\s+"
+    r"[^,;.!?\n]{0,160}\b(?:confirmation|submission|button\s+press|button\s+click|"
+    r"receiving|receipt\s+of)\b[^,;.!?\n]{0,100}[,:]", re.I)
+# Reading an existing menu's inputs is not a request to invent a scalar ID.
+# The original validated server action metadata still owns its input ABI.
+def _control_confirmation_partition(trigger, intent, occurrence_family):
+    confirmation = _CONTROL_CONFIRMATION.match(intent)
+    openings = list(_OPEN_SENTENCE.finditer(trigger))
+    if confirmation is None or len(openings) != 1:
+        return None
+    opening = openings[0]
+    native = trigger[:opening.start()].strip()
+    presentation = trigger[opening.end():].strip()
+    activation = confirmation["activation"]
+    after = intent[confirmation.end():].strip()
+    if (not occurrence_family(native) or not _surface(presentation)
+            or not _OPEN.search(presentation) or _MUTATION.search(native)
+            or _UNSAFE_CONFIRMATION.search(activation)
+            or occurrence_family(activation) is not None
+            or not after or _ADDITIONAL_ACTIVATION.search(after)):
+        return None
+    # The open sentence can describe display, eligibility, and preview;
+    # it must not itself execute any gameplay mutation. Do not treat
+    # display descriptions of a future output as an actual server effect.
+    if _MUTATION.search(presentation):
+        return None
+    return {"clauses": {"0": native, "1": presentation, "2": activation},
+            "opening_effect": presentation, "submission_effect": after}
+
+
 def _explicit_submission_partition(trigger, intent, occurrence_family):
     """Try the exact confirmed payload form before a received submission."""
     confirmed = _confirmed_payload_partition(trigger, intent, occurrence_family)
     if confirmed is not None:
         return confirmed
-    return _received_submission_partition(trigger, intent, occurrence_family)
+    received = _received_submission_partition(trigger, intent, occurrence_family)
+    if received is not None:
+        return received
+    # A malformed/ambiguous client-receive contract must not downgrade to
+    # a no-payload control confirmation.
+    if re.search(r"\b(?:receives?|accepts?)\b[^.;\n]{0,240}\bfrom\s+(?:the\s+)?client\b", intent, re.I):
+        return None
+    return _control_confirmation_partition(trigger, intent, occurrence_family)
 
 
 def effect_partition(record, occurrence_family):

@@ -184,6 +184,10 @@ def _admit_manual_occurrence(produced, contract_check):
 def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
                                       symbols, package, bindings, side, contract_check=None):
     """Resolve a pinned site or the exact native/manual producer contract."""
+    from .compound_runtime_interactions import _compound_native_activation
+    if _compound_native_activation(behavior.get("trigger")):
+        raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
+                                    reason="compound_occurrence_requires_atomic_owner_plan", inspected=0)
     if source_ref:
         _require_site_contract(behavior, source_ref, symbols, contract_check)
         return source_ref, False, None

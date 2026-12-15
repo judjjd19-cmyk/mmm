@@ -541,3 +541,92 @@ def test_stale_attached_owner_without_checkpoint_keeps_worksheet_authority(monke
     restored = recover_source_ui_behavior_scope(None, plan, package="demo")
     assert restored.request_scope["behavior_requirements"][0] == BehaviorRequirement(**base).to_dict()
     assert restored.request_scope[PLAN_KEY] == {}
+
+
+@pytest.mark.parametrize("selected", ["separate_action", "submit_owner"])
+def test_explicit_partition_recovers_only_matching_triggerless_behavior(selected):
+    from minecraft_mod_ai.source_interaction_partition import partition_interactions
+    from minecraft_mod_ai.source_ui_state_planning import _reuse_planned_ui_occurrences
+
+    original, _ = fixture()
+    record = {
+        "source_requirement_id": "feature",
+        "trigger": "Player right-clicks a placed ProcessingBlock. "
+                   "The interaction opens ProcessingScreen, a two-panel interface.",
+        "server_action": {"intent": "On Process button confirmation, the server validates and grants output.",
+                          "inputs": []},
+        "client_feedback": "Show output."}
+    sections = deepcopy(original.structured_sections)
+    sections["resources_and_ui"]["specification"]["interactions"] = [record]
+    migrated = partition_interactions(None, sections, {"feature"}, exact_only=True)
+    submitted = migrated["resources_and_ui"]["specification"]["interactions"][1]
+    key = action_record_identity(submitted)
+    synthetic = "source_ui." + key
+    baseline = {
+        "behavior_id": "submit_owner", "requirement_id": "feature",
+        "source_quote": "Process materials", "intent": "Validate and grant output",
+        "trigger": "", "effects": submitted["server_action"]["intent"],
+        "state_reads": [], "state_writes": []}
+    scope = deepcopy(original.request_scope)
+    scope["behavior_requirements"].extend([
+        deepcopy(baseline),
+        {**baseline, "behavior_id": "pinned", "event_binding": "pinned_event"},
+        {**baseline, "behavior_id": "site", "source_site_ref": "java/site"},
+        {**baseline, "behavior_id": "other_feature", "requirement_id": "other"},
+        {**baseline, "behavior_id": "unresolved", "source_status": "source_preserved_unresolved"},
+        {**baseline, "behavior_id": synthetic, "trigger": submitted["trigger"]},
+    ])
+    receipts = {key: {"behavior_id": synthetic}}
+
+    class Match(Router):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "source_ui_occurrence_owner"
+            assert set(parameters["properties"]["choice"]["enum"]) == {
+                "separate_action", "submit_owner"}
+            return {"choice": selected}
+
+    plan = Plan(scope, migrated)
+    assert _reuse_planned_ui_occurrences(Match(), scope, {key: submitted}, receipts, {}, plan=plan)
+    rows = {row["behavior_id"]: row for row in scope["behavior_requirements"]}
+    assert rows["world"]["trigger"] == "World tick"
+    assert rows["pinned"]["event_binding"] == "pinned_event"
+    assert rows["site"]["source_site_ref"] == "java/site"
+    assert rows["unresolved"]["source_status"] == "source_preserved_unresolved"
+    if selected == "submit_owner":
+        assert synthetic not in rows
+        assert rows["submit_owner"]["trigger"] == submitted["trigger"]
+        assert receipts[key]["behavior_id"] == "submit_owner"
+        assert receipts[key]["baseline_behavior"] == baseline
+    else:
+        assert synthetic in rows
+        assert rows["submit_owner"] == baseline
+        assert receipts[key]["behavior_id"] == synthetic
+        assert receipts[key]["distinct_occurrences_sha256"]
+
+
+
+def test_approved_ui_receipt_survives_trigger_provenance_replay():
+    from minecraft_mod_ai.construction_planner import author_behavior_requirements, WORKSHEET_OCCURRENCES
+    plan, record = fixture()
+    record["trigger"] = "On Deliver button confirmation"
+    plan.request_scope["requirements"][0]["statement"] = "Deliver materials."
+    plan.request_scope[WORKSHEET_OCCURRENCES] = {"feature": [
+        {"concern": "resources_and_ui.interactions",
+         "record": {"trigger": record["trigger"], "server_action": record["server_action"]["intent"]}}]}
+    bound = bind_source_ui_behavior_scope(Router(), plan, package="demo")
+    owner = bound.request_scope[PLAN_KEY][action_record_identity(record)]["behavior_id"]
+    for row in bound.request_scope["behavior_requirements"]:
+        if row["behavior_id"] == owner:
+            row["source_quote"] = "Deliver materials."
+            row["trigger"] = ""
+    replay = author_behavior_requirements(bound.request_scope, None)
+    assert next(row.trigger for row in replay if row.behavior_id == owner) == record["trigger"]
+    # The exact validated source receipt is required, not a matching label
+    # borrowed from another requirement or an unapproved input.
+    missing = deepcopy(bound.request_scope)
+    missing.pop(WORKSHEET_OCCURRENCES)
+    replay = author_behavior_requirements(missing, None)
+    assert next(row.trigger for row in replay if row.behavior_id == owner) == ""
+    restored = bind_source_ui_behavior_scope(Router(), bound, package="demo")
+    assert next(row["trigger"] for row in restored.request_scope["behavior_requirements"]
+                if row["behavior_id"] == owner) == record["trigger"]

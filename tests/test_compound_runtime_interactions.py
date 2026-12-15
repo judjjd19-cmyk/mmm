@@ -159,3 +159,70 @@ def test_saved_sampled_trigger_preserves_approved_activation_not_its_guard():
     receipt["occurrence"]["family"] = "block_use"
     restored = author_behavior_requirements(invalid, None)
     assert next(row.trigger for row in restored if row.behavior_id == sampled["behavior_id"]) == ""
+
+
+
+def _multi_stage_record():
+    return {
+        "source_requirement_id": "device",
+        "trigger": "Player right-clicks an empty docking block while holding a battery; "
+                   "player right-clicks a charged delivery block to collect output; "
+                   "player opens the Status Manual (craftable item) to view available entries.",
+        "server_action": {"intent": "On docking interaction: server validates the battery and "
+                                    "places it in the docking block. "
+                                    "On delivery interaction: server checks the charged delivery block, "
+                                    "transfers output, and clears its slot. "
+                                    "On phase-change detection during daily tick: server refreshes availability.",
+                          "inputs": []},
+        "client_feedback": "Status Manual screen: display current entries."}
+
+
+def test_labelled_transactions_with_same_native_family_have_distinct_owners():
+    row = _multi_stage_record()
+    before = deepcopy(row)
+    projected = project_runtime_interaction(row)
+    assert row == before
+    assert len(projected) == 4
+    assert [runtime_occurrence_family(item) for item in projected] == [
+        "block_use", "block_use", "sampled_world_clock", None]
+    assert "battery" in projected[0]["server_action"]["intent"]
+    assert "transfers output" not in projected[0]["server_action"]["intent"]
+    assert "transfers output" in projected[1]["server_action"]["intent"]
+    assert "refreshes availability" in projected[2]["server_action"]["intent"]
+    assert " ".join(item["server_action"]["intent"] for item in projected[:3]) == row["server_action"]["intent"]
+    assert projected[3]["server_action"]["intent"] == projected[3]["trigger"]
+    sections = {"resources_and_ui": {"specification": {"interactions": [row]}}}
+    assert native_interactions(sections) == projected[:3]
+    assert not compatible_runtime_behavior(row, "block_use")
+    assert _event_candidates_for_occurrence(row, [_world_tick()]) == []
+    assert _event_candidates_for_occurrence(projected[2], [_world_tick()]) == [_world_tick()]
+
+
+@pytest.mark.parametrize("change", ["ambiguous", "missing", "mutating_view", "reordered", "client_inputs"])
+def test_labelled_stage_projection_refuses_unproven_alignment(change):
+    row = _multi_stage_record()
+    if change == "ambiguous":
+        row["server_action"]["intent"] = "On first interaction: server changes a block. On second interaction: server changes a block."
+    elif change == "missing":
+        row["server_action"]["intent"] = "On docking interaction: server places the battery in the docking block."
+    elif change == "mutating_view":
+        row["trigger"] = row["trigger"].replace("to view", "and consumes an item to view")
+    elif change == "reordered":
+        text = row["server_action"]["intent"]
+        boundary = text.index("On delivery")
+        end = text.index("On phase-change")
+        row["server_action"]["intent"] = text[boundary:end] + text[:boundary] + text[end:]
+    else:
+        row["server_action"]["inputs"] = [{"name": "clientId"}]
+    assert project_runtime_interaction(row) == [row]
+    assert _event_candidates_for_occurrence(row, [_world_tick()]) == []
+
+
+def test_sampled_detection_is_not_a_later_player_operation():
+    from minecraft_mod_ai.compound_runtime_interactions import clock_unit
+    atomic = "Phase-change event is dispatched during daily phase detection"
+    compound = atomic + ", and a subsequent device interaction or choose_entry command selects an entry."
+    assert clock_unit(atomic) == "day"
+    assert clock_unit(compound) is None
+    assert _event_candidates_for_occurrence({"trigger": atomic}, [_world_tick()]) == [_world_tick()]
+    assert _event_candidates_for_occurrence({"trigger": compound}, [_world_tick()]) == []

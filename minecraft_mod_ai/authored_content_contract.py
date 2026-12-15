@@ -40,6 +40,27 @@ GAMEPLAY_CONTENT_DRIVER_CONCERNS: dict[str, tuple[str, ...]] = {
 }
 
 
+def gameplay_record_requirement(record, section, concern, ordinal, requested_prompt):
+    """One stable source identity shared by discovery and replay checks."""
+    statement = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    label = f"{section}.{concern}[{ordinal}]"
+    digest = hashlib.sha256(
+        (requested_prompt + "\n" + label + "\n" + statement).encode("utf-8")
+    ).hexdigest()[:16]
+    return {
+        "requirement_id": f"gameplay_{digest}",
+        "statement": f"Implement gameplay obligation {label}: {statement}",
+        "source_span": {"text": statement},
+        "design_context": {
+            "requested_prompt": requested_prompt,
+            "source_section": section,
+            "source_concern": concern,
+            "source_index": ordinal,
+            "gameplay_record": deepcopy(record),
+        },
+    }
+
+
 def _gameplay_content_requirements(
     structured_sections: Mapping[str, Any],
     *,
@@ -63,25 +84,8 @@ def _gameplay_content_requirements(
         available = active_concern_records(structured_sections, section)
         for concern in concerns:
             for ordinal, record in enumerate(available.get(concern, ())):
-                statement = json.dumps(record, ensure_ascii=False, sort_keys=True)
-                if not statement.strip():
-                    continue
-                label = f"{section}.{concern}[{ordinal}]"
-                digest = hashlib.sha256(
-                    (requested_prompt + "\n" + label + "\n" + statement).encode("utf-8")
-                ).hexdigest()[:16]
-                requirements.append({
-                    "requirement_id": f"gameplay_{digest}",
-                    "statement": f"Implement gameplay obligation {label}: {statement}",
-                    "source_span": {"text": statement},
-                    "design_context": {
-                        "requested_prompt": requested_prompt,
-                        "source_section": section,
-                        "source_concern": concern,
-                        "source_index": ordinal,
-                        "gameplay_record": deepcopy(record),
-                    },
-                })
+                requirements.append(gameplay_record_requirement(
+                    record, section, concern, ordinal, requested_prompt))
     return requirements
 
 
@@ -306,6 +310,10 @@ def content_request_catalog(
                for row in request_scope["requirements"]):
             host_constraints["content_identity_policy"] = "material_and_runtime_separate_v1"
         owned = runtime_owned_atomic_discovery(gameplay_requirements, request_scope)
+        from .content_state_access import CONSTRAINT, lookup_owners
+        lookups = lookup_owners(structured_sections, request_scope, gameplay_requirements)
+        if lookups:
+            host_constraints[CONSTRAINT] = lookups
         # An original feature names the desired outcome; its authored
         # integration entry points and ordered algorithm steps independently
         # specify the executable owners/actions needed to reach that outcome.
@@ -316,6 +324,7 @@ def content_request_catalog(
         unresolved_gameplay = [
             row for row in gameplay_requirements
             if row["requirement_id"] not in owned
+            and row["requirement_id"] not in lookups
         ]
         request_features = [{
             "requirement_id": row["requirement_id"], "statement": row["statement"],

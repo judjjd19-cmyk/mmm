@@ -970,6 +970,10 @@ def compile_content_graph(
             invalid_requirement("missing_statement", index, req)
         preflight_ids[rid] = index
 
+    from .content_state_access import CONSTRAINT, KEY
+    lookup_owners = host_constraints.get(CONSTRAINT, {})
+    if not isinstance(lookup_owners, Mapping) or set(lookup_owners) & preflight_ids.keys():
+        raise SlotFillError("CONTENT_STATE_LOOKUP_DISCOVERY_CONFLICT")
     entities, relations, decisions = {}, [], []
     requirement_ids = set()
     relation_keys = set()
@@ -1884,6 +1888,7 @@ def compile_content_graph(
         "_implementation_facts": facts,
         "_content_domains": sorted({m.kind for m in modules}),
         "_content_entities": list(entities.values()),
+        **({KEY: deepcopy(dict(lookup_owners))} if lookup_owners else {}),
         "_runtime_item_conversions": runtime_conversions,
         **({"_request_requirements": request_requirements,
             "_residual_request_features": [req for req in request_requirements

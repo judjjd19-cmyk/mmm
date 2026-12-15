@@ -162,6 +162,8 @@ def compile_request_feature_jobs(
 ):
     from .construction_owned_source_remainders import validate_owned_source_remainders
     validate_owned_source_remainders(plan, package=package_name)
+    from .source_sequence_ownership import validate_ordered_behavior_sequences
+    validate_ordered_behavior_sequences(plan)
     from .source_ui_state_planning import validate_native_interaction_owners
     validate_native_interaction_owners(plan, package=package_name)
     modules, jobs = [], []
