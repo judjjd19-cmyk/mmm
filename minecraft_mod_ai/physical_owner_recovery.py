@@ -12,6 +12,7 @@ from copy import deepcopy
 
 KEY = "_physical_owner_catalogue"
 VERSION = "mmm/physical-owner-catalogue-v2"
+RELATION_AUDIT_VERSION = "mmm/content-edge-adjudication-v4"
 
 
 class PhysicalHostSetUnresolved(ValueError):
@@ -190,8 +191,6 @@ def close_owner_catalogue(entities, owned, host_constraints, prompt, *,
 
 
 def _attachment_proofs(design, entities, types):
-    from .content_relation_adjudication import AUDIT_VERSION
-
     attached = {eid: set() for eid in types}
     proofs = {}
     for edge in design.get("_content_relations", ()):
@@ -201,7 +200,7 @@ def _attachment_proofs(design, entities, types):
             continue
         proof = edge.get("relation_evidence", {})
         if (not isinstance(proof, Mapping) or proof.get("attachment") != "physical_block_entity_host"
-                or proof.get("contract") != AUDIT_VERSION
+                or proof.get("contract") != RELATION_AUDIT_VERSION
                 or proof.get("requirement_id") not in entities[source].get("requirement_refs", ())
                 or not isinstance(proof.get("source_clause"), str) or not proof["source_clause"].strip()):
             raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_PROOF_REQUIRED: " + source)

@@ -14,7 +14,7 @@ from copy import deepcopy
 from jsonschema import Draft202012Validator, ValidationError
 
 from .conversion_dependencies import material_frontier
-from .conversion_material_admission import _item_ref, _object as _record
+from .host_port_schema import material_item_ref as _item_ref, closed_object as _record
 from .source_operation_graph import digest
 from .spec_identity import canonical_spec_id
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
@@ -169,10 +169,8 @@ def _require_review(review):
         raise TransferContractRejected("SOURCE_TRANSFER_REVIEW_REJECTED: " + ", ".join(rejected))
 
 
-def _infer(router, schema, context, instruction, description):
-    from .fixed_template_generation import generate_fixed_template_value
-
-    answer = generate_fixed_template_value(router, "planner", (
+def _infer(generate, router, schema, context, instruction, description):
+    answer = generate(router, "planner", (
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
     ), response_schema=schema, enable_tools=False, description=description)
@@ -183,8 +181,8 @@ def _infer(router, schema, context, instruction, description):
     return answer
 
 
-def _author_contract(router, source, texts, runtime_only, occupied, rejection):
-    units = _infer(router, _unit_schema(texts), {
+def _author_contract(generate, router, source, texts, runtime_only, occupied, rejection):
+    units = _infer(generate, router, _unit_schema(texts), {
         "original_requirement": source["original_requirement"], "source_texts": texts,
         "prior_rejection": rejection,
     }, "Partition the exact resource into its complete set of independent physical inventory "
@@ -197,7 +195,7 @@ def _author_contract(router, source, texts, runtime_only, occupied, rejection):
        "Registry definitions may elaborate the resource; unrelated definitions are not recipes.",
        "Partition source-owned transfer units")["units"]
     _validate_units(texts, units)
-    bindings = _infer(router, _binding_schema(source, units, runtime_only), {
+    bindings = _infer(generate, router, _binding_schema(source, units, runtime_only), {
         "source": source, "units": {"u" + str(i): {**u, "input_ports": _inputs(u)}
                                       for i, u in enumerate(units)},
         "prior_rejection": rejection,
@@ -209,7 +207,7 @@ def _author_contract(router, source, texts, runtime_only, occupied, rejection):
        "only independently executable ordinary native recipes may use vanilla_recipe with empty details.",
        "Bind fixed source transfer ports")
     rows = _project_rows(units, bindings, occupied)
-    review = _infer(router, _review_schema(units), {"source": source, "units": units, "rows": rows},
+    review = _infer(generate, router, _review_schema(units), {"source": source, "units": units, "rows": rows},
         "Independently verify all source-defined conversions, including missing alternatives. "
         "Check that each unit is exactly one real inventory conversion and each bound input, "
         "multiplicity, output, execution owner and runtime metadata matches its exact source. "
@@ -235,7 +233,7 @@ def _replay(source, texts, runtime_only, occupied, receipt):
     return _project_rows(units, contract["bindings"], occupied)
 
 
-def author_source_bound_collection(router, source, entities, *, runtime_only, progress=None, checkpoint=None):
+def author_source_bound_collection(router, source, entities, *, generate, runtime_only, progress=None, checkpoint=None):
     """One bounded source-level repair, with no partially published material IDs."""
     occupied = set(entities)
     texts = _source_texts(source)
@@ -246,9 +244,9 @@ def author_source_bound_collection(router, source, entities, *, runtime_only, pr
     if saved is not None:
         return _replay(source, texts, runtime_only, occupied, saved)
     try:
-        contract = _author_contract(router, source, texts, runtime_only, occupied, None)
+        contract = _author_contract(generate, router, source, texts, runtime_only, occupied, None)
     except TransferContractRejected as rejection:
-        contract = _author_contract(router, source, texts, runtime_only, occupied, str(rejection))
+        contract = _author_contract(generate, router, source, texts, runtime_only, occupied, str(rejection))
     receipt = {"contract": contract, "sha256": digest([VERSION, source, runtime_only, sorted(occupied), contract])}
     rows = _replay(source, texts, runtime_only, occupied, receipt)
     if checkpoint is not None:

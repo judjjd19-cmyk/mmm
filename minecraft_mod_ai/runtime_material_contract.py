@@ -16,6 +16,7 @@ KEY = "_runtime_material_admission"
 _SCHEMA = "mmm/runtime-material-admission-v1"
 _OWNERS = ("conversion_material_admission.py", "source_recipe_collection.py",
            "recipe_item_identity.py", "conversion_dependencies.py", "recipe_source_contract.py",
+           "host_port_schema.py",
            "content_design_graph.py", "runtime_data_record_views.py",
            "runtime_material_contract.py", "physical_owner_recovery.py")
 

@@ -14,6 +14,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 
+from .construction_behavior_checkpoint import reconcile_scoped_drafts
 from .construction_direct_writer import _digest, _read_checkpoint, _save_checkpoint
 from .fixed_template_generation import _validate_native_arguments
 from .structured_state_runtime import (
@@ -30,7 +31,7 @@ from .typed_platform_ir import validate_platform_modules
 
 from .scoped_behavior_identity import (
     allocate_scalar_symbol, canonical_targets, conflicting_fields,
-    field_parts as _identifier_parts, logical_field_name, reconcile_scoped_drafts,
+    field_parts as _identifier_parts, logical_field_name,
     storage_name_matches,
 )
 

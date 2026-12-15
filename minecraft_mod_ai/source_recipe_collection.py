@@ -82,26 +82,12 @@ def _repair_conversion_inputs(router, row, original_requirement, catalogue, reso
     return repair_material_frontier(resolved, roots, choose_inputs)
 
 
-def _author_legacy_recipe_rows(router, source, item_rows, required_recipe, runtime_only):
+def _author_legacy_recipe_rows(router, source, required_recipe, runtime_only):
     from .fixed_template_generation import generate_fixed_template_value
     from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
-    # A sparse list of actual directed conversions, not a boolean scan of
-    # every possible output followed by a forced nonempty ingredient list.
-    # A missing item may be declared directly at the port that uses it.
-    item_id = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{1,63}$", "maxLength": 64}
-    new_item = {"type": "object", "properties": {
-        "new_item_id": item_id,
-        "role": token_budgeted_text(),
-    }, "required": ["new_item_id", "role"], "additionalProperties": False}
-    existing = [item["id"] for item in item_rows]
-    vanilla_ref = token_budgeted_text(
-        {"type": "string", "pattern": r"^minecraft:[a-z0-9_./-]+$"},
-        allow_pattern=True)
-    item_ref = {"anyOf": [
-        *([{"type": "string", "enum": existing}] if existing else []),
-        vanilla_ref, new_item,
-    ]}
+    from .host_port_schema import material_item_ref
+    item_ref = material_item_ref(source)
 
     def recipe_shape(owner, kind, ingredients):
         fields = {"execution_owner": {"const": owner}, "kind": {"const": kind},
@@ -164,8 +150,11 @@ def _author_legacy_recipe_rows(router, source, item_rows, required_recipe, runti
     )
 
 
-def _resolve_legacy_recipe_ports(router, row, original_requirement, source, entities, pending_items, proposed, *,
-                                 registry_records, execution_behaviors, progress, checkpoint):
+def _resolve_legacy_recipe_ports(router, source, entities, pending_items, proposed, *, progress, checkpoint):
+    row = source["exact_source_record"]
+    original_requirement = source["original_requirement"]
+    registry_records = source["source_registry_definitions"]
+    execution_behaviors = source["source_execution_behaviors"]
     # Material identity is settled BEFORE graph/registry IDs and recipe
     # hashes are frozen. Existing-item reuse is not a string-similarity
     # heuristic: a closed semantic decision selects an actual catalogue ID.
@@ -240,12 +229,13 @@ def materialize_recipe_collection(
     saved = (progress or {}).get(identity)
     source_bound = require_resource_authority and resource_role == "material_transfer"
     if source_bound:
+        from .fixed_template_generation import generate_fixed_template_value
         from .recipe_source_contract import author_source_bound_collection
         saved = {"recipes": author_source_bound_collection(
-            router, source, entities, runtime_only=runtime_only,
+            router, source, entities, generate=generate_fixed_template_value, runtime_only=runtime_only,
             progress=progress, checkpoint=checkpoint)}
     elif saved is None:
-        saved = _author_legacy_recipe_rows(router, source, item_rows, required_recipe, runtime_only)
+        saved = _author_legacy_recipe_rows(router, source, required_recipe, runtime_only)
     if not isinstance(saved, Mapping) or set(saved) != {"recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
     authored = saved["recipes"]
@@ -329,9 +319,7 @@ def materialize_recipe_collection(
         resolved, aliases, refinements = proposed, {}, {}
     else:
         resolved, aliases, refinements = _resolve_legacy_recipe_ports(
-            router, row, original_requirement, source, entities, pending_items, proposed,
-            registry_records=registry_records, execution_behaviors=execution_behaviors,
-            progress=progress, checkpoint=checkpoint)
+            router, source, entities, pending_items, proposed, progress=progress, checkpoint=checkpoint)
     recipes = []
     signatures = set()
     for owner, kind, ingredients, output, details in resolved:
