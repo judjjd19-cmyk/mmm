@@ -21,7 +21,7 @@ def _digest(value):
 
 def audit_identity(design):
     return _digest({"version": AUDIT_VERSION,
-                    "physical_host_set_revision": 3,
+                    "physical_host_set_revision": 4,
                     "entities": design.get("_content_entities", []),
                     "relations": design.get("_content_relations", []),
                     "candidate_edges": design.get("_relation_candidates", []),
@@ -61,7 +61,9 @@ def needs_relation_audit(design):
     ordinary = [e for e in design.get("_content_relations", ())
                 if entities.get(e.get("source_id"), {}).get("kind") not in RESOURCE_KINDS]
     candidates = add_block_entity_host_candidates([*ordinary, *design.get("_relation_candidates", ())], entities)
-    return bool(candidates and design.get("_relation_audit") != audit_identity(design))
+    physical_types = any(row.get("kind") == "block_entity" for row in entities.values())
+    return bool((candidates or physical_types)
+                and design.get("_relation_audit") != audit_identity(design))
 
 
 def _admitted_relation_edges(schema, result, choices, candidates, physical_host_page):
@@ -296,6 +298,15 @@ def _physical_host_witnesses(normalized, source, blocks, entities, pair_contexts
             rid = witness["requirement_id"]
             if rid in entity.get("requirement_refs", ()):
                 evidence.setdefault((rid, witness["text"]), witness)
+    if not blocks:
+        # No pair exists when the physical catalogue is empty. Recover the
+        # exact source-owned evidence from the requirement ledger, not an
+        # invented target or the unowned request summary.
+        source_context = {"requirements": normalized.get("requirements", ())}
+        for witness in _item_transfer_evidence(normalized, source_context):
+            rid = witness["requirement_id"]
+            if rid in entity.get("requirement_refs", ()):
+                evidence.setdefault((rid, witness["text"]), witness)
     # Prefer exact approved role/obligation records attached to this type.
     # A witness is copied from existing records, never generated as text.
     refs = [rid for rid in entity.get("requirement_refs", ())
@@ -410,10 +421,13 @@ def recover_missing_physical_hosts(router, template, normalized, accepted, candi
     and preserves an exact owned witness for each accepted attachment. If no
     planned block is its host, the separate owned-block decision is explicit.
     """
-    groups = {}
+    # Coverage is over declared types, not over positive or candidate edges.
+    # A block entity with zero possible hosts must still receive a decision.
+    groups = {source: [] for source, entity in entities.items()
+              if entity.get("kind") == "block_entity"}
     for edge in candidates:
         if _physical_host_edge(edge, entities):
-            groups.setdefault(edge["source_id"], []).append(edge)
+            groups[edge["source_id"]].append(edge)
     result = list(accepted)
     contracts = {}
     for source, edges in sorted(groups.items()):
