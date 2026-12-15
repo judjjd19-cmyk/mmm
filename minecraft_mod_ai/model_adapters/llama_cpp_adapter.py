@@ -57,6 +57,31 @@ _QWEN_PAYLOAD_PARAMETER_OPEN = "<parameter=payload>"
 _QWEN_ARGUMENTS_PARAMETER_OPEN = "<parameter=arguments>"
 
 
+class MissingStructuredFinalError(RuntimeError):
+    """The transport ended, but no final JSON candidate was delivered."""
+
+    def __init__(self, *, reasoning_present: bool) -> None:
+        self.reasoning_present = reasoning_present
+        super().__init__(
+            "STRUCTURED_FINAL_CONTENT_MISSING: "
+            + ("reasoning channel present" if reasoning_present else "empty assistant content")
+        )
+
+
+def _require_structured_final(request: GenerationRequest, message: Mapping[str, Any]) -> None:
+    # A successful SSE/HTTP exchange is not an accepted data page. A thought
+    # may be a complete JSON-looking draft; never promote it to final output.
+    # Native tool turns and freeform thinking retain their separate contracts.
+    if request.tools or request.response_format != "json" or message.get("tool_calls"):
+        return
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        reasoning = message.get("reasoning_content", message.get("reasoning"))
+        raise MissingStructuredFinalError(
+            reasoning_present=isinstance(reasoning, str) and bool(reasoning.strip())
+        )
+
+
 def _transient_transport_failure(exc: BaseException) -> bool:
     """Return whether a completion failed before a usable assistant turn existed."""
 
@@ -202,6 +227,29 @@ class LlamaCppAdapter(ModelAdapter):
         try:
             return _generate_one_turn(self, server_url, request)
         except Exception as exc:
+            if isinstance(exc, MissingStructuredFinalError):
+                # Retry only this side-effect-free data page. Preserve the
+                # original input, schema, tools frontier and output budget;
+                # the existing non-thinking runtime policy changes the wire
+                # mode, not the requested behavior or its validation.
+                metadata = dict(request.metadata)
+                if not metadata.get("mmm_missing_structured_final_recovery"):
+                    metadata["mmm_missing_structured_final_recovery"] = True
+                    metadata["mmm_force_non_thinking"] = True
+                    retry = replace(request, metadata=metadata)
+                    print("STRUCTURED_FINAL_CONTENT_RETRY: same schema, non-thinking transport",
+                          flush=True)
+                    try:
+                        return _generate_one_turn(self, server_url, retry)
+                    except Exception as retry_exc:
+                        if isinstance(retry_exc, ModelBackendError):
+                            raise
+                        raise ModelBackendError(
+                            role=self.config.role, model_id=self.config.model_id, cause=retry_exc,
+                        ) from retry_exc
+                raise ModelBackendError(
+                    role=self.config.role, model_id=self.config.model_id, cause=exc,
+                ) from exc
             if not strict_data and not request.tools and is_recoverable_native_format_error(exc):
                 active_request = _native_format_replay_request(request)
                 try:
@@ -452,9 +500,12 @@ def _completion_exchange(
         role=adapter.config.role,
         model_id=adapter.config.model_id,
         action=prepared.metadata.get("mmm_data_page") or prepared.task or "completion",
+        **({"structured_final_recovery": True}
+           if metadata.get("mmm_missing_structured_final_recovery") else {}),
     ):
         message = _completion_message(server_url, payload)
     _report_server_connection(server_url)
+    _require_structured_final(prepared, message)
     response = (
         _native_tool_generation_response(
             message,
