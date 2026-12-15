@@ -60,7 +60,9 @@ def _source_records(sections, parent, fields):
                          "|".join(re.escape(field) for field in sorted(fields)) +
                          r")(?![A-Za-z0-9_])")
     for section, value in sections.items():
-        for concern, rows in value.get("specification", {}).items():
+        if not isinstance(value, dict) or not isinstance(value.get("specification"), dict):
+            continue
+        for concern, rows in value["specification"].items():
             if not isinstance(rows, list):
                 continue
             for index, row in enumerate(rows):
@@ -159,7 +161,11 @@ def replay_decisions(scope, sections, identity):
         raise ValueError("BEHAVIOR_STATE_SCOPE_RECEIPT_INVALID")
     changed = False
     for digest, receipt in sorted(receipts.items()):
+        if not isinstance(receipt, dict) or set(receipt) != {"group", "decision"}:
+            raise ValueError("BEHAVIOR_STATE_SCOPE_RECEIPT_INVALID")
         group, decision = receipt["group"], receipt["decision"]
+        if not isinstance(group, dict) or set(group) != {"requirement", "members", "witnesses"}:
+            raise ValueError("BEHAVIOR_STATE_SCOPE_RECEIPT_INVALID")
         if digest != _digest(group):
             raise ValueError("BEHAVIOR_STATE_SCOPE_RECEIPT_DRIFT")
         refs = tuple(group["members"])
@@ -170,6 +176,12 @@ def replay_decisions(scope, sections, identity):
             raise ValueError("BEHAVIOR_STATE_SCOPE_RECEIPT_IDENTITY_DRIFT")
         validate_decision(group, decision)
         parent = group["requirement"]["requirement_id"]
+        if any(not isinstance(uses, list) or not uses or any(
+                use.get("reference") != ref or use.get("requirement_id") != parent
+                or use.get("access") not in {"state_reads", "state_writes"}
+                for use in uses) or not any(use["access"] == "state_writes" for use in uses)
+                for ref, uses in group["members"].items()):
+            raise ValueError("BEHAVIOR_STATE_SCOPE_RECEIPT_ACCESS_INVALID")
         if group["requirement"] not in scope.get("requirements", ()):
             raise ValueError("BEHAVIOR_STATE_SCOPE_REQUIREMENT_DRIFT")
         live = _source_records(sections, parent, {value[1] for value in identities})

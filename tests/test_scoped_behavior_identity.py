@@ -11,7 +11,45 @@ from minecraft_mod_ai.scoped_behavior_identity import (
     KEY, allocate_qualified_name, apply_decision, conflict_groups, conflicting_fields,
     replay_decisions, scoped_state_name,
 )
-from tests.test_construction_behavior_state import BindingRouter, plan, variable
+from minecraft_mod_ai.authored_plan import AuthoredPlan
+
+
+@pytest.fixture(autouse=True)
+def isolate_behavior_state_cache(monkeypatch):
+    monkeypatch.delenv("MMM_COLAB_SETUP_RECEIPT", raising=False)
+    monkeypatch.delenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", raising=False)
+
+
+def variable(name="credits", kind="long", default="0"):
+    return {"name": name, "owner": "server", "type": kind,
+            "unit": "units", "default": default, "domain": "nonnegative"}
+
+
+def plan(reads=(), writes=(), variables=None):
+    behavior = {"behavior_id": "b1", "requirement_id": "r1", "intent": "Change charge",
+                "source_quote": "Change charge", "trigger": "player interaction",
+                "effects": "Change charge", "state_reads": list(reads), "state_writes": list(writes)}
+    return AuthoredPlan(
+        requested_prompt="Change charge", text="Original saved design",
+        structured_sections={"state_model": {"specification": {"variables": variables or [variable()]}}},
+        request_scope={"requirements": [{"requirement_id": "r1", "statement": "Change charge"}],
+                       "behavior_requirements": [behavior]},
+    )
+
+
+class BindingRouter:
+    def __init__(self, decisions=()):
+        self.decisions = iter(decisions)
+        self.calls = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        self.calls.append((data_name, parameters, messages))
+        combined = {}
+        for field in parameters["properties"]:
+            value = next(self.decisions)
+            assert set(value) == {field}
+            combined.update(value)
+        return combined
 
 
 def scalar_decisions():
@@ -106,3 +144,15 @@ def test_unknown_or_drifted_owner_receipt_is_rejected():
     p.structured_sections["behavior_contract"]["specification"]["outputs"][0]["side_effect"] = "Different tally."
     with pytest.raises(ValueError, match="WITNESS_DRIFT"):
         replay_decisions(p.request_scope, p.structured_sections, _explicit_state_identity)
+
+
+def test_unqualified_writer_cannot_bind_to_first_scope_by_sort_order():
+    p = plan(writes=["block.count", "count", "world.count"])
+    with pytest.raises(ValueError, match="CANONICAL_IDENTIFIER_AMBIGUOUS: count"):
+        reconcile_behavior_state(BindingRouter(scalar_decisions() * 2), p)
+
+
+def test_native_scope_cannot_be_disguised_as_generated_storage():
+    row = variable(scoped_state_name("world", "time"), "long") | {"owner": "world"}
+    assert _runtime_owned_state_reference("world.time", [row])
+    assert _runtime_owned_state_reference("time", [row])

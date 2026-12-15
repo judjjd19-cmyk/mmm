@@ -121,15 +121,16 @@ def _runtime_owned_state_reference(reference, variables=()):
     custom state into a native observation merely because it contains
     words such as 'world', 'current', 'health', or 'time'.
     """
-    targets = _canonical_targets(reference, variables)
-    if len(targets) == 1:
-        row = next(row for row in variables if row["name"] == targets[0])
-        return _native_scoped_field(row.get("owner"), row["name"])
     qualified = re.fullmatch(
         r"([A-Za-z_][A-Za-z0-9_]*)[.:]([A-Za-z_][A-Za-z0-9_]{0,127})",
         str(reference))
     if qualified is not None:
         return _native_scoped_field(*qualified.groups())
+    targets = _canonical_targets(reference, variables)
+    if len(targets) == 1:
+        row = next(row for row in variables if row["name"] == targets[0])
+        logical = reference if row["name"] == scoped_state_name(row["owner"], reference) else row["name"]
+        return _native_scoped_field(row.get("owner"), logical)
     words = set(_identifier_parts(reference))
     if not words:
         return False
@@ -284,6 +285,8 @@ def _choose_verified_owner(router, schema, context, row, variables):
 def _declare_missing_scalar(router, name, context, variables, *, conflicts=()):
     """Compile one host-owned scalar declaration from verified field decisions."""
     qualified = _explicit_state_identity(name)
+    if qualified is not None and _canonical_targets(name, variables):
+        raise ValueError("BEHAVIOR_STATE_IDENTIFIER_COLLISION: " + name)
     target_name = (allocate_qualified_name(qualified, variables, conflicts) if qualified is not None else
                    name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
                    else "state_" + hashlib.sha256(name.encode()).hexdigest()[:20])
@@ -739,7 +742,8 @@ def reconcile_behavior_state(router, plan):
         # Resolve declarations before their consumers; lexical sorting can
         # otherwise freeze a read-only alias before its writer exists.
         for name in sorted(uses, key=lambda ref: (
-                not any(use["access"] == "state_writes" for use in uses[ref]), ref)):
+                not any(use["access"] == "state_writes" for use in uses[ref]),
+                _explicit_state_identity(ref) is None, ref)):
             prior = prior_bindings.get(name)
             binding = prior if prior is not None else accepted.get(name)
             if prior is not None and name in accepted and accepted[name] != prior:
