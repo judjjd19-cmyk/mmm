@@ -306,6 +306,10 @@ def content_request_catalog(
                for row in request_scope["requirements"]):
             host_constraints["content_identity_policy"] = "material_and_runtime_separate_v1"
         owned = runtime_owned_atomic_discovery(gameplay_requirements, request_scope)
+        from .content_state_access import CONSTRAINT, lookup_owners
+        lookups = lookup_owners(structured_sections, request_scope, gameplay_requirements)
+        if lookups:
+            host_constraints[CONSTRAINT] = lookups
         # An original feature names the desired outcome; its authored
         # integration entry points and ordered algorithm steps independently
         # specify the executable owners/actions needed to reach that outcome.
@@ -316,6 +320,7 @@ def content_request_catalog(
         unresolved_gameplay = [
             row for row in gameplay_requirements
             if row["requirement_id"] not in owned
+            and row["requirement_id"] not in lookups
         ]
         request_features = [{
             "requirement_id": row["requirement_id"], "statement": row["statement"],

@@ -357,7 +357,11 @@ class CompleteGameDesignPlanner:
             )
             cached_design = checkpoint.load_content_design(content_catalog)
             from .runtime_material_contract import needs_material_reauthoring
-            if cached_design is not None and needs_material_reauthoring(cached_design):
+            from .content_state_access import CONSTRAINT, lookup_projection_current
+            if cached_design is not None and (
+                    needs_material_reauthoring(cached_design)
+                    or not lookup_projection_current(cached_design,
+                        content_catalog["host_constraints"].get(CONSTRAINT, {}))):
                 cached_design = None
                 checkpoint.invalidate_content(content_catalog)
                 print("PLAN_CHECKPOINT: invalidated stale material projection", flush=True)

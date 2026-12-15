@@ -1099,6 +1099,8 @@ def compile_authored_design(
         raise ValueError("TYPED_PLAN_REQUIRED: AuthoredPlan must contain Typed PlanIR.")
     from .runtime_material_contract import assert_material_graph_current
     assert_material_graph_current(plan.content_design)
+    from .content_state_access import assert_lookup_projection_current
+    assert_lookup_projection_current(plan)
     from .content_relation_adjudication import restore_saved_content_relations
     plan = restore_saved_content_relations(router, plan)
     from .autonomous_native_partition import restore_legacy_partitions
