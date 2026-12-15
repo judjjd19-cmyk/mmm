@@ -49,7 +49,7 @@ def _sources(tmp_path, *, disk_source=None, port_source=None):
     source = "package example.space.generated; public class AlienCombatHostileEntity {}\n"
     file = tmp_path / relative
     file.parent.mkdir(parents=True)
-    file.write_text(disk_source if disk_source is not None else source, encoding="utf-8")
+    file.write_bytes((disk_source if disk_source is not None else source).encode("utf-8"))
     registry = PortRegistry()
     port = "alien.entity_type_artifact"
     registry.publish(TypedPort(port, PortKind.GENERIC, "code_fragment",

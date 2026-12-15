@@ -55,7 +55,7 @@ def fixture(block='relay', state='phase'):
 def materialize(tmp_path, spec):
     path = tmp_path / spec['target_path']
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(spec['render_mold'])
+    path.write_bytes(spec['render_mold'].encode("utf-8"))
     return path, {'project_root': str(tmp_path), 'target': {'minecraft_version': '26.2'},
                   'host_verified_prerequisite_api': [{'authority': 'materialized_prerequisite_declarations',
                     'path': spec['target_path'], 'source_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}]}

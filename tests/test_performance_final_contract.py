@@ -113,8 +113,8 @@ def test_direct_source_receipt_reconstructs_exact_staged_transaction(tmp_path: P
     stage_target.parent.mkdir(parents=True)
     original = 'package example;\npublic final class Example {}\n'
     generated = 'package example;\npublic final class Example { static final int X = 1; }\n'
-    base_target.write_text(original, encoding='utf-8')
-    stage_target.write_text(generated, encoding='utf-8')
+    base_target.write_bytes(original.encode('utf-8'))
+    stage_target.write_bytes(generated.encode('utf-8'))
 
     import hashlib
 
