@@ -127,3 +127,30 @@ def test_explicit_host_policy_survives_input_projection():
     template = {"input_schema": {"type": "object", "properties": {}}}
     context = {"require_explicit_physical_hosts": True, "foreign": "discard"}
     assert task_context(template, context) == {"require_explicit_physical_hosts": True}
+
+
+def test_physical_catalogue_closes_before_dependent_resource_authoring():
+    from minecraft_mod_ai.physical_owner_recovery import close_owner_catalogue
+
+    entities, owned, physical = _source()
+    before = deepcopy(entities)
+    phases = []
+
+    def validate(context):
+        assert context["physical_hosts_only"]
+        assert context["require_explicit_physical_hosts"]
+        phases.append(("validate", tuple(context["entity_ids"])))
+        if "plant" not in context["entity_ids"]:
+            raise PhysicalHostSetUnresolved("state")
+
+    def author(context):
+        phases.append(("author", context["requirement_id"]))
+        return [{"entity_id": "plant", "kind": "block", "role": "Actual placed plant"}]
+
+    closed = close_owner_catalogue(
+        entities, owned, physical, "Grow a placed instance", validate=validate,
+        author=author, collision_safe_id=lambda node, rid, graph: node["entity_id"],
+        source_clause=lambda context: context["requirement"])
+    assert list(closed) == ["state", "unrelated", "plant"]
+    assert [phase[0] for phase in phases] == ["validate", "author", "validate"]
+    assert entities == before

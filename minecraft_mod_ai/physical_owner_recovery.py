@@ -6,8 +6,7 @@ the independent physical host selector must then admit the complete set.
 """
 from __future__ import annotations
 
-import hashlib
-import json
+from .source_operation_graph import digest
 from collections.abc import Mapping
 from copy import deepcopy
 
@@ -45,115 +44,178 @@ def relation_requirements(owned, host_constraints):
     return result
 
 
-def recover_owner_catalogue(entities, failure, owned, host_constraints, *,
-                            author, collision_safe_id, source_clause):
-    """One transactional discovery attempt for a missing type.
+def source_owned_production(owned):
+    return any(ctx.get("design_context", {}).get("source_section") == "request_scope" for ctx in owned)
 
-    Source-owned gameplay records can point back to their original feature.
-    An aggregate concern is not authority to attach all of its unrelated
-    features to a new receiver. No existing material identity is removed.
-    """
-    source = entities.get(failure.source_id)
+
+def _endpoint_record(node, resource_sources):
+    eid = node["entity_id"]
+    result = {key: node[key] for key in
+              ("entity_id", "kind", "role", "implementation_obligations")}
+    result["requirement_refs"] = list(dict.fromkeys(node["requirement_refs"]))
+    if eid in resource_sources:
+        result["source_resource_record"] = resource_sources[eid]
+    return result
+
+
+def relation_context(prompt, entities, owned, host_constraints, *,
+                     resource_sources=None, explicit=False, physical_only=False):
+    """Share exactly one source/endpoint projection across both relation phases."""
+    shared = []
+    for context in owned:
+        design = context.get("design_context")
+        if design is not None and design not in shared:
+            shared.append(design)
+    return {
+        "relation_discovery_contract": "typed_endpoint_batch_v2",
+        "requirement": prompt, "requirements": relation_requirements(owned, host_constraints),
+        "require_explicit_physical_hosts": explicit, "physical_hosts_only": physical_only,
+        "design_contexts": shared,
+        "requirement_design_contexts": [
+            {"requirement_id": context["requirement_id"], "design_context": context["design_context"]}
+            for context in owned if "design_context" in context],
+        "entity_ids": list(entities),
+        "entities": [_endpoint_record(node, resource_sources or {}) for node in entities.values()],
+        "source_owned_recipe_relations": [edge for node in entities.values()
+                                          for edge in node.get("recipe_collection_links", ())],
+        "source_owned_recipe_ids": [node["entity_id"] for node in entities.values()
+                                    if "recipe_collection_result" in node],
+    }
+
+
+def _recovery_anchors(source, failure, by_id):
     if source is None or source.get("kind") != "block_entity":
         raise failure
-    by_id = {ctx["requirement_id"]: ctx for ctx in owned}
     refs = source.get("requirement_refs", ())
     if not refs or any(rid not in by_id for rid in refs):
         raise failure
     parents = []
     for rid in refs:
-        context = by_id[rid]
-        design = context.get("design_context", {})
-        record = design.get("gameplay_record", {})
-        parent = record.get("source_requirement_id")
+        design = by_id[rid].get("design_context", {})
+        parent = design.get("gameplay_record", {}).get("source_requirement_id")
         if parent in by_id:
-            if parent not in parents:
-                parents.append(parent)
+            parents.append(parent)
         elif design.get("source_section") == "request_scope":
-            if rid not in parents:
-                parents.append(rid)
-    # A concern-only declaration can still be repaired from its exact rows,
-    # but must not guess which unrelated original feature owns the state.
-    anchors = parents or list(dict.fromkeys(refs))
+            parents.append(rid)
+    return list(dict.fromkeys(parents or refs))
+
+
+def _recovery_context(source, original, physical, entities):
+    rid = original["requirement_id"]
+    records = deepcopy(original.get("source_records", []))
+    records.extend(row for row in _related_records(physical.get(rid, {})) if row not in records)
+    return {
+        "requirement_id": rid, "requirement": original["requirement"],
+        "allowed_content_kinds": ["block"], "minimum_entity_count": 0,
+        "existing_content_entities": [
+            {k: node[k] for k in ("entity_id", "kind", "role")} for node in entities.values()],
+        "source_records": records,
+        "design_context": {
+            "source_section": "physical_owner_recovery",
+            "source_concern": "registered_block_owners",
+            "original_source": deepcopy(original.get("design_context", {})),
+            "unbound_state_type": {k: deepcopy(source[k]) for k in
+                ("entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
+                if k in source},
+            "policy": ("Recover only the concrete placed content required by the original "
+                       "source to own this state throughout its physical lifetime. "
+                       "A built-in substrate is not a new registered mod block. "
+                       "An internal state holder is not itself a gameplay block. "
+                       "Return no new block if the source needs only native state. "
+                       "Reuse an existing concrete block when it is the actual owner. "
+                       "The independent host selector will verify the full set."),
+        },
+    }
+
+
+def _merge_recovered_node(result, node, original, collision_safe_id, source_clause):
+    rid = original["requirement_id"]
+    if (node.get("kind") != "block" or not isinstance(node.get("entity_id"), str)
+            or not node["entity_id"] or not isinstance(node.get("role"), str)
+            or not node["role"].strip()):
+        raise ValueError("CONTENT_PHYSICAL_NONBLOCK_OWNER: " + rid)
+    eid = collision_safe_id(node, rid, result)
+    if eid not in result:
+        result[eid] = {**node, "entity_id": eid, "requirement_refs": [],
+                       "source_clauses": [], "implementation_obligations": []}
+    entry = result[eid]
+    if entry.get("kind") != "block":
+        raise ValueError("CONTENT_PHYSICAL_NONBLOCK_OWNER: " + rid)
+    for key, value in (("requirement_refs", rid), ("source_clauses", source_clause(original)),
+                       ("implementation_obligations", node["role"])):
+        if value not in entry[key]:
+            entry[key].append(value)
+
+
+def recover_owner_catalogue(entities, failure, owned, host_constraints, *,
+                            author, collision_safe_id, source_clause):
+    """One source-scoped transaction; do not mutate the previous graph."""
+    source = entities.get(failure.source_id)
+    by_id = {ctx["requirement_id"]: ctx for ctx in owned}
+    anchors = _recovery_anchors(source, failure, by_id)
     physical = host_constraints.get("physical_instance_obligations", {})
     result = deepcopy(entities)
     for rid in anchors:
         original = by_id[rid]
-        records = deepcopy(original.get("source_records", []))
-        for row in _related_records(physical.get(rid, {})):
-            if row not in records:
-                records.append(row)
-        context = {
-            "requirement_id": rid, "requirement": original["requirement"],
-            "allowed_content_kinds": ["block"], "minimum_entity_count": 0,
-            "existing_content_entities": [
-                {k: node[k] for k in ("entity_id", "kind", "role")} for node in result.values()
-            ],
-            "source_records": records,
-            "design_context": {
-                "source_section": "physical_owner_recovery",
-                "source_concern": "registered_block_owners",
-                "original_source": deepcopy(original.get("design_context", {})),
-                "unbound_state_type": {k: deepcopy(source[k]) for k in
-                    ("entity_id", "kind", "role", "implementation_obligations", "requirement_refs")
-                    if k in source},
-                "policy": ("Recover only the concrete placed content required by the original "
-                           "source to own this state throughout its physical lifetime. "
-                           "A built-in substrate is not a new registered mod block. "
-                           "An internal state holder is not itself a gameplay block. "
-                           "Return no new block if the source needs only native state. "
-                           "Reuse an existing concrete block when it is the actual owner. "
-                           "The independent host selector will verify the full set."),
-            },
-        }
+        context = _recovery_context(source, original, physical, result)
         for node in author(context):
-            if node.get("kind") != "block" or not isinstance(node.get("entity_id"), str) or not node["entity_id"] or not isinstance(node.get("role"), str) or not node["role"].strip():
-                raise ValueError("CONTENT_PHYSICAL_NONBLOCK_OWNER: " + rid)
-            eid = collision_safe_id(node, rid, result)
-            if eid not in result:
-                result[eid] = {**node, "entity_id": eid, "requirement_refs": [],
-                               "source_clauses": [], "implementation_obligations": []}
-            entry = result[eid]
-            if entry.get("kind") != "block":
-                raise ValueError("CONTENT_PHYSICAL_NONBLOCK_OWNER: " + rid)
-            clause = source_clause(original)
-            for key, value in (("requirement_refs", rid), ("source_clauses", clause),
-                               ("implementation_obligations", node["role"])):
-                if value not in entry[key]:
-                    entry[key].append(value)
+            _merge_recovered_node(result, node, original, collision_safe_id, source_clause)
     if result == entities:
         raise failure
     return result
 
 
-def catalogue_receipt(design):
-    """All concrete type declarations must have real, disjoint block owners."""
-    entities = {node["entity_id"]: node for node in design.get("_content_entities", ())}
-    types = {eid for eid, node in entities.items() if node.get("kind") == "block_entity"}
-    if not types:
-        return None
-    contracts = design.get("_physical_host_contracts", {})
-    if not isinstance(contracts, Mapping) or set(contracts) != types:
-        raise ValueError("CONTENT_PHYSICAL_HOST_COVERAGE_INCOMPLETE")
+def close_owner_catalogue(entities, owned, host_constraints, prompt, *,
+                          validate, author, collision_safe_id, source_clause):
+    """Close receivers before dependent recipe/resource work; one retry per type."""
+    if not source_owned_production(owned) or not any(
+            node.get("kind") == "block_entity" for node in entities.values()):
+        return entities
+    attempted = set()
+    while True:
+        context = relation_context(prompt, entities, owned, host_constraints,
+                                   explicit=True, physical_only=True)
+        try:
+            validate(context)
+        except PhysicalHostSetUnresolved as failure:
+            if failure.source_id in attempted:
+                raise
+            attempted.add(failure.source_id)
+            entities = recover_owner_catalogue(
+                entities, failure, owned, host_constraints, author=author,
+                collision_safe_id=collision_safe_id, source_clause=source_clause)
+            print("CONTENT_PHYSICAL_OWNER_CATALOGUE_REBUILT: " + failure.source_id, flush=True)
+            continue
+        return entities
+
+
+def _attachment_proofs(design, entities, types):
+    from .content_relation_adjudication import AUDIT_VERSION
+
     attached = {eid: set() for eid in types}
     proofs = {}
     for edge in design.get("_content_relations", ()):
         source, target = edge.get("source_id"), edge.get("target_id")
-        if (source in types and edge.get("relation_type") == "requires"
+        if not (source in types and edge.get("relation_type") == "requires"
                 and entities.get(target, {}).get("kind") == "block"):
-            proof = edge.get("relation_evidence", {})
-            if (not isinstance(proof, Mapping)
-                    or proof.get("attachment") != "physical_block_entity_host"
-                    or proof.get("contract") != "mmm/content-edge-adjudication-v4"
-                    or proof.get("requirement_id") not in entities[source].get("requirement_refs", ())
-                    or not isinstance(proof.get("source_clause"), str)
-                    or not proof["source_clause"].strip()):
-                raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_PROOF_REQUIRED: " + source)
-            pair = (source, target)
-            if pair in proofs:
-                raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_DUPLICATE: " + source)
-            proofs[pair] = dict(proof)
-            attached[source].add(target)
+            continue
+        proof = edge.get("relation_evidence", {})
+        if (not isinstance(proof, Mapping) or proof.get("attachment") != "physical_block_entity_host"
+                or proof.get("contract") != AUDIT_VERSION
+                or proof.get("requirement_id") not in entities[source].get("requirement_refs", ())
+                or not isinstance(proof.get("source_clause"), str) or not proof["source_clause"].strip()):
+            raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_PROOF_REQUIRED: " + source)
+        pair = (source, target)
+        if pair in proofs:
+            raise ValueError("CONTENT_PHYSICAL_ATTACHMENT_DUPLICATE: " + source)
+        proofs[pair] = dict(proof)
+        attached[source].add(target)
+    return attached, proofs
+
+
+def _validate_host_sets(contracts, types, attached):
+    if not isinstance(contracts, Mapping) or set(contracts) != types:
+        raise ValueError("CONTENT_PHYSICAL_HOST_COVERAGE_INCOMPLETE")
     reverse = {}
     for source in sorted(types):
         contract = contracts[source]
@@ -165,18 +227,10 @@ def catalogue_receipt(design):
             if block in reverse and reverse[block] != source:
                 raise ValueError("BLOCK_ENTITY_BLOCK_FACTORY_CONFLICT: " + block)
             reverse[block] = source
-    # Validate the lowered producer graph as well as the semantic catalogue.
-    # Initial compilation uses dataclasses; cached proposals use dictionaries.
-    modules = {module["module_id"]: module["kind"] for module in design.get("modules", ())}
-    facts = [fact if isinstance(fact, Mapping) else fact.to_dict()
-             for fact in design.get("_implementation_facts", ())]
-    exists = {(fact.get("subject"), fact.get("fact_type")) for fact in facts}
-    for source in types:
-        if modules.get(source) != "block_entity" or (source, "BLOCK_ENTITY_EXISTS") not in exists:
-            raise ValueError("CONTENT_PHYSICAL_STATE_PRODUCER_MISSING: " + source)
-    for block in reverse:
-        if modules.get(block) != "block" or (block, "BLOCK_EXISTS") not in exists:
-            raise ValueError("CONTENT_PHYSICAL_BLOCK_PRODUCER_MISSING: " + block)
+    return reverse
+
+
+def _lowered_attachment_proofs(facts, entities, types):
     lowered = {}
     for fact in facts:
         pair = (fact.get("subject"), fact.get("object"))
@@ -188,16 +242,48 @@ def catalogue_receipt(design):
         if pair in lowered:
             raise ValueError("CONTENT_PHYSICAL_FACT_DUPLICATE: " + pair[0])
         lowered[pair] = value.get("relation_evidence")
-    if lowered != proofs:
+    return lowered
+
+
+def _validate_producers(design, entities, types, reverse, proofs):
+    # Initial compilation uses dataclasses; cached proposals use dictionaries.
+    modules = {module["module_id"]: module["kind"] for module in design.get("modules", ())}
+    facts = [fact if isinstance(fact, Mapping) else fact.to_dict()
+             for fact in design.get("_implementation_facts", ())]
+    exists = {(fact.get("subject"), fact.get("fact_type")) for fact in facts}
+    for source in types:
+        if modules.get(source) != "block_entity" or (source, "BLOCK_ENTITY_EXISTS") not in exists:
+            raise ValueError("CONTENT_PHYSICAL_STATE_PRODUCER_MISSING: " + source)
+    for block in reverse:
+        if modules.get(block) != "block" or (block, "BLOCK_EXISTS") not in exists:
+            raise ValueError("CONTENT_PHYSICAL_BLOCK_PRODUCER_MISSING: " + block)
+    if _lowered_attachment_proofs(facts, entities, types) != proofs:
         raise ValueError("CONTENT_PHYSICAL_LOWERED_ATTACHMENT_DRIFT")
+
+
+def catalogue_receipt(design):
+    """All concrete type declarations must have real, disjoint block owners."""
+    entities = {node["entity_id"]: node for node in design.get("_content_entities", ())}
+    types = {eid for eid, node in entities.items() if node.get("kind") == "block_entity"}
+    if not types:
+        return None
+    contracts = design.get("_physical_host_contracts", {})
+    attached, proofs = _attachment_proofs(design, entities, types)
+    reverse = _validate_host_sets(contracts, types, attached)
+    _validate_producers(design, entities, types, reverse, proofs)
     payload = {"version": VERSION, "contracts": contracts,
                "owners": {source: sorted(attached[source]) for source in sorted(types)},
                "proofs": [{"source": pair[0], "target": pair[1], "evidence": proof}
                           for pair, proof in sorted(proofs.items())],
                "types": {eid: entities[eid] for eid in sorted(types | set(reverse))}}
-    return {"schema": VERSION, "sha256": hashlib.sha256(json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode()).hexdigest()}
+    return {"schema": VERSION, "sha256": digest(payload)}
+
+
+def stamp_physical_catalogue(design, *, explicit):
+    if explicit:
+        receipt = catalogue_receipt(design)
+        if receipt is not None:
+            design[KEY] = receipt
 
 
 def needs_physical_reauthoring(design):

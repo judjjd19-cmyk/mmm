@@ -1041,17 +1041,14 @@ def _propose_endpoint_relations(router, template, normalized, *, entities,
     )
 
 
-def _run_relations(router, identifier, context, progress, checkpoint):
-    template = load_record_template(identifier)
-    normalized = task_context(template, context)
+def _relation_entities(normalized):
     entity_ids = normalized.get("entity_ids")
     if not isinstance(entity_ids, list):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_REQUIRED")
     if len(entity_ids) != len(set(entity_ids)):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_DUPLICATE")
 
-    relation_types = _relation_vocabulary()
-    raw_entities = normalized.get("entities")
+     raw_entities = normalized.get("entities")
     if not isinstance(raw_entities, list):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITIES_REQUIRED")
     entity_kind_by_id: dict[str, str] = {}
@@ -1070,24 +1067,25 @@ def _run_relations(router, identifier, context, progress, checkpoint):
     if set(entity_ids) != set(entity_kind_by_id):
         raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_CONTEXT_MISMATCH")
 
+    return entity_ids, entity_kind_by_id, entity_by_id
+
+
+def _run_relations(router, identifier, context, progress, checkpoint):
+    template = load_record_template(identifier)
+    normalized = task_context(template, context)
+    entity_ids, entity_kind_by_id, entity_by_id = _relation_entities(normalized)
+    relation_types = _relation_vocabulary()
     safe_checkpoint = serialized_callback(checkpoint)
     from .content_relation_adjudication import (
-        add_block_entity_host_candidates, adjudicate_relation_graph, recover_missing_physical_hosts,
+        add_block_entity_host_candidates, adjudicate_relation_graph, resolve_physical_relation_phase,
     )
-    physical_candidates = add_block_entity_host_candidates([], entity_by_id)
-    physical_pairs = {
-        (row["source_id"], row["target_id"]): _pair_relation_prompt_context(
-            normalized, entity_by_id[row["source_id"]], entity_by_id[row["target_id"]], entity_by_id)
-        for row in physical_candidates
-    }
-    physical_resolution = recover_missing_physical_hosts(
-        router, template, normalized, [], physical_candidates, entities=entity_by_id,
-        pair_contexts=physical_pairs, progress=progress, checkpoint=safe_checkpoint)
-    if context.get("require_explicit_physical_hosts"):
-        from .physical_owner_recovery import PhysicalHostSetUnresolved
-        for source, contract in physical_resolution[1].items():
-            if contract["mode"] != "existing_blocks":
-                raise PhysicalHostSetUnresolved(source, mode=contract["mode"])
+    physical_resolution = resolve_physical_relation_phase(
+        router, template, normalized, entity_by_id, progress=progress, checkpoint=safe_checkpoint)
+    if normalized.get("physical_hosts_only"):
+        edges, contracts = physical_resolution
+        normalized["_physical_host_contracts"] = contracts
+        normalized["_relation_candidates"] = add_block_entity_host_candidates([], entity_by_id)
+        return edges, normalized
     resource_records, resource_sources = _resource_source_relations(
         router,
         template,

@@ -53,6 +53,10 @@ def add_block_entity_host_candidates(candidates, entities):
     return result
 
 
+def _requires_physical_review(entities):
+    return any(row.get("kind") == "block_entity" for row in entities.values())
+
+
 def needs_relation_audit(design):
     if not isinstance(design, dict):
         return False
@@ -61,9 +65,8 @@ def needs_relation_audit(design):
     ordinary = [e for e in design.get("_content_relations", ())
                 if entities.get(e.get("source_id"), {}).get("kind") not in RESOURCE_KINDS]
     candidates = add_block_entity_host_candidates([*ordinary, *design.get("_relation_candidates", ())], entities)
-    physical_types = any(row.get("kind") == "block_entity" for row in entities.values())
-    return bool((candidates or physical_types)
-                and design.get("_relation_audit") != audit_identity(design))
+    return (_requires_physical_review(entities) or bool(candidates)) and (
+        design.get("_relation_audit") != audit_identity(design))
 
 
 def _admitted_relation_edges(schema, result, choices, candidates, physical_host_page):
@@ -286,42 +289,38 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     return _admitted_relation_edges(schema, result, choices, candidates, physical_host_page)
 
 
-def _physical_host_witnesses(normalized, source, blocks, entities, pair_contexts):
+def _source_host_evidence(normalized, source, blocks, entity, pair_contexts):
     from .design_record_runtime import _item_transfer_evidence
-    entity = entities[source]
-    # The semantic choice does not need the repeated unrelated worksheet
-    # catalog or a cross-product of witness IDs and relation labels.
+
+    refs = set(entity.get("requirement_refs", ()))
+    pairs = [pair_contexts[source, target] for target in blocks]
+    # An empty host catalogue still has an exact source requirement ledger.
+    contexts = pairs or [{"requirements": normalized.get("requirements", ())}]
     evidence = {}
-    for target in blocks:
-        pair = pair_contexts[(source, target)]
+    for pair in contexts:
         for witness in _item_transfer_evidence(normalized, pair):
             rid = witness["requirement_id"]
-            if rid in entity.get("requirement_refs", ()):
+            if rid in refs:
                 evidence.setdefault((rid, witness["text"]), witness)
-    if not blocks:
-        # No pair exists when the physical catalogue is empty. Recover the
-        # exact source-owned evidence from the requirement ledger, not an
-        # invented target or the unowned request summary.
-        source_context = {"requirements": normalized.get("requirements", ())}
-        for witness in _item_transfer_evidence(normalized, source_context):
-            rid = witness["requirement_id"]
-            if rid in entity.get("requirement_refs", ()):
-                evidence.setdefault((rid, witness["text"]), witness)
-    # Prefer exact approved role/obligation records attached to this type.
-    # A witness is copied from existing records, never generated as text.
+    return evidence
+
+
+def _legacy_host_role_evidence(entity, evidence):
+    refs = [rid for rid in entity.get("requirement_refs", ())
+            if any(key[0] == rid for key in evidence)]
+    for rid in refs:
+        for value in [entity.get("role"), *entity.get("implementation_obligations", ())]:
+            if isinstance(value, str) and value.strip():
+                evidence.setdefault((rid, value), {"requirement_id": rid, "text": value})
+
+
+def _physical_host_witnesses(normalized, source, blocks, entities, pair_contexts):
+    entity = entities[source]
+    evidence = _source_host_evidence(normalized, source, blocks, entity, pair_contexts)
     if not normalized.get("require_explicit_physical_hosts"):
-        # Compatibility for direct legacy callers. The production graph
-        # must not cite its own generated storage role as source authority.
-        refs = [rid for rid in entity.get("requirement_refs", ())
-                if any(key[0] == rid for key in evidence)]
-        for rid in refs:
-            for value in [entity.get("role"), *entity.get("implementation_obligations", ())]:
-                if isinstance(value, str) and value.strip():
-                    evidence.setdefault((rid, value), {"requirement_id": rid, "text": value})
+        _legacy_host_role_evidence(entity, evidence)
     witnesses = {"w" + str(i): row for i, row in enumerate(evidence.values())}
     if not witnesses:
-        # Legacy direct graph callers can lack owned requirement refs.
-        # They have no authority to invent a physical relation.
         raise ValueError("BLOCK_ENTITY_HOST_EVIDENCE_REQUIRED: " + source)
     return witnesses
 
@@ -416,6 +415,15 @@ def _without_selected_hosts(result, selected):
     return [row for row in result if row not in selected]
 
 
+def _physical_host_groups(entities, candidates):
+    groups = {source: [] for source, entity in entities.items()
+              if entity.get("kind") == "block_entity"}
+    for edge in candidates:
+        if _physical_host_edge(edge, entities):
+            groups[edge["source_id"]].append(edge)
+    return groups
+
+
 def recover_missing_physical_hosts(router, template, normalized, accepted, candidates, *,
                                    entities, pair_contexts, progress=None, checkpoint=None):
     """Resolve an incomplete physical owner with a separate closed host-set decision.
@@ -425,13 +433,8 @@ def recover_missing_physical_hosts(router, template, normalized, accepted, candi
     and preserves an exact owned witness for each accepted attachment. If no
     planned block is its host, the separate owned-block decision is explicit.
     """
-    # Coverage is over declared types, not over positive or candidate edges.
-    # A block entity with zero possible hosts must still receive a decision.
-    groups = {source: [] for source, entity in entities.items()
-              if entity.get("kind") == "block_entity"}
-    for edge in candidates:
-        if _physical_host_edge(edge, entities):
-            groups[edge["source_id"]].append(edge)
+    # Coverage is over declared types, including types without any candidates.
+    groups = _physical_host_groups(entities, candidates)
     result = list(accepted)
     contracts = {}
     for source, edges in sorted(groups.items()):
@@ -478,6 +481,29 @@ def _saved_relation_candidates(design, normalized, entities):
     return resource, groups, pair_contexts, candidates
 
 
+def resolve_physical_relation_phase(router, template, normalized, entities, *, progress, checkpoint):
+    """Close physical prerequisites before ordinary semantic edge discovery."""
+    from .design_record_runtime import _pair_relation_prompt_context
+    from .physical_owner_recovery import PhysicalHostSetUnresolved
+
+    candidates = add_block_entity_host_candidates([], entities)
+    pairs = {(row["source_id"], row["target_id"]): _pair_relation_prompt_context(
+        normalized, entities[row["source_id"]], entities[row["target_id"]], entities)
+        for row in candidates}
+    resolution = recover_missing_physical_hosts(
+        router, template, normalized, [], candidates, entities=entities,
+        pair_contexts=pairs, progress=progress, checkpoint=checkpoint)
+    if normalized.get("require_explicit_physical_hosts"):
+        for source, contract in resolution[1].items():
+            if contract["mode"] != "existing_blocks":
+                raise PhysicalHostSetUnresolved(source, mode=contract["mode"])
+    return resolution
+
+
+def _ordinary_relation_candidates(proposals, entities):
+    return [edge for edge in proposals if not _physical_host_edge(edge, entities)]
+
+
 def adjudicate_relation_graph(router, template, normalized, proposals, *, entities, pair_contexts,
                               progress=None, checkpoint=None, physical_resolution=None):
     # The physical receiver is a prerequisite, not an ordinary semantic edge.
@@ -487,7 +513,7 @@ def adjudicate_relation_graph(router, template, normalized, proposals, *, entiti
             router, template, normalized, [], proposals, entities=entities,
             pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)
     physical_edges, contracts = physical_resolution
-    ordinary = [edge for edge in proposals if not _physical_host_edge(edge, entities)]
+    ordinary = _ordinary_relation_candidates(proposals, entities)
     audited = review_source_edges(router, template, normalized, ordinary, entities=entities,
                                  pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)
     return [*audited, *physical_edges], {"_relation_candidates": list(proposals), "_physical_host_contracts": contracts}
