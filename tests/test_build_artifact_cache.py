@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 
@@ -17,11 +18,12 @@ from minecraft_mod_ai.runner_parallel_validation_contract import (
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _install_parallel_validation_contract() -> None:
-    parallel.install(
-        runner_module=runner_module,
-        validation_module=validation,
-    )
+def _install_parallel_validation_contract():
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("build", "_build_locked", "_ensure_gradle"):
+            patch.setattr(GradleRunner, name, getattr(GradleRunner, name))
+        parallel.install(runner_module=runner_module, validation_module=validation)
+        yield
 
 
 def _project(root: Path) -> Path:
@@ -59,8 +61,12 @@ def _fake_runner(tmp_path: Path, root: Path) -> tuple[GradleRunner, dict[str, in
                 f'<testsuite tests="1" failures="0" errors="0" skipped="0" name="run-{calls["count"]}"><testcase name="ok"/></testsuite>\n',
                 encoding="utf-8",
             )
+        from minecraft_mod_ai.build_input_identity import build_input_manifest_sha256
         return BuildReport(
             status="PASS",
+            build_input_manifest_sha256=build_input_manifest_sha256(project_root),
+            jar_sha256="sha256:" + hashlib.sha256(jar.read_bytes()).hexdigest(),
+            gametest_report_sha256=("sha256:" + hashlib.sha256(report.read_bytes()).hexdigest() if report else None),
             gradle_version="test",
             commands=(),
             jar_path=str(jar),
@@ -273,3 +279,27 @@ def test_safe_output_file_rejects_symlink_and_escape(tmp_path: Path) -> None:
     link = root / "link.jar"
     link.symlink_to(inside)
     assert _safe_regular_file(root, link) is None
+
+
+
+def test_parallel_build_receipt_rejects_source_drift_and_stale_cache(tmp_path):
+    from minecraft_mod_ai.build_input_identity import build_input_manifest_sha256
+
+    root = _project(tmp_path / "project")
+    source = root / "src/main/java/demo/Main.java"
+    jar = root / "build/libs/demo.jar"
+    jar.parent.mkdir(parents=True)
+    jar.write_bytes(b"jar")
+    manifest = build_input_manifest_sha256(root)
+    kwargs = dict(version="test", commands=[], jar_path=str(jar), gametest_report=None,
+                  gametest_mode=None, gametest_task=None)
+    report = parallel._bound_build_receipt(runner_module, root, manifest, **kwargs)
+    assert report.passed and report.build_input_manifest_sha256 == manifest
+    cached = parallel._cache_entry(root, report, run_gametest=False)
+    assert cached is not None
+    assert parallel._cached_report(root, cached, run_gametest=False) == report
+    source.write_bytes(source.read_bytes() + b"\n// changed source\n")
+    assert parallel._cached_report(root, cached, run_gametest=False) is None
+    rejected = parallel._bound_build_receipt(runner_module, root, manifest, **kwargs)
+    assert not rejected.passed and rejected.error_code == "GRADLE_BUILD_SOURCE_OR_OUTPUT_DRIFT"
+    assert rejected.jar_sha256 is None
