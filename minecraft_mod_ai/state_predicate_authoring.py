@@ -45,7 +45,8 @@ def predicate_schema(symbols, *, allow_context_predicate=True):
         leaves.append(state)
     negation = deepcopy(by_kind["not"])
     negation["properties"]["term"] = {"oneOf": deepcopy(leaves)}
-    atoms = [deepcopy(by_kind["compare"]), *leaves]
+    from .state_guard_contract import comparison_branches
+    atoms = [*comparison_branches(original, symbols, _ordered_operand_family), *leaves]
     # Preserve the existing complete comparison/compound grammar without
     # duplicating the much larger value schema inside every negation.
     logical = deepcopy(next(b for b in branches
@@ -75,7 +76,10 @@ def legacy_bad_predicate(error, symbols):
     if (not isinstance(raw, dict) or set(raw) != {"expression"}
             or not Draft202012Validator(state_expr_schema(symbols)).is_valid(raw["expression"])):
         return None
-    return raw["expression"] if invalid_predicates(raw["expression"], symbols) else None
+    from .state_guard_contract import invalid_ordered_comparisons
+    expr = raw["expression"]
+    return expr if (invalid_predicates(expr, symbols) or any(
+        invalid_ordered_comparisons(expr, symbols, _ordered_operand_family))) else None
 
 
 def _contains_source(node):

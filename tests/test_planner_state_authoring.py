@@ -309,7 +309,7 @@ def test_log31_string_state_nonnumeric_ordering_recovers_numeric_guard():
         {"name": "credits", "type": "int", "owner": "player", "unit": "credits",
          "default": "100", "domain": "available credits"}])
     router = StateChoices([{"expression": _compare(_ref("section"), "<", _number(20))},
-                           {"operand": _ref("credits")}])
+                           {"expression": _compare(_ref("credits"), "<", _number(20))}])
     assert _guard(router, symbols, "invariants", "condition") == _compare(_ref("credits"), "<", _number(20))
     assert len(router.calls) == 2
 
@@ -318,7 +318,8 @@ def test_log31_string_only_state_repairs_to_numeric_context_without_coercion():
     symbols = StateSymbolTable([{"name": "section", "type": "string", "owner": "player",
                                 "unit": "section_id", "default": "hull", "domain": "ship section"}])
     value = {"kind": "context_ref", "name": "player.credits"}
-    router = StateChoices([{"expression": _compare(_ref("section"), "<", _number(20))}, {"operand": value}])
+    router = StateChoices([{"expression": _compare(_ref("section"), "<", _number(20))},
+                           {"expression": _compare(value, "<", _number(20))}])
     assert _guard(router, symbols, "invariants", "condition") == _compare(value, "<", _number(20))
 
 
@@ -326,8 +327,8 @@ def test_log31_repair_cannot_reintroduce_nonnumeric_state_as_context():
     symbols = StateSymbolTable([{"name": "section", "type": "string", "owner": "player",
                                 "unit": "section_id", "default": "hull", "domain": "ship section"}])
     router = StateChoices([{"expression": _compare(_ref("section"), "<", _number(20))},
-                           {"operand": {"kind": "context_ref", "name": "section"}}])
-    with pytest.raises(ValueError, match="STATE_GUARD_NUMERIC_OPERAND_REPAIR_FAILED"):
+                           {"expression": _compare({"kind": "context_ref", "name": "section"}, "<", _number(20))}])
+    with pytest.raises(ValueError, match="STATE_GUARD_NONNUMERIC_ORDERING"):
         _guard(router, symbols, "invariants", "condition")
 
 

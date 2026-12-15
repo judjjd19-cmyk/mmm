@@ -30,8 +30,73 @@ def operand_schema(alternatives, numeric_names):
             "required": ["operand"], "additionalProperties": False}
 
 
+def comparison_branches(original, symbols, family):
+    """Disjoint operator alternatives. Ordered values cannot use string/Boolean state."""
+    by_kind = {row["properties"]["kind"].get("const"): row
+               for row in original["oneOf"]}
+    equality = deepcopy(by_kind["compare"])
+    equality["properties"]["op"]["enum"] = ["==", "!="]
+    ordered = deepcopy(by_kind["compare"])
+    ordered["properties"]["op"]["enum"] = [">=", "<=", ">", "<"]
+    leaves = [deepcopy(by_kind[kind]) for kind in ("number", "context_ref")]
+    names = sorted(name for name in symbols.declared_names
+                   if family({"kind": "state_ref", "name": name}, symbols)
+                   in {"number", "unknown"})
+    if names:
+        state = deepcopy(by_kind["state_ref"])
+        state["properties"]["name"] = {"type": "string", "enum": names}
+        leaves.append(state)
+    arithmetic = deepcopy(by_kind["arithmetic"])
+    for side in ("left", "right"):
+        arithmetic["properties"][side] = {"oneOf": deepcopy(leaves)}
+    # These calls have numeric results even when their inputs are collections.
+    # The runtime family check additionally rejects nonnumeric arithmetic inputs.
+    call = deepcopy(by_kind["call"])
+    numeric = {"oneOf": [*leaves, arithmetic, call]}
+    for side in ("left", "right"):
+        ordered["properties"][side] = deepcopy(numeric)
+    return [equality, ordered]
+
+
+def invalid_ordered_comparisons(node, symbols, family):
+    if isinstance(node, Mapping):
+        if node.get("kind") == "compare" and node.get("op") in _ORDERED:
+            if any(family(node.get(side), symbols) not in {"number", "unknown"}
+                   for side in ("left", "right")):
+                yield node
+        for child in node.values():
+            yield from invalid_ordered_comparisons(child, symbols, family)
+    elif isinstance(node, list):
+        for child in node:
+            yield from invalid_ordered_comparisons(child, symbols, family)
+
+
+def _references_value(node):
+    if isinstance(node, Mapping):
+        return (node.get("kind") in {"state_ref", "context_ref"}
+                or any(_references_value(v) for v in node.values()))
+    return isinstance(node, list) and any(_references_value(v) for v in node)
+
+
+def _validate_replacement_comparison(node, symbols):
+    """A repair cannot replace a real source predicate by constants or a self-test."""
+    if node.get("kind") in {"and", "or"}:
+        for term in node["terms"]:
+            _validate_replacement_comparison(term, symbols)
+        return
+    left, right = node["left"], node["right"]
+    same_reference = (left.get("kind") in {"state_ref", "context_ref"}
+                      and right.get("kind") in {"state_ref", "context_ref"}
+                      and left.get("name") == right.get("name")
+                      and left.get("name") in symbols.declared_names)
+    if (left == right or same_reference
+            or not (_references_value(left) or _references_value(right))):
+        raise ValueError("STATE_GUARD_REPAIR_SOURCE_REQUIRED: " + repr(node))
+
+
 class OrderedGuardRepair:
-    def __init__(self, *, decide, requires_numeric, symbols, context, charge, family, schema, validate_expr):
+    def __init__(self, *, decide, requires_numeric, symbols, context, charge, family, schema,
+                 comparison_schemas, validate_expr):
         self.decide = decide
         self.requires_numeric = requires_numeric
         self.symbols = symbols
@@ -40,14 +105,12 @@ class OrderedGuardRepair:
         self.schema = schema
         self.family = family
         self.validate_expr = validate_expr
+        self.comparison_schemas = comparison_schemas
 
     def repair_operand(self, node, side):
         operand = node[side]
         if self.family(operand, self.symbols) in {"number", "unknown"}:
             return
-        name = operand.get("name") if isinstance(operand, Mapping) else None
-        if name in self.symbols.declared_names and self.requires_numeric(self.symbols.variables[name]):
-            raise ValueError("STATE_GUARD_NONNUMERIC_ORDERING: repair declared numeric state " + str(name))
         if self.charge is not None:
             self.charge()
         repaired = self.decide(
@@ -67,19 +130,73 @@ class OrderedGuardRepair:
             raise ValueError("STATE_GUARD_NUMERIC_OPERAND_REPAIR_FAILED: " + repr(candidate))
         self.validate_expr(candidate, symbols=self.symbols)
         node[side] = candidate
+        _validate_replacement_comparison(node, self.symbols)
 
-    def walk(self, node):
+    def repair_comparison(self, node, *, allow_compound):
+        # There is no valid numeric source to preserve. A two-sided operand
+        # repair changes the meaning while retaining an unsupported operator.
+        # Regenerate just the failed relation, not the enclosing valid guard.
+        branches = deepcopy(self.comparison_schemas)
+        if allow_compound:
+            branches.append({"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["and", "or"]},
+                "terms": {"type": "array", "minItems": 1,
+                          "items": {"oneOf": deepcopy(self.comparison_schemas)},
+                          "x-mmm-token-budgeted-array": True}},
+                "required": ["kind", "terms"], "additionalProperties": False})
+        schema = {"type": "object", "properties": {
+            "expression": {"oneOf": branches}},
+            "required": ["expression"], "additionalProperties": False}
+        if self.charge is not None:
+            self.charge()
+        repaired = self.decide(
+            current={**self.context, "rejected_comparison": deepcopy(node)},
+            schema=schema,
+            instruction=("The rejected operator and operands do not form a valid numeric source relation. "
+                         "Reconstruct the actual eligibility comparison from the original requirement "
+                         "and fixed trigger. Choose a compatible operator and real state or event inputs. "
+                         "Do not retain an invalid operator, invent inputs, compare constants, or remove "
+                         "any real eligibility condition. Preserve all other accepted predicates."),
+            description="Reconstruct one invalid typed comparison.")
+        Draft202012Validator(schema).validate(repaired)
+        replacement = repaired["expression"]
+        self.validate_expr(replacement, symbols=self.symbols)
+        from .structured_state_runtime import _validate_state_comparisons
+        _validate_state_comparisons(replacement, self.symbols)
+        _validate_replacement_comparison(replacement, self.symbols)
+        return replacement
+
+    def walk(self, node, *, root=True):
         if not isinstance(node, Mapping):
-            return
+            return deepcopy(node)
         if node.get("kind") == "compare":
             if node.get("left") == node.get("right"):
                 raise ValueError("STATE_GUARD_TAUTOLOGY: comparison operands are identical")
-            if node.get("op") in _ORDERED:
-                self.repair_operand(node, "left")
-                self.repair_operand(node, "right")
-        for child in node.values():
-            if isinstance(child, Mapping):
-                self.walk(child)
-            elif isinstance(child, list):
-                for item in child:
-                    self.walk(item)
+            result = deepcopy(node)
+            if node.get("op") not in _ORDERED:
+                return result
+            bad = [side for side in ("left", "right")
+                   if self.family(node[side], self.symbols) not in {"number", "unknown"}]
+            if not bad:
+                return result
+            for side in bad:
+                name = node[side].get("name")
+                if (name in self.symbols.variables
+                        and self.requires_numeric(self.symbols.variables[name])):
+                    raise ValueError("STATE_GUARD_NONNUMERIC_ORDERING: repair declared numeric state " + str(name))
+            if len(bad) == 1:
+                other = "right" if bad[0] == "left" else "left"
+                if _references_value(node[other]):
+                    self.repair_operand(result, bad[0])
+                    return result
+            return self.repair_comparison(node, allow_compound=root)
+        if node.get("kind") in {"and", "or"}:
+            terms = node["terms"]
+            if root and len(terms) == 1 and list(invalid_ordered_comparisons(
+                    terms[0], self.symbols, self.family)):
+                # A unary logical wrapper adds no independent predicate.
+                # Allow its sole damaged comparison to recover the complete guard.
+                return self.walk(terms[0], root=True)
+            return {**deepcopy(node), "terms": [self.walk(term, root=False)
+                                                for term in terms]}
+        return deepcopy(node)
