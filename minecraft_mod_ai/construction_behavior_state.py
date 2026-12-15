@@ -28,10 +28,10 @@ from .typed_host_generation_contract import (
 from .typed_platform_ir import validate_platform_modules
 
 
-def _identifier_parts(value):
-    """Compare identifier spellings; never infer two gameplay concepts are synonyms."""
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(value))
-    return tuple(re.findall(r"[^\W_]+", spaced.casefold()))
+from .scoped_behavior_identity import (
+    allocate_qualified_name, conflicting_fields, field_parts as _identifier_parts,
+    scoped_state_name, storage_name_matches,
+)
 
 
 def _explicit_state_identity(reference):
@@ -65,9 +65,12 @@ def _canonical_targets(reference, variables):
         name = _identifier_parts(row["name"])
         owner = _identifier_parts(row.get("owner", ""))
         if qualified:
-            if row.get("owner") == qualified[0] and name == _identifier_parts(qualified[1]):
+            if row.get("owner") == qualified[0] and (
+                    name == _identifier_parts(qualified[1])
+                    or row["name"] == scoped_state_name(*qualified)):
                 matches.add(row["name"])
-        elif parts == name or (owner and parts == owner + name):
+        elif (parts == name or (owner and parts == owner + name)
+              or (row.get("owner") and row["name"] == scoped_state_name(row["owner"], reference))):
             matches.add(row["name"])
     return tuple(sorted(matches))
 
@@ -204,13 +207,14 @@ def _validate_replayed_binding(reference, binding, variables):
         if not _valid_state_owner(row.get("owner")):
             raise ValueError("BEHAVIOR_STATE_OWNER_CONTROL_LABEL: " + reference)
         qualified = _explicit_state_identity(reference)
-        if qualified is not None and (row.get("owner"), row.get("name")) != qualified:
+        if qualified is not None and (row.get("owner") != qualified[0]
+                or not storage_name_matches(row["name"], *qualified)):
             raise ValueError("BEHAVIOR_STATE_QUALIFIED_OWNER_DRIFT: " + reference)
         placeholder = _legacy_scope_placeholder(reference)
         if placeholder is not None:
             from .structured_state_runtime import CALLBACK_STATE_SCOPE_CHOICES
             if (row.get("owner") not in CALLBACK_STATE_SCOPE_CHOICES
-                    or row.get("name") != placeholder
+                    or not storage_name_matches(row["name"], row["owner"], placeholder)
                     or _native_scoped_field(row["owner"], placeholder)):
                 raise ValueError("BEHAVIOR_STATE_PLACEHOLDER_OWNER_DRIFT: " + reference)
     elif kind == "registry_collection":
@@ -277,10 +281,10 @@ def _choose_verified_owner(router, schema, context, row, variables):
     )
 
 
-def _declare_missing_scalar(router, name, context, variables):
+def _declare_missing_scalar(router, name, context, variables, *, conflicts=()):
     """Compile one host-owned scalar declaration from verified field decisions."""
     qualified = _explicit_state_identity(name)
-    target_name = (qualified[1] if qualified is not None else
+    target_name = (allocate_qualified_name(qualified, variables, conflicts) if qualified is not None else
                    name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
                    else "state_" + hashlib.sha256(name.encode()).hexdigest()[:20])
     if target_name in {row["name"] for row in variables}:
@@ -314,7 +318,7 @@ def _declare_missing_scalar(router, name, context, variables):
     return row
 
 
-def _resolve_unbound_state(router, name, uses, context, variables):
+def _resolve_unbound_state(router, name, uses, context, variables, *, conflicts=()):
     placeholder = _legacy_scope_placeholder(name)
     if placeholder is not None and any(use["access"] == "state_writes" for use in uses):
         # The old planner explicitly reserved this spelling for NEW mod-owned
@@ -332,7 +336,7 @@ def _resolve_unbound_state(router, name, uses, context, variables):
         })
         if _native_scoped_field(owner, placeholder):
             raise ValueError("BEHAVIOR_STATE_PLACEHOLDER_NATIVE_COLLISION: " + name)
-        row = _declare_missing_scalar(router, owner + "." + placeholder, context, variables)
+        row = _declare_missing_scalar(router, owner + "." + placeholder, context, variables, conflicts=conflicts)
         return {"original_name": name, "binding": "new_scalar_state",
                 "state_name": row["name"], "variable": row,
                 "semantic_status": "model_authored_unverified"}
@@ -352,7 +356,7 @@ def _resolve_unbound_state(router, name, uses, context, variables):
         # Qualified writer names are the planner's explicit declaration of a
         # new mod-owned field. The native identity test above already excluded
         # known Minecraft fields. A free-text observation cannot supply storage.
-        row = _declare_missing_scalar(router, name, context, variables)
+        row = _declare_missing_scalar(router, name, context, variables, conflicts=conflicts)
         return {"original_name": name, "binding": "new_scalar_state",
                 "state_name": row["name"], "variable": row,
                 "semantic_status": "model_authored_unverified"}
@@ -367,11 +371,11 @@ def _resolve_unbound_state(router, name, uses, context, variables):
     else:
         # The reference is semantic data, not necessarily an identifier. Keep
         # it in the binding record while the host fixes one legal stable name.
-        row = _declare_missing_scalar(router, name, context, variables)
+        row = _declare_missing_scalar(router, name, context, variables, conflicts=conflicts)
         result.update(state_name=row["name"], variable=row)
     return result
 
-def _binding(router, name, uses, variables):
+def _binding(router, name, uses, variables, *, conflicts=()):
     # Exact canonical ownership is decided by the host, not the model.
     context = {"original_state_reference": name, "required_uses": uses}
     targets = _canonical_targets(name, variables)
@@ -381,7 +385,7 @@ def _binding(router, name, uses, variables):
         return {"original_name": name, "binding": "canonical_state",
                 "state_name": targets[0],
                 "semantic_status": "host_verified_identifier_match"}
-    return _resolve_unbound_state(router, name, uses, context, variables)
+    return _resolve_unbound_state(router, name, uses, context, variables, conflicts=conflicts)
 
 
 def _rebind_state_stores(plan, sections):
@@ -581,6 +585,54 @@ def _restore_declared_runtime_aliases(scope, variables):
     return changed
 
 
+def _reconcile_scoped_drafts(router, scope, sections, variables):
+    """Admit a common logical owner only before allocating provisional state."""
+    from .scoped_behavior_identity import (
+        KEY, apply_decision, conflict_groups, decision_schema, replay_decisions, validate_decision,
+    )
+    from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
+    from .construction_journal import JournaledConstructionRouter
+
+    changed = replay_decisions(scope, sections, _explicit_state_identity)
+    groups = conflict_groups(
+        scope, sections, variables, identity=_explicit_state_identity,
+        canonical_targets=_canonical_targets, native_reference=_runtime_owned_state_reference)
+    groups = {key: value for key, value in groups.items() if key not in scope.get(KEY, {})}
+    if not groups:
+        return changed
+    checkpoint = BehaviorPlanningCheckpoint(scope, router)
+    decision_router = router.router if isinstance(router, JournaledConstructionRouter) else router
+    with checkpoint.claim():
+        for key, group in groups.items():
+            identity = _digest({"schema": "mmm/scoped-field-resolution-v1", "group": group})
+            path = checkpoint.root / "scope-field-decisions" / (identity + ".json") if checkpoint.enabled else None
+            cached = _read_checkpoint(path, identity) if path is not None else {}
+            schema = decision_schema(group)
+            if cached:
+                answer = json.loads(cached["decision"])
+            else:
+                answer = decision_router.generate_structured_data(
+                    "planner", [
+                        {"role": "system", "content": (
+                            "Resolve the ownership of the listed provisional state accesses using the "
+                            "exact original requirement and approved source records. Equal names alone "
+                            "are not evidence of identity. Select share:<reference> only if every "
+                            "listed access refers to one logical value and the chosen owner is "
+                            "supported by the selected source witness. Select distinct when the "
+                            "source defines independent values on the different scopes. If the "
+                            "source does not establish either, select source_required. Never change "
+                            "the action, value type, effects or an already-declared variable.")},
+                        {"role": "user", "content": json.dumps(group, ensure_ascii=False)},
+                    ], data_name="resolve_scoped_state_identity", parameters=schema)
+            validate_decision(group, answer)
+            if path is not None and not cached:
+                _save_checkpoint(path, identity, {"decision": json.dumps(answer, sort_keys=True)})
+            apply_decision(scope, group, answer)
+            scope.setdefault(KEY, {})[key] = {"group": group, "decision": answer}
+            changed = True
+    return changed
+
+
 def reconcile_behavior_state(router, plan):
     """Return a resolved plan; never mutate the saved user design in place.
 
@@ -630,6 +682,7 @@ def reconcile_behavior_state(router, plan):
     # the audited binding before the no-unresolved-state fast return. Never
     # guess a canonical owner solely from a similar native observation name.
     restored_canonical = _restore_declared_runtime_aliases(scope, variables)
+    scoped_drafts_changed = _reconcile_scoped_drafts(router, scope, sections, variables)
     saved_bindings = scope.get("behavior_state_bindings", {})
     for behavior in behaviors:
         for field, runtime_field in (("state_reads", "runtime_state_reads"),
@@ -660,11 +713,12 @@ def reconcile_behavior_state(router, plan):
                         "effects": behavior["effects"], "source_quote": behavior["source_quote"],
                     })
     if not uses:
-        return replace(plan, request_scope=scope) if restored_canonical else plan
+        return replace(plan, request_scope=scope) if restored_canonical or scoped_drafts_changed else plan
+    conflicts = conflicting_fields(uses, _explicit_state_identity)
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     checkpoint = BehaviorPlanningCheckpoint(scope, router)
-    identity = _digest({"schema": "mmm/behavior-state-bindings-v9",
+    identity = _digest({"schema": "mmm/behavior-state-bindings-v10",
                         "variables": variables, "behaviors": behaviors})
     path = (checkpoint.root / "state-bindings" / (identity + ".json")
             if checkpoint.enabled else None)
@@ -692,7 +746,7 @@ def reconcile_behavior_state(router, plan):
                 raise ValueError("BEHAVIOR_STATE_CHECKPOINT_BINDING_DRIFT: " + name)
             newly_generated = binding is None
             if newly_generated:
-                binding = _binding(decision_router, name, uses[name], variables)
+                binding = _binding(decision_router, name, uses[name], variables, conflicts=conflicts)
             # The durable checkpoint is a publication boundary. Previously
             # _save_checkpoint ran BEFORE validation, permanently caching a
             # bad owner/binding or an incompatible state default.
