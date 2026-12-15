@@ -124,6 +124,7 @@ def invalidate_behavior_projection(plan):
     for key in (
         "approved_worksheet_occurrences", "approved_state_access_contract",
         "behavior_requirements", "behavior_state_bindings", "source_ui_behavior_plan",
+        "source_opening_stage_projections",
         "behavior_source_remainders", "behavior_owned_source_remainders",
         "behavior_state_scope_joins", "behavior_source_reauthoring",
         "behavior_execution_owners", "block_instance_sampling",

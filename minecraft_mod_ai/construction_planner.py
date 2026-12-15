@@ -237,6 +237,7 @@ def bind_worksheet_occurrence_contracts(plan):
                     "native_inventory_transaction_contracts",
                     "clock_behavior_delegations", "clock_consumer_projections", "autonomous_native_partitions",
                     "source_operation_graph_decisions", "ordered_behavior_sequence_owners",
+                    "source_opening_stage_projections",
                     "cross_scope_dataflow_decisions",
                     "cross_scope_dataflow_owners", "callback_state_owner_rebindings"):
             updated.pop(key, None)
