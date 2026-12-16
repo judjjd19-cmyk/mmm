@@ -530,19 +530,8 @@ def _selected_action_arguments(record):
 
 
 def _received_selection_fields(record):
-    from .source_open_submit_clauses import client_receive_operands
-    receipt = record.get("source_interaction_partition") or {}
-    if receipt.get("part") != "submit":
-        return []
-    operands = client_receive_operands(receipt.get("submission"))
-    # The exact outbound-list partition establishes a registry ID port;
-    # its type is not another model-authored choice.
-    from .source_open_submit_clauses import nominal_selection_operand
-    nominal = nominal_selection_operand(receipt.get("submission"))
-    if nominal and receipt.get("input") == nominal:
-        from .source_interaction_partition import validate_partition_rows
-        validate_partition_rows([record], require_pair=False)
-        operands = [{"name": nominal, "collection": False}]
+    from .source_interaction_partition import submission_operands
+    operands = submission_operands(record)
     result = []
     for operand in operands:
         name = operand["name"]

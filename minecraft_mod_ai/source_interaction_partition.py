@@ -259,3 +259,23 @@ def partition_interactions(router, sections, identifiers, *, budget=None, exact_
     validate_partition_rows(output)
     result["resources_and_ui"]["specification"]["interactions"] = output
     return result
+
+
+def submission_operands(record):
+    from .source_open_submit_clauses import client_receive_operands
+    receipt = record.get("source_interaction_partition") or {}
+    if receipt.get("part") != "submit":
+        return []
+    operands = client_receive_operands(receipt.get("submission"))
+    # The exact outbound-list partition establishes a registry ID port;
+    # its type is not another model-authored choice.
+    from .source_open_submit_clauses import nominal_selection_operand
+    nominal = nominal_selection_operand(receipt.get("submission"))
+    if (not nominal and receipt.get("input") and not operands
+            and str(receipt.get("submission")).endswith(("ServerMessage", "ServerPacket"))):
+        original = json.loads(receipt["original_json"])
+        nominal = (effect_partition(original, occurrence_family) or {}).get("selection_operand")
+    if nominal and receipt.get("input") == nominal:
+        validate_partition_rows([record], require_pair=False)
+        operands = [{"name": nominal, "collection": False}]
+    return operands

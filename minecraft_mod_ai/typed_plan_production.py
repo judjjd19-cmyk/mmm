@@ -1312,13 +1312,13 @@ def validate_typed_plan_generation_contract(
     from .source_ui_actions_java import render_source_ui_action_files
     files.update(render_source_ui_action_files(
         raw_plan, package=package_name, minecraft_version=config.get("minecraft_version", ""),
+        sections=config.get("typed_plan_structured_sections", {}),
         server_transport=str(config.get("minecraft_version") or "") == "26.2"))
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):
         from .typed_action_java import render_action_dispatch_java
-        from .source_action_open_transport import partitioned_action_bindings
-        physical = [row["action_id"] for row in partitioned_action_bindings(
-            raw_plan, config.get("typed_plan_structured_sections", {})) if row["physical_target"]]
+        from .source_ui_actions_java import _physical_actions
+        physical = sorted(_physical_actions(raw_plan, config.get("typed_plan_structured_sections"), True))
         files[f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"] = (
             render_action_dispatch_java(raw_plan, package=package_name, physical_open_actions=physical,
                                         server_transport=True))
@@ -1536,15 +1536,15 @@ def generate_typed_plan_module(
     files.update(materialize_source_ui_action_files(
         raw_plan, root=root, package=package_name,
         minecraft_version=config.get("minecraft_version", ""), assert_owned=_assert_host_owned_or_absent,
+        sections=config.get("typed_plan_structured_sections", {}),
         server_transport=str(config.get("minecraft_version") or "") == "26.2"))
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):
         from .typed_action_java import render_action_dispatch_java
         action_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredActions.java"
         _assert_host_owned_or_absent(root, action_path, marker="// MMM:TYPED_ACTION_DISPATCH_OWNER")
-        from .source_action_open_transport import partitioned_action_bindings
-        physical = [row["action_id"] for row in partitioned_action_bindings(
-            raw_plan, config.get("typed_plan_structured_sections", {})) if row["physical_target"]]
+        from .source_ui_actions_java import _physical_actions
+        physical = sorted(_physical_actions(raw_plan, config.get("typed_plan_structured_sections"), True))
         files[action_path] = render_action_dispatch_java(
             raw_plan, package=package_name, physical_open_actions=physical, server_transport=True)
         from .typed_action_transport import render_action_transport_java

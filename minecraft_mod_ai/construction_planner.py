@@ -155,9 +155,13 @@ def _worksheet_state_authority(plan):
     sections = plan.structured_sections
     variables = sections.get("state_model", {}).get("specification", {}).get("variables", ())
     clocks = plan.request_scope.get("clock_owned_state_policies", {})
-    resources = sections.get("resources_and_ui", {}).get("specification", {}).get("data_resources", ())
+    from .runtime_registry_tags import registered_tag_ports
+    spec = sections.get("resources_and_ui", {}).get("specification", {})
+    resources = spec.get("data_resources", ())
+    ports = registered_tag_ports(spec)
     return {
         "schema": "mmm/behavior-state-access-v1",
+        "registered_item_indexes": ports,
         "supported_owner_scopes": list(CALLBACK_STATE_SCOPE_CHOICES),
         "variables": [{**{key: row[key] for key in ("name", "owner", "type", "domain",
                                                  "source_requirement_id") if key in row},
@@ -273,7 +277,12 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
         "The concrete interaction trigger and effect or lifecycle boundary "
         "determine semantics; a coarse integration event label is not authority "
         "to introduce an unrelated event. Retain complete guards and effects. "
+        "For a worksheet screen opening followed by a separate submission, copy each "
+        "trigger exactly. Only the submission can execute the submitted transaction. "
+        "Do not emit setup of that same event listener as a separate gameplay action. "
         "For each state_reads/state_writes entry use exactly one atomic value. "
+        "For a matching registered_item_indexes lookup use the same requirement's "
+        "exact source_name in state_reads only. Registration belongs to the host. "
         "For an existing mod-owned variable use its exact approved name, or "
         "owner.name from approved_state_access_contract; use the same identifier "
         "in all readers and writers. For a genuinely new mod-owned field with a real "
