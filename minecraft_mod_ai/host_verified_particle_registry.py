@@ -28,7 +28,7 @@ def _descriptor(type_name):
     return "L" + type_name.replace(".", "/") + ";"
 
 
-def _target_record(symbols, key, *, owner, kind, name):
+def _target_record(symbols, key, *, owner, kind, name, visibility=1):
     row = symbols.get(key)
     if not isinstance(row, Mapping):
         return None
@@ -38,7 +38,7 @@ def _target_record(symbols, key, *, owner, kind, name):
             or not row.get("source_hash") or not row.get("source_path")
             or row.get("namespace") != "OFFICIAL"
             or str(row.get("side") or "").upper() not in {"COMMON", "BOTH"}
-            or not int(row.get("access") or 0) & 1):
+            or not int(row.get("access") or 0) & visibility):
         return None
     return row
 

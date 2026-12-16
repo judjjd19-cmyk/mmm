@@ -11,7 +11,8 @@ import json
 import re
 from collections.abc import Mapping
 
-from .host_verified_particle_registry import _class, _field, _target_record
+from .host_registry_contract import _member
+from .host_verified_particle_registry import _class, _field
 
 _LEAF = "minecraft/network_payload/registration"
 _REGISTRY = "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry"
@@ -50,20 +51,6 @@ _DIRECTION = {
     "clientbound": "clientbound", "server_to_client": "clientbound",
     "server-to-client": "clientbound", "s2c": "clientbound",
 }
-
-
-def _member(symbols, owner, name, parameters, returns, *, static=False, constructor=False):
-    kind = "CONSTRUCTOR" if constructor else "METHOD"
-    prefix = owner + "#" + name + "("
-    for key in symbols:
-        if not key.startswith(prefix):
-            continue
-        row = _target_record(symbols, key, owner=owner, kind=kind, name=name)
-        if (row is not None and tuple(row.get("parameters", ())) == tuple(parameters)
-                and row.get("return_type") in returns and not row.get("throws")
-                and bool(int(row.get("access") or 0) & 8) == static):
-            return row
-    return None
 
 
 def _require_member(symbols, owner, name, parameters, returns, **kwargs):
@@ -141,10 +128,13 @@ def _semantic_fields(router, config, source, codecs):
         if (not isinstance(obligations, list) or not obligations
                 or any(not isinstance(x, str) or not x.strip() for x in obligations)):
             raise ValueError("HOST_NETWORK_PAYLOAD_SOURCE_REQUIRED")
-        from .fixed_template_generation import generate_fixed_planner_value
-        from .model_output_atomicity_contract import effective_structured_output_token_ceiling
-        from .token_budgeted_text import token_budgeted_array
         from jsonschema import Draft202012Validator
+
+        from .fixed_template_generation import generate_fixed_planner_value
+        from .model_output_atomicity_contract import (
+            effective_structured_output_token_ceiling,
+        )
+        from .token_budgeted_text import token_budgeted_array
         schema = {
             "type": "object", "additionalProperties": False,
             "required": ["mode", "fields"],
