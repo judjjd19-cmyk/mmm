@@ -445,26 +445,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec = dict(spec)
         effective_spec["requirement"] = requirement
         try:
-            # Structural particle registration has a complete host-owned ABI.
-            # Never resume a model-authored candidate for this owner: an old
-            # compilable throw-only class is not a producer of a particle type.
-            from .host_verified_particle_registry import verified_particle_registry_source
-            particle_source = verified_particle_registry_source(
-                effective_spec, contract, context.get("symbols") or {},
-                package=package, name=name, behaviors=behavior_rows,
-            )
-            from .host_verified_network_payload import verified_network_payload_source
-            network_source = verified_network_payload_source(
-                router, spec, contract, context.get("symbols") or {},
-                package=package, name=name, behaviors=behavior_rows,
-            )
-            from .host_verified_data_component import verified_data_component_source
-            component_source = verified_data_component_source(
-                effective_spec, contract, context.get("symbols") or {},
-                package=package, name=name, behaviors=behavior_rows,
-            )
-            structural_source = next((value for value in (
-                particle_source, network_source, component_source) if value is not None), None)
+            # A stale model candidate can compile while omitting the registration.
+            registration_kind, structural_source = _structural_source(
+                router, spec, effective_spec, contract, context.get("symbols") or {},
+                package=package, name=name, behaviors=behavior_rows)
             pending = (None if structural_source is not None else
                        (_read_checkpoint(candidate, candidate_identity)
                         or _read_checkpoint(legacy_candidate, identifier)))
@@ -631,11 +615,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     if structural_source is not None:
                         # Structural ABI code must not be replaced by a model
                         # repair that compiles but omits the actual producer.
-                        kind = ("HOST_PARTICLE_REGISTRY" if particle_source is not None
-                                else "HOST_DATA_COMPONENT" if component_source is not None
-                                else "HOST_NETWORK_PAYLOAD")
                         raise HostJavaConstructionError(
-                            kind + "_COMPILATION_FAILED: "
+                            registration_kind + "_COMPILATION_FAILED: "
                             + str(compiler_error)) from compiler_error
                     # A rejected rule has no incremental operation graph to
                     # repair. Rebuild its original owned behavior work using
@@ -948,3 +929,18 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             "source_sync_plans": context.get("incremental_state", {}).get("source_sync_callback_plans", {}),
             "original_requirement": str(spec.get("requirement") or ""),
             "attempt": attempt + 1}
+
+
+def _structural_source(router, spec, effective_spec, contract, symbols, **options):
+    from .host_verified_data_component import verified_data_component_source
+    from .host_verified_effect_registry import verified_effect_registry_source
+    from .host_verified_network_payload import verified_network_payload_source
+    from .host_verified_particle_registry import verified_particle_registry_source
+
+    for kind, render in (("HOST_PARTICLE_REGISTRY", verified_particle_registry_source),
+                         ("HOST_DATA_COMPONENT", verified_data_component_source),
+                         ("HOST_EFFECT_REGISTRY", verified_effect_registry_source)):
+        source = render(effective_spec, contract, symbols, **options)
+        if source is not None:
+            return kind, source
+    return "HOST_NETWORK_PAYLOAD", verified_network_payload_source(router, spec, contract, symbols, **options)
