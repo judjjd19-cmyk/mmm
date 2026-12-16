@@ -18,6 +18,36 @@ def _port_roles(schema):
     return {key: {"inputs": ["consumed_item"] * count, "output": "produced_item"}
             for key, count in counts.items()}
 
+def _source_contract_answer(messages, schema, recipes, witnesses, calls=None):
+    """Drive the real new contract from independently declared fixture witnesses."""
+    import json
+    from jsonschema import Draft202012Validator
+
+    fields = schema["properties"]
+    context = json.loads(messages[-1]["content"])
+    if "units" in fields:
+        units = [{"source_ref": ref, "clause": clause, "result_quote": result,
+                  "input_occurrences": inputs} for ref, clause, result, inputs in witnesses]
+        assert all(unit["clause"] in context["source_texts"][unit["source_ref"]] for unit in units)
+        response = {"units": units}
+        if calls is not None:
+            calls.append(schema)
+    elif "coverage" in fields:
+        assert len(context["units"]) == len(recipes)
+        response = {"coverage": "complete", **{key: "exact" for key in fields if key != "coverage"}}
+    elif "u0" in fields:
+        response = {}
+        for index, (recipe, witness) in enumerate(zip(recipes, witnesses, strict=True)):
+            key = "u" + str(index)
+            inputs = dict(zip(witness[3], recipe["ingredients"], strict=True))
+            response[key] = {**{k: recipe[k] for k in ("execution_owner", "kind", "result", "runtime_details")},
+                             "inputs": {"i" + str(i): item for i, item in enumerate(inputs.values())}}
+    else:
+        return None
+    Draft202012Validator(schema).validate(response)
+    return response
+
+
 from minecraft_mod_ai.authored_content_contract import (
     CONTENT_CONCERN_MINIMUM_ENTITY_COUNT,
 )
@@ -287,11 +317,10 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
         if "resource_role" in schema["properties"]:
             # Host-owned material admission precedes recipe inference.
             return {"resource_role": "material_transfer"}
-        roles = _port_roles(schema["properties"])
-        if roles is not None:
-            return roles
-        if "recipes" in schema["properties"]:
-            return {"recipes": [_recipe("ingot", ["ore"])]}
+        answer = _source_contract_answer(messages, schema, [_recipe("ingot", ["ore"])],
+            [("resource.purpose", "Forge ore into ingot.", "ingot", ["ore"])])
+        if answer is not None:
+            return answer
         assert set(schema["properties"]["kind"]["enum"]) == {
             "none", "crafting_recipe", "smelting_recipe",
             "recipe_collection", "recipe_components", "runtime_conversion",
@@ -309,7 +338,7 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
         progress[key] = value
 
     row = {
-        "kind": "registry", "purpose": "A concrete recipe definition",
+        "kind": "registry", "purpose": "Forge ore into ingot.",
         "owner": "forged_alloy", "source_requirement_id": "req-one",
     }
     selected = _materialize_authored_resource_definitions(
@@ -323,9 +352,8 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     assert entities[selected[0]]["kind"] == "crafting_recipe"
     assert entities[selected[0]]["source_resource_record_index"] == 0
     assert len(evidence) == 1
-    # Every model decision is checkpointed under its own identity: material
-    # admission, port roles, the typed kind and the concrete recipe rows.
-    assert len(progress) == 4
+    # Typed kind, material ownership and the complete admitted source contract.
+    assert len(progress) == 3
     # The original evidence and output are bound to one checkpoint. A re-run
     # never reclassifies from fresh prose or model randomness.
     replay = _materialize_authored_resource_definitions(
@@ -487,17 +515,15 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
     def author(_router, role, messages, **kwargs):
         if "resource_role" in kwargs["response_schema"]["properties"]:
             return {"resource_role": "material_transfer"}
-        roles = _port_roles(kwargs["response_schema"]["properties"])
-        if roles is not None:
-            return roles
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
-        calls.append(kwargs["response_schema"])
-        return {"recipes": [_recipe("baked_apple", ["raw_apple"], "smelting_recipe")]}
+        return _source_contract_answer(messages, kwargs["response_schema"],
+            [_recipe("baked_apple", ["raw_apple"], "smelting_recipe")],
+            [("resource.purpose", "Smelt raw apple into baked apple.", "baked apple", ["raw apple"])], calls)
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     original = {"raw_apple": _primary("item", "raw_apple"),
                 "baked_apple": _primary("item", "baked_apple")}
-    row = {"kind": "registry", "purpose": "A source-owned group of recipes",
+    row = {"kind": "registry", "purpose": "Smelt raw apple into baked apple.",
            "owner": "kitchen", "source_requirement_id": "cooking-feature"}
     owned = [{"requirement_id": "cooking-feature",
               "requirement": "Cook fruit into the corresponding meals."}]
@@ -562,15 +588,13 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     def choose(_router, role, messages, **kwargs):
         if "resource_role" in kwargs["response_schema"]["properties"]:
             return {"resource_role": "material_transfer"}
-        roles = _port_roles(kwargs["response_schema"]["properties"])
-        if roles is not None:
-            return roles
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
-        return {"recipes": [
+        return _source_contract_answer(messages, kwargs["response_schema"], [
             _recipe("baked_apple", ["raw_apple"], "smelting_recipe"),
             _recipe("baked_apple", ["raw_apple", "raw_apple"]),
-        ]}
+        ], [("resource.purpose", "Smelt raw apple into baked apple.", "baked apple", ["raw apple"]),
+            ("resource.purpose", "Craft two raw apple into baked apple.", "baked apple", ["raw apple"] * 2)])
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
 
     relation_template = content_design_graph.run_record_template
@@ -623,7 +647,7 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         raise AssertionError(identifier)
     monkeypatch.setattr(content_design_graph, "run_record_template", records)
     prompt = "Cook fruit into baked meals."
-    source_rows = [{"kind": "registry", "purpose": "Collection of cooking recipes",
+    source_rows = [{"kind": "registry", "purpose": "Smelt raw apple into baked apple. Craft two raw apple into baked apple.",
                     "owner": "kitchen", "source_requirement_id": "cooking-feature"}]
     graph = content_design_graph.compile_content_graph(
         prompt, SimpleNamespace(generate_text=lambda *a, **kw: None),
@@ -743,16 +767,17 @@ def test_live_registry_conversion_does_not_publish_unguarded_native_recipe(monke
             return {"kind": "recipe_collection"}
         if "resource_role" in schema["properties"]:
             return {"resource_role": "material_transfer"}
-        if "0" in schema["properties"]:
-            return {"0": {"inputs": ["consumed_item"], "output": "produced_item"}}
-        variants = schema["properties"]["recipes"]["items"]["anyOf"]
-        owners = sorted({variant["properties"]["execution_owner"]["const"] for variant in variants})
-        assert owners == ["runtime_action"]
-        calls.append(owners)
-        return {"recipes": [_recipe("b_output", ["a_input"], owner="runtime_action")]}
+        if "u0" in schema["properties"] and "coverage" not in schema["properties"]:
+            owner = schema["properties"]["u0"]["properties"]["execution_owner"]["const"]
+            assert owner == "runtime_action"
+            calls.append([owner])
+        return _source_contract_answer(a[2], schema,
+            [_recipe("b_output", ["a_input"], owner="runtime_action", details="Requires machine energy")],
+            [("resource.purpose", "Convert a_input into b_output when the machine has energy.",
+              "b_output", ["a_input"])])
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     entities = {"a_input": _primary("item", "a_input"), "b_output": _primary("item","b_output")}
-    row = {"kind":"registry", "purpose":"conversion registry", "owner":"processor","source_requirement_id":"r"}
+    row = {"kind":"registry", "purpose":"Convert a_input into b_output when the machine has energy.", "owner":"processor","source_requirement_id":"r"}
     transfers = {}
     result = _materialize_authored_resource_definitions(
         entities, {"data_resources":[row], "resource_execution_behaviors":[
@@ -795,18 +820,17 @@ def test_resource_catalog_preserves_execution_evidence_from_actual_worksheet_sha
         context = json.loads(messages[-1]["content"])
         if "resource_role" in schema:
             return {"resource_role": "material_transfer"}
-        if "0" in schema:
-            return {"0": {"inputs": ["consumed_item"], "output": "produced_item"}}
-        assert context["source_execution_behaviors"] == rows
+        assert context.get("source", context)["source_execution_behaviors"] == rows
         if "kind" in schema:
-            # Even when the classifier selects a native family, runtime
-            # authority still comes from the original execution conditions.
+            # Runtime authority comes from the original execution conditions.
             return {"kind":"recipe_collection"}
-        variants = schema["recipes"]["items"]["anyOf"]
-        assert all(v["properties"]["execution_owner"]["const"] == "runtime_action" for v in variants)
-        assert {item["id"] for item in context["materialized_item_targets"]} == {"a_input", "b_output"}
-        calls.append(1)
-        return {"recipes": [_recipe("b_output", ["a_input"], owner="runtime_action")]}
+        if "u0" in schema and "coverage" not in schema:
+            assert schema["u0"]["properties"]["execution_owner"]["const"] == "runtime_action"
+            assert {item["id"] for item in context["source"]["materialized_item_targets"]} == {"a_input", "b_output"}
+            calls.append(1)
+        return _source_contract_answer(messages, kwargs["response_schema"],
+            [_recipe("b_output", ["a_input"], owner="runtime_action", details="Requires and spends machine energy")],
+            [("execution[0].record.server_action", action["server_action"], "output item", ["input item"])])
     monkeypatch.setattr(fixed_template_generation,"generate_fixed_template_value",author)
     transfers = {}
     created = _materialize_authored_resource_definitions(entities,constraints,

@@ -97,7 +97,7 @@ def test_full_source_compiler_stages_new_producer_dependencies(tmp_path, monkeyp
     context["java_classpath"] = ["/external-fixture"]
     staged = []
     def compiler(candidate, *, context, target_path, filename, source_context):
-        staged.extend(str(row[0]) for row in _discover_closure(
+        staged.extend(Path(row[0]).as_posix() for row in _discover_closure(
             candidate, root=tmp_path, target=Path(target_path), source_context=source_context))
     monkeypatch.setattr("minecraft_mod_ai.construction_project_compile.verify_java_source_with_dependencies", compiler)
     _verify_full_source(source, spec, context, package="example", name="Feature")

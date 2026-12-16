@@ -15,9 +15,10 @@ from pathlib import Path
 KEY = "_runtime_material_admission"
 _SCHEMA = "mmm/runtime-material-admission-v1"
 _OWNERS = ("conversion_material_admission.py", "source_recipe_collection.py",
-           "recipe_item_identity.py", "conversion_dependencies.py",
+           "recipe_item_identity.py", "conversion_dependencies.py", "recipe_source_contract.py",
+           "host_port_schema.py",
            "content_design_graph.py", "runtime_data_record_views.py",
-           "runtime_material_contract.py")
+           "runtime_material_contract.py", "physical_owner_recovery.py")
 
 
 def _digest(value):
@@ -100,7 +101,7 @@ def stamp_authored_material_graph(design):
         design.pop(KEY, None)
 
 
-def needs_material_reauthoring(design):
+def _conversion_projection_stale(design):
     if not isinstance(design, Mapping):
         return False
     if (not design.get("_runtime_item_conversions") and not _native_recipe_nodes(design)
@@ -111,6 +112,11 @@ def needs_material_reauthoring(design):
     except (TypeError, ValueError, KeyError):
         return True
     return receipt != design.get(KEY)
+
+
+def needs_material_reauthoring(design):
+    from .physical_owner_recovery import needs_physical_reauthoring
+    return needs_physical_reauthoring(design) or _conversion_projection_stale(design)
 
 
 def invalidate_stale_material_projection(plan):

@@ -31,7 +31,7 @@ def context(tmp_path):
     relative = 'src/main/java/org/example/machine/MachineRegistry.java'
     f = tmp_path / relative
     f.parent.mkdir(parents=True)
-    f.write_text(mold())
+    f.write_bytes(mold().encode("utf-8"))
     return {'project_root': str(tmp_path), 'target': {'minecraft_version': '26.2'},
             'host_verified_prerequisite_api': [{'authority': 'materialized_prerequisite_declarations',
                 'path': relative, 'source_sha256': hashlib.sha256(f.read_bytes()).hexdigest()}]}

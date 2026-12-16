@@ -214,14 +214,7 @@ RESOURCES_AND_UI_OWNED_CONCERNS = frozenset({
 })
 
 
-def physical_instance_obligations(sections, requirement_ids):
-    """Project actual native block/clock endpoints from approved worksheets.
-
-    This is not a second discovery of every content kind. A feature that
-    combines native block actions and autonomous clock operations needs its
-    physical lifetime resolved separately from its inventory-item catalogue.
-    Vanilla-only interactions may return no NEW block.
-    """
+def _physical_occurrences(sections, requirement_ids):
     from .source_ui_actions import native_interactions
     from .compound_runtime_interactions import runtime_occurrence_family
     grouped = {}
@@ -230,25 +223,37 @@ def physical_instance_obligations(sections, requirement_ids):
         family = runtime_occurrence_family(row)
         if family in {"block_use", "block_attack", "block_break", "sampled_world_clock"}:
             grouped.setdefault(parent, {}).setdefault(family, []).append(row)
-    result = {}
-    for parent, groups in grouped.items():
-        if ("sampled_world_clock" not in groups
-                or not {"block_use", "block_attack", "block_break"}.intersection(groups)):
-            continue
-        related = []
-        for section, concerns in {
-            "persistence": ("stored_state", "load_behavior"),
-            "algorithm": ("steps", "branches", "atomic_mutations"),
-            "behavior_contract": ("entry_conditions", "outputs", "ordering_and_timing"),
-            "resources_and_ui": ("registries", "data_resources"),
-        }.items():
-            available = active_concern_records(sections, section)
-            for concern in concerns:
-                related.extend({"record_ref": f"{section}.{concern}[{i}]", "record": deepcopy(row)}
-                               for i, row in enumerate(available.get(concern, ()))
-                               if isinstance(row, Mapping) and row.get(SOURCE_REQUIREMENT) == parent)
-        result[parent] = {"occurrences": groups, "source_records": related}
+    # A typed server tick is distinct from a sampled clock transition.
+    for row in active_concern_records(sections, "integration").get("entry_points", ()):
+        parent = row.get(SOURCE_REQUIREMENT) if isinstance(row, Mapping) else None
+        if parent in grouped and row.get("trigger") == "server_tick":
+            grouped[parent].setdefault("server_tick", []).append(deepcopy(row))
+    return grouped
+
+
+def _physical_lifetime_records(sections, parent):
+    result = []
+    for section, concerns in {
+        "persistence": ("stored_state", "load_behavior"),
+        "algorithm": ("steps", "branches", "atomic_mutations"),
+        "behavior_contract": ("entry_conditions", "outputs", "ordering_and_timing"),
+        "resources_and_ui": ("registries", "data_resources", "assets"),
+    }.items():
+        available = active_concern_records(sections, section)
+        for concern in concerns:
+            result.extend({"record_ref": f"{section}.{concern}[{i}]", "record": deepcopy(row)}
+                          for i, row in enumerate(available.get(concern, ()))
+                          if isinstance(row, Mapping) and row.get(SOURCE_REQUIREMENT) == parent)
     return result
+
+
+def physical_instance_obligations(sections, requirement_ids):
+    """Join native block actions and recurring operations by exact feature owner."""
+    return {parent: {"occurrences": groups,
+                     "source_records": _physical_lifetime_records(sections, parent)}
+            for parent, groups in _physical_occurrences(sections, requirement_ids).items()
+            if {"sampled_world_clock", "server_tick"}.intersection(groups)
+            and {"block_use", "block_attack", "block_break"}.intersection(groups)}
 
 
 def content_request_catalog(

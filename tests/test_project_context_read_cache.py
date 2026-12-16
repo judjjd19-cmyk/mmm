@@ -75,7 +75,7 @@ def test_paginated_context_reads_large_source_once(
         + "// paginationTarget exact grounded evidence\n" * 420
         + "final class Large {}\n"
     )
-    source.write_text(original, encoding="utf-8")
+    source.write_bytes(original.encode("utf-8"))
     index = ProjectIndex(tmp_path)
     calls = _count_binary_source_opens(monkeypatch, source)
 
@@ -138,7 +138,7 @@ def test_cached_source_identity_detects_same_size_edit_with_restored_mtime(
     original = "package example; final class SameSize { int value = 1; }\n"
     changed = "package example; final class SameSize { int value = 2; }\n"
     assert len(original.encode("utf-8")) == len(changed.encode("utf-8"))
-    source.write_text(original, encoding="utf-8")
+    source.write_bytes(original.encode("utf-8"))
 
     index = ProjectIndex(tmp_path)
     first = index.select_page(query="SameSize", byte_budget=4096)
@@ -169,7 +169,7 @@ def test_paginated_source_detects_same_stat_metadata_collision(
     source.parent.mkdir(parents=True)
     original = "package example; final class Collision { int value = 1; }\n"
     changed = original.replace("value = 1", "value = 2")
-    source.write_text(original, encoding="utf-8")
+    source.write_bytes(original.encode("utf-8"))
     index = ProjectIndex(tmp_path)
     index.select_page(query="Collision", byte_budget=4096)
 

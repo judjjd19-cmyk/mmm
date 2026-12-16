@@ -178,6 +178,8 @@ def test_build_hot_path_is_incremental_and_skips_current_wrapper(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
+    for name in ("build", "_build_locked", "_ensure_gradle"):
+        monkeypatch.setattr(GradleRunner, name, getattr(GradleRunner, name))
     parallel.install(
         runner_module=runner_module,
         validation_module=validation,

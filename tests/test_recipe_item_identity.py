@@ -78,9 +78,10 @@ def test_recipe_producer_rewrites_ports_before_publication(monkeypatch):
     assert transfers["0"][0]["result"] == "meal"
     assert transfers["0"][0]["ingredients"] == ["minecraft:wheat", "minecraft:wheat"]
     assert "Baked wheat meal" in rows["meal"]["implementation_obligations"]
-    assert len(calls) == 4
+    # Initial roles and the changed final ports are separate admission gates.
+    assert len(calls) == 5
     assert sum("resource_role" in fields for fields in calls) == 1
-    assert sum("0" in fields for fields in calls) == 1
+    assert sum("0" in fields for fields in calls) == 2
     assert sum("recipes" in fields for fields in calls) == 1
     assert sum("bread" in fields for fields in calls) == 1
     first_calls = tuple(calls)

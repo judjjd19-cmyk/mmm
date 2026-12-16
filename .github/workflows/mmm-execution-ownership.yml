@@ -32,8 +32,11 @@ jobs:
       - name: Compile UI, source callbacks, state and persistence against real SDK
         run: |
           MMM_ACTION_COMPILE_CLASSPATH="$(cat "$RUNNER_TEMP/typed-action-sdk/classpath.txt")"
+          : "${MMM_ACTION_COMPILE_CLASSPATH:?Minecraft SDK classpath is empty}"
           export MMM_ACTION_COMPILE_CLASSPATH
           python -m pytest \
+            tests/test_host_verified_structural_registration.py \
+            tests/test_host_verified_data_component.py \
             tests/test_typed_ui_action_contract.py \
             tests/test_source_ui_actions_sdk.py \
             tests/test_host_action_occurrence.py \
@@ -57,6 +60,13 @@ jobs:
       - name: Test producer, hook, registration, context and repair contracts
         run: |
           python -m pytest -q \
+            tests/test_build_input_identity.py \
+            tests/test_physical_owner_recovery.py \
+            tests/test_scoped_behavior_identity.py \
+            tests/test_conversion_material_admission.py \
+            tests/test_recipe_item_identity.py \
+            tests/test_recipe_source_contract.py \
+            tests/test_construction_host_member_repair.py \
             tests/test_feature_source_work_graph.py \
             tests/test_source_owned_hook.py \
             tests/test_feature_registration_proof.py \

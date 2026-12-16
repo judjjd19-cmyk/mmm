@@ -12,6 +12,7 @@ import json
 
 from jsonschema import Draft202012Validator
 
+from .host_port_schema import closed_object as _object, material_item_ref as _item_ref
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
 
@@ -35,11 +36,6 @@ def _infer(router, source, rows, schema, instruction, purpose):
         ), response_schema=schema, enable_tools=False, description=purpose)
     Draft202012Validator(schema).validate(result)
     return result
-
-
-def _object(fields):
-    return {"type": "object", "properties": fields, "required": list(fields),
-            "additionalProperties": False}
 
 
 def _role_schema(rows):
@@ -79,16 +75,6 @@ def _roles(router, source, rows):
         "original source and execution behavior, not the proposed item kind "
         "alone. Classify every supplied position, including repetitions.",
         "Adjudicate physical material ports before registration")
-
-
-def _item_ref(source):
-    targets = [row["id"] for row in source["materialized_item_targets"]]
-    identifier = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{1,63}$", "maxLength": 64}
-    new = _object({"new_item_id": identifier, "role": token_budgeted_text()})
-    vanilla = token_budgeted_text(
-        {"type": "string", "pattern": r"^minecraft:[a-z0-9_./-]+$"}, allow_pattern=True)
-    return {"anyOf": [*([{"type": "string", "enum": targets}] if targets else []),
-                      vanilla, new]}
 
 
 def _repair(router, source, rows, decisions):

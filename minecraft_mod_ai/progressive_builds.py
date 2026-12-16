@@ -248,18 +248,25 @@ def _is_sha256_ref(value: object) -> bool:
     )
 
 
+def _artifact_relative_path(lexical: Path, lexical_root: Path, root: Path) -> Path:
+    """Accept the designated root's spelling or its resolved identity, not other aliases."""
+    anchor = lexical_root if lexical.is_relative_to(lexical_root) else root
+    try:
+        return lexical.relative_to(anchor)
+    except ValueError as exc:
+        raise ValueError("PROGRESSIVE_FILE_OUTSIDE_ALLOWED_DIRECTORY") from exc
+
+
 def _unaliased_file_within(raw: str | Path, directory: Path) -> Path:
     """Reject symlink hops, including inside the designated artifact directory.
 
     Calling resolve() before is_symlink() would silently erase evidence of a
     symlink into the same output tree. Reject path aliases before opening bytes.
     """
-    root = Path(directory).resolve()
+    lexical_root = Path(os.path.abspath(os.fspath(directory)))
+    root = lexical_root.resolve()
     lexical = Path(os.path.abspath(os.fspath(raw)))
-    try:
-        relative = lexical.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("PROGRESSIVE_FILE_OUTSIDE_ALLOWED_DIRECTORY") from exc
+    relative = _artifact_relative_path(lexical, lexical_root, root)
     if not relative.parts:
         raise ValueError("PROGRESSIVE_FILE_NOT_REGULAR")
     candidate = root

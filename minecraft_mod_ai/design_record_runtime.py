@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 
 from .bounded_record_template import run_bounded_record_template
 from .content_design_contract import relation_type_supported_for_content_pair
-from .content_relation_projection import relation_result_metadata
+from .content_relation_projection import relation_entities, relation_result_metadata
 from .content_domain_records import _normalize_content_domain_records
 from .fixed_template_generation import generate_fixed_template_value
 from .model_output_atomicity_contract import effective_structured_output_token_ceiling
@@ -1044,33 +1044,19 @@ def _propose_endpoint_relations(router, template, normalized, *, entities,
 def _run_relations(router, identifier, context, progress, checkpoint):
     template = load_record_template(identifier)
     normalized = task_context(template, context)
-    entity_ids = normalized.get("entity_ids")
-    if not isinstance(entity_ids, list):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_REQUIRED")
-    if len(entity_ids) != len(set(entity_ids)):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_IDS_DUPLICATE")
-
+    entity_ids, entity_kind_by_id, entity_by_id = relation_entities(normalized)
     relation_types = _relation_vocabulary()
-    raw_entities = normalized.get("entities")
-    if not isinstance(raw_entities, list):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITIES_REQUIRED")
-    entity_kind_by_id: dict[str, str] = {}
-    entity_by_id: dict[str, dict[str, Any]] = {}
-    for entity in raw_entities:
-        if not isinstance(entity, dict):
-            raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_INVALID")
-        entity_id = entity.get("entity_id")
-        kind = entity.get("kind")
-        if not isinstance(entity_id, str) or not isinstance(kind, str):
-            raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_INVALID")
-        if entity_id in entity_kind_by_id and entity_kind_by_id[entity_id] != kind:
-            raise TemplateBlocked(f"TEMPLATE_RELATION_ENTITY_KIND_CONFLICT: {entity_id}")
-        entity_kind_by_id[entity_id] = kind
-        entity_by_id[entity_id] = dict(entity)
-    if set(entity_ids) != set(entity_kind_by_id):
-        raise TemplateBlocked("TEMPLATE_RELATION_ENTITY_CONTEXT_MISMATCH")
-
     safe_checkpoint = serialized_callback(checkpoint)
+    from .content_relation_adjudication import (
+        add_block_entity_host_candidates, adjudicate_relation_graph, resolve_physical_relation_phase,
+    )
+    physical_resolution = resolve_physical_relation_phase(
+        router, template, normalized, entity_by_id, progress=progress, checkpoint=safe_checkpoint)
+    if normalized.get("physical_hosts_only"):
+        edges, contracts = physical_resolution
+        normalized["_physical_host_contracts"] = contracts
+        normalized["_relation_candidates"] = add_block_entity_host_candidates([], entity_by_id)
+        return edges, normalized
     resource_records, resource_sources = _resource_source_relations(
         router,
         template,
@@ -1230,9 +1216,6 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         for record in pair_records:
             key = (record["relation_type"], record["source_id"], record["target_id"])
             candidates.setdefault(key, record)
-    from .content_relation_adjudication import (
-        add_block_entity_host_candidates, adjudicate_relation_graph,
-    )
     proposals = add_block_entity_host_candidates(candidates.values(), entity_by_id)
     pairs = {(row["source_id"], row["target_id"]) for row in proposals}
     selected_contexts = {
@@ -1241,7 +1224,8 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         for source, target in sorted(pairs)
     }
     audited, metadata = adjudicate_relation_graph(router, template, normalized, proposals,
-        entities=entity_by_id, pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint)
+        entities=entity_by_id, pair_contexts=selected_contexts, progress=progress, checkpoint=safe_checkpoint,
+        physical_resolution=physical_resolution)
     normalized.update(metadata)
     for record in audited:
         key = _record_key(record)

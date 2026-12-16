@@ -61,13 +61,13 @@ def test_selected_host_set_reaches_all_registration_jobs_and_timer(tmp_path, mon
     assert "BLOCK = Registry.register" not in source
     path = tmp_path / spec["target_path"]
     path.parent.mkdir(parents=True)
-    path.write_text(source, encoding="utf-8")
+    path.write_bytes(source.encode("utf-8"))
     context = {"project_root": str(tmp_path), "target": {"minecraft_version": "26.2"},
                "host_verified_prerequisite_api": [{"authority": "materialized_prerequisite_declarations",
                 "path": spec["target_path"], "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}]}
     timer_owner, = materialized_timer_owners(context).values()
     assert timer_owner["block_ids"] == ["testmod:bench", "testmod:press"]
-    path.write_text(source.replace("BLOCK_0, BLOCK_1).build()", "BLOCK_0).build()"), encoding="utf-8")
+    path.write_bytes(source.replace("BLOCK_0, BLOCK_1).build()", "BLOCK_0).build()").encode("utf-8"))
     context["host_verified_prerequisite_api"][0]["source_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     assert materialized_timer_owners(context) == {}
 
@@ -185,3 +185,65 @@ def test_partial_host_projection_is_replaced_by_complete_selection(monkeypatch, 
         assert contracts["storage"]["blocks"] == sorted(hosts)
     assert len(calls) == (1 if hosts else 2)
     assert prior == before
+
+
+@pytest.mark.parametrize("mode", ["owned_block", "unresolved"])
+def test_zero_block_candidates_still_require_owned_host_decision(monkeypatch, mode):
+    from minecraft_mod_ai.content_relation_adjudication import (
+        needs_relation_audit, recover_missing_physical_hosts,
+    )
+    entities = {"storage": {"entity_id": "storage", "kind": "block_entity",
+                            "role": "Placed storage", "requirement_refs": ["r"]}}
+    normalized = {"requirements": [
+        {"requirement_id": "r", "requirement": "A separate placeable storage object."},
+        {"requirement_id": "other", "requirement": "Unrelated feature."},
+    ]}
+    assert needs_relation_audit({"_content_entities": list(entities.values())})
+    calls = []
+
+    def choose(*args, **kwargs):
+        context = kwargs["selector_context"]["physical_host_selection"]
+        assert context["candidate_blocks"] == []
+        assert all(row["requirement_id"] == "r" for row in context["witnesses"].values())
+        witness = next(iter(context["witnesses"]))
+        properties = kwargs["response_schema"]["properties"]
+        calls.append(properties)
+        assert "blocks" not in properties, "empty membership is already known by the host"
+        return {"disposition": mode, "witness": witness}
+
+    monkeypatch.setattr(runtime, "_relation_selector", choose)
+    args = (object(), {}, normalized, [], [])
+    kwargs = {"entities": entities, "pair_contexts": {}}
+    if mode == "unresolved":
+        with pytest.raises(ValueError, match="BLOCK_ENTITY_HOST_SET_UNRESOLVED: storage"):
+            recover_missing_physical_hosts(*args, **kwargs)
+    else:
+        edges, contracts = recover_missing_physical_hosts(*args, **kwargs)
+        assert edges == []
+        assert contracts["storage"]["mode"] == "owned_block"
+        assert contracts["storage"]["blocks"] == []
+    assert len(calls) == 1
+
+
+def test_physical_preflight_never_runs_ordinary_resource_discovery(monkeypatch):
+    entities = [{"entity_id": name, "kind": kind, "role": role, "requirement_refs": ["r"],
+                 "implementation_obligations": [role]} for name, kind, role in (
+        ("station", "block", "Placed station"),
+        ("storage", "block_entity", "Attached storage"))]
+    quote = "The placed station owns the attached storage."
+    context = {"requirement": quote, "requirements": [{"requirement_id": "r", "requirement": quote}],
+               "entity_ids": [e["entity_id"] for e in entities], "entities": entities,
+               "physical_hosts_only": True, "require_explicit_physical_hosts": True}
+
+    def select(*args, **kwargs):
+        payload = kwargs["selector_context"]["physical_host_selection"]
+        return {"blocks": {"station": True}, "witness": next(iter(payload["witnesses"]))}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("resource discovery ran before physical ownership was closed")
+
+    monkeypatch.setattr(runtime, "_relation_selector", select)
+    monkeypatch.setattr(runtime, "_resource_source_relations", unexpected)
+    result, normalized = runtime._run_relations(object(), "design/content_relation", context, {}, None)
+    assert [(e["source_id"], e["target_id"]) for e in result] == [("storage", "station")]
+    assert normalized["_physical_host_contracts"]["storage"]["blocks"] == ["station"]

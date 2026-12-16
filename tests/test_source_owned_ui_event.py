@@ -266,30 +266,26 @@ def test_reauthoring_preserves_user_modified_old_producer(tmp_path):
 
 
 def test_ui_install_waits_for_the_existing_mixin_manifest_writer(tmp_path):
-    import fcntl
     from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from minecraft_mod_ai.checkpoint_transaction import checkpoint_file_lock
     from threading import Event
 
     from minecraft_mod_ai.source_owned_ui_event import materialize_typed_ui_occurrence
     manifest = tmp_path / "src/main/resources/fabric.mod.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{"id":"allocation"}')
-    shared_lock = tmp_path / ".mmm/source-producer.lock"
-    shared_lock.parent.mkdir(parents=True)
+    shared_lock = tmp_path / ".mmm/source-producer"
     started = Event()
     def install():
         started.set()
         materialize_typed_ui_occurrence(_plan(), project_root=tmp_path, symbols=SYMBOLS)
-    with shared_lock.open("a+") as owner, ThreadPoolExecutor(max_workers=1) as executor:
-        fcntl.flock(owner.fileno(), fcntl.LOCK_EX)
-        future = executor.submit(install)
-        assert started.wait(2)
-        try:
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with checkpoint_file_lock(shared_lock):
+            future = executor.submit(install)
+            assert started.wait(2)
             with pytest.raises(TimeoutError):
                 future.result(timeout=0.5)
             assert json.loads(manifest.read_text()) == {"id": "allocation"}
-        finally:
-            fcntl.flock(owner.fileno(), fcntl.LOCK_UN)
         future.result(timeout=5)
 
 

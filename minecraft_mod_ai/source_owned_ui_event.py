@@ -318,7 +318,7 @@ def _path(root, relative):
 
 def _manifest(root):
     path = _path(root, "src/main/resources/fabric.mod.json")
-    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata = json.loads(path.read_bytes().decode("utf-8"))
     if not isinstance(metadata, dict) or not isinstance(metadata.get("id"), str):
         raise ValueError("UI_OCCURRENCE_MANIFEST_INVALID")  # noqa: TRY004 - external contract
     entries = metadata.setdefault("entrypoints", {})
@@ -346,7 +346,7 @@ def existing_occurrence_plan(*, project_root, symbols, behavior, package, mod_id
         return None
     matches = []
     for receipt in sorted(folder.glob("*.json")):
-        recipe = json.loads(receipt.read_text(encoding="utf-8"))
+        recipe = json.loads(receipt.read_bytes().decode("utf-8"))
         if (recipe.get("package") != package or recipe.get("mod_id") != mod_id
                 or recipe.get("minecraft_version") != str(minecraft_version)
                 or _canonical(recipe.get("behavior")) != _canonical(behavior)):
@@ -355,7 +355,7 @@ def existing_occurrence_plan(*, project_root, symbols, behavior, package, mod_id
         if receipt.stem != previous["digest"]:
             raise ValueError("UI_OCCURRENCE_RECEIPT_ID_MISMATCH")
         if any(not _path(root, relative).is_file()
-               or _path(root, relative).read_text(encoding="utf-8") != contents
+               or _path(root, relative).read_bytes().decode("utf-8") != contents
                for relative, contents in previous["files"].items()):
             raise ValueError("UI_OCCURRENCE_MATERIALIZED_FILE_MISMATCH")
         if recipe["schema"] == _LEGACY_SCHEMA:
@@ -373,7 +373,7 @@ def _obsolete_producers(root, planned, symbols):
         return []
     obsolete = []
     for receipt in sorted(folder.glob("*.json")):
-        recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_text(encoding="utf-8"))
+        recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_bytes().decode("utf-8"))
         if recipe.get("schema") not in _SUPPORTED_SCHEMAS:
             raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
         if (recipe["package"] != planned["recipe"]["package"]
@@ -386,7 +386,7 @@ def _obsolete_producers(root, planned, symbols):
             continue
         for relative, contents in previous["files"].items():
             path = _path(root, relative)
-            if not path.is_file() or path.read_text(encoding="utf-8") != contents:
+            if not path.is_file() or path.read_bytes().decode("utf-8") != contents:
                 raise ValueError("UI_OCCURRENCE_PREVIOUS_SOURCE_CONFLICT: " + relative)
         obsolete.append((receipt, previous))
     return obsolete
@@ -394,8 +394,7 @@ def _obsolete_producers(root, planned, symbols):
 
 def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
     """Install only host-rendered files and record the exact ownership recipe."""
-    import fcntl
-
+    from .checkpoint_transaction import checkpoint_file_lock
     from .project_write_lock import project_write_lock
     from .source_owned_custom_event import _atomic_write
 
@@ -405,17 +404,15 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
     root = Path(project_root).resolve()
     # Mixin producers update the same manifest. One lock must protect both
     # transports, otherwise a parallel stale read can erase the other's entry.
-    lock = _path(root, ".mmm/source-producer.lock")
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    with project_write_lock(root), lock.open("a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    lock = _path(root, ".mmm/source-producer")
+    with project_write_lock(root), checkpoint_file_lock(lock):
         manifest, metadata = _manifest(root)
         if metadata["id"] != planned["recipe"]["mod_id"]:
             raise ValueError("UI_OCCURRENCE_MOD_ID_MISMATCH")
         obsolete = _obsolete_producers(root, planned, symbols)
         receipt = _path(root, ".mmm/typed-ui-producers/" + planned["digest"] + ".json")
         expected_receipt = _canonical(planned["recipe"]) + "\n"
-        old_receipt_text = receipt.read_text(encoding="utf-8") if receipt.exists() else None
+        old_receipt_text = receipt.read_bytes().decode("utf-8") if receipt.exists() else None
         replaced_files = []
         legacy_files = {}
         upgrading = old_receipt_text is not None and old_receipt_text != expected_receipt
@@ -428,13 +425,13 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
         for relative, contents in planned["files"].items():
             path = _path(root, relative)
             if upgrading:
-                if not path.is_file() or path.read_text(encoding="utf-8") != legacy_files[relative]:
+                if not path.is_file() or path.read_bytes().decode("utf-8") != legacy_files[relative]:
                     raise ValueError("UI_OCCURRENCE_PREVIOUS_SOURCE_CONFLICT: " + relative)
                 if legacy_files[relative] != contents:
                     replaced_files.append((path, legacy_files[relative], contents))
-            elif path.exists() and path.read_text(encoding="utf-8") != contents:
+            elif path.exists() and path.read_bytes().decode("utf-8") != contents:
                 raise ValueError("UI_OCCURRENCE_EXISTING_FILE_CONFLICT: " + relative)
-        original_manifest = manifest.read_text(encoding="utf-8")
+        original_manifest = manifest.read_bytes().decode("utf-8")
         new_files = [
             (_path(root, relative), contents)
             for relative, contents in planned["files"].items()
@@ -446,8 +443,8 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
         for old_receipt, previous in obsolete:
             for relative in previous["files"]:
                 path = _path(root, relative)
-                obsolete_files.append((path, path.read_text(encoding="utf-8")))
-            obsolete_files.append((old_receipt, old_receipt.read_text(encoding="utf-8")))
+                obsolete_files.append((path, path.read_bytes().decode("utf-8")))
+            obsolete_files.append((old_receipt, old_receipt.read_bytes().decode("utf-8")))
         for side, owner in planned["entrypoints"].items():
             entries = metadata["entrypoints"][side]
             superseded = {previous["entrypoints"][side] for _, previous in obsolete}
@@ -477,7 +474,7 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             rollback_errors = []
             for path, original, replacement in reversed(replaced_files):
                 try:
-                    current = path.read_text(encoding="utf-8")
+                    current = path.read_bytes().decode("utf-8")
                     if current == replacement:
                         _atomic_write(path, original)
                     elif current != original:
@@ -486,7 +483,7 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                     rollback_errors.append((str(path), str(rollback_error)))
             if upgrading:
                 try:
-                    current = receipt.read_text(encoding="utf-8")
+                    current = receipt.read_bytes().decode("utf-8")
                     if current == expected_receipt:
                         _atomic_write(receipt, old_receipt_text)
                     elif current != old_receipt_text:
@@ -497,7 +494,7 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                 try:
                     if not path.exists():
                         _atomic_write(path, original)
-                    elif path.read_text(encoding="utf-8") != original:
+                    elif path.read_bytes().decode("utf-8") != original:
                         raise ValueError("old owned producer changed")
                 except BaseException as rollback_error:
                     rollback_errors.append((str(path), str(rollback_error)))
@@ -505,14 +502,14 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                 try:
                     if receipt.exists() or receipt.is_symlink():
                         if (receipt.is_symlink()
-                                or receipt.read_text(encoding="utf-8")
+                                or receipt.read_bytes().decode("utf-8")
                                 != expected_receipt):
                             raise ValueError("new receipt contains unexpected bytes")
                         receipt.unlink()
                 except BaseException as rollback_error:
                     rollback_errors.append((str(receipt), str(rollback_error)))
             try:
-                current = manifest.read_text(encoding="utf-8")
+                current = manifest.read_bytes().decode("utf-8")
                 if current == updated_manifest and current != original_manifest:
                     _atomic_write(manifest, original_manifest)
                 elif current != original_manifest:
@@ -522,7 +519,7 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             for path, contents in reversed(new_files):
                 try:
                     if path.exists() or path.is_symlink():
-                        if path.is_symlink() or path.read_text(encoding="utf-8") != contents:
+                        if path.is_symlink() or path.read_bytes().decode("utf-8") != contents:
                             raise ValueError("new producer source changed")
                         path.unlink()
                 except BaseException as rollback_error:
@@ -535,7 +532,7 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                 expected_after.append((receipt, old_receipt_text))
             for path, original in expected_after:
                 try:
-                    if path.is_symlink() or path.read_text(encoding="utf-8") != original:
+                    if path.is_symlink() or path.read_bytes().decode("utf-8") != original:
                         raise ValueError("rollback differs from prewrite bytes")
                 except BaseException as rollback_error:
                     rollback_errors.append((str(path), str(rollback_error)))
@@ -564,7 +561,7 @@ def read_verified_typed_ui_events(*, project_root, symbols, behaviors, package, 
     allowed = {row["behavior_id"]: row for row in behaviors}
     checked = {}
     for receipt in sorted(folder.glob("*.json")):
-        recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_text(encoding="utf-8"))
+        recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_bytes().decode("utf-8"))
         if recipe.get("schema") not in _SUPPORTED_SCHEMAS:
             raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
         behavior = recipe["behavior"]
@@ -593,7 +590,7 @@ def read_verified_typed_ui_events(*, project_root, symbols, behaviors, package, 
                 raise ValueError("UI_OCCURRENCE_STARTUP_DUPLICATE")
         for relative, contents in expected["files"].items():
             path = _path(root, relative)
-            if not path.is_file() or path.read_text(encoding="utf-8") != contents:
+            if not path.is_file() or path.read_bytes().decode("utf-8") != contents:
                 raise ValueError("UI_OCCURRENCE_MATERIALIZED_FILE_MISMATCH")
         checked[identity] = expected["callback"]
     return list(checked.values())

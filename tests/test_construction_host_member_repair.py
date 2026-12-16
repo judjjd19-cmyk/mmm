@@ -48,11 +48,26 @@ def test_repair_changes_only_failing_member():
 
 def test_non_member_compiler_error_does_not_trigger_regeneration():
     router = Router()
-    with pytest.raises(ValueError, match="JAVA_HOST_REPAIR_NOT_A_MEMBER_DIAGNOSTIC"):
+    with pytest.raises(ValueError, match="JAVA_HOST_REPAIR_NOT_A_MEMBER_DIAGNOSTIC") as caught:
         repair_compiler_member(
             router, SOURCE, "Demo.java:2: error: wrong superclass",
             filename="Demo.java", target_path="src/main/java/example/Demo.java",
             symbols={}, owner="example.Demo", api_evidence={}, attempt=1)
+    assert "Demo.java:2: error: wrong superclass" in str(caught.value)
+    assert router.calls == []
+
+
+def test_class_error_cannot_repair_a_field_from_companion_filename():
+    router = Router()
+    source = "package example;\nclass Demo {\n  int value = 42;\n}\n"
+    diagnostic = ("OtherDemo.java:3: error: bad initializer\n"
+                  "Demo.java:2: error: missing parent class")
+    with pytest.raises(ValueError, match="Demo.java:2: error: missing parent class") as caught:
+        repair_compiler_member(
+            router, source, diagnostic, filename="Demo.java",
+            target_path="src/main/java/example/Demo.java", symbols={},
+            owner="example.Demo", api_evidence={}, attempt=1)
+    assert "OtherDemo" not in str(caught.value)
     assert router.calls == []
 
 
