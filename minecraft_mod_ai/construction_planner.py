@@ -161,7 +161,7 @@ def _worksheet_state_authority(plan):
     ports = registered_tag_ports(spec)
     return {
         "schema": "mmm/behavior-state-access-v1",
-        **({"registered_item_indexes": ports} if ports else {}),
+        "registered_item_indexes": ports,
         "supported_owner_scopes": list(CALLBACK_STATE_SCOPE_CHOICES),
         "variables": [{**{key: row[key] for key in ("name", "owner", "type", "domain",
                                                  "source_requirement_id") if key in row},

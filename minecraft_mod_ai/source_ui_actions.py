@@ -297,7 +297,12 @@ def source_ui_preflight_sections(sections, *, enabled=True) -> dict:
     return result
 
 
+def _target_parameters(physical):
+    return (["net.minecraft.core.BlockPos"], ["targetPos"]) if physical else ([], [])
+
+
 def _source_ui_event_abi(action_id, inputs, package, *, physical=False):
+    target_types, target_names = _target_parameters(physical)
     suffix = action_id.removeprefix("action_")
     owner = package + ".AuthoredSourceActions"
     event_field = "EVENT_" + suffix
@@ -308,9 +313,9 @@ def _source_ui_event_abi(action_id, inputs, package, *, physical=False):
         "method": "onAction",
         "parameters": ["net.minecraft.commands.CommandSourceStack",
                        *(_JAVA_SCALARS[row["type"]] for row in inputs),
-                       *(["net.minecraft.core.BlockPos"] if physical else [])],
+                       *target_types],
         "parameter_names": ["source", *("input_" + str(i) for i in range(len(inputs))),
-                            *(["targetPos"] if physical else [])],
+                            *target_names],
         "return_type": "int", "throws": [], "type_parameters": [],
     }
 
@@ -324,13 +329,7 @@ def source_ui_callback(record, *, package) -> dict:
         raise ValueError("SOURCE_UI_SOURCE_UNKNOWN: " + str(source))
     metadata = validate_action_metadata(record["server_action"])
     action_id = action_record_identity(record)
-    from .source_interaction_partition import PARTITION, validate_partition_rows
-    from .source_occurrence_integrity import occurrence_family
-    receipt = record.get(PARTITION) or {}
-    physical = False
-    if receipt.get("part") == "submit":
-        validate_partition_rows([record], require_pair=False)
-        physical = occurrence_family(receipt["native"]) in {"block_use", "block_attack"}
+    physical = _has_block_target(record)
     return {
         **_source_ui_event_abi(action_id, metadata["inputs"], package, physical=physical),
         "action_id": action_id, SOURCE_REQUIREMENT: source,
@@ -361,3 +360,14 @@ def source_ui_success_callback(callback):
             "event_interface": owner + "." + listener,
             "method": "afterAction", "return_type": "void",
             "provenance": "host_source_ui_success"}
+
+
+def _has_block_target(record):
+    from .source_interaction_partition import PARTITION, validate_partition_rows
+    from .source_occurrence_integrity import occurrence_family
+    receipt = record.get(PARTITION) or {}
+    physical = False
+    if receipt.get("part") == "submit":
+        validate_partition_rows([record], require_pair=False)
+        physical = occurrence_family(receipt["native"]) in {"block_use", "block_attack"}
+    return physical

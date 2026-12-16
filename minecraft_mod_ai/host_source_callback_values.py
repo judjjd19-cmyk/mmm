@@ -20,12 +20,7 @@ def _ui_input_paths(callback, name, parameters):
         return []
     from .host_rule_provenance import _canonical_words
     wanted = _canonical_words(name)
-    form = parameters[1:]
-    # Physical source actions end in a server session target. Never expose
-    # that coordinate as a form operand or relax the other arity checks.
-    if (provenance == "host_source_ui_action" and form
-            and form[-1] == {"type": "net.minecraft.core.BlockPos", "name": "targetPos"}):
-        form = form[:-1]
+    form = _form_parameters(provenance, parameters)
     pairs = list(enumerate(zip(inputs, form, strict=True), 1))
     exact = [(i, p) for i, (row, p) in pairs if row["name"] == name]
     if not exact:
@@ -372,3 +367,12 @@ def verify_repaired_callback_values(behavior, inputs, source):
     raw, members = _callback_method(source, helpers)
     members = [_text(raw, node) for node in members]
     verify_callback_value_uses(behavior, inputs, members)
+
+def _form_parameters(provenance, parameters):
+    form = parameters[1:]
+    # Physical source actions end in a server session target. Never expose
+    # that coordinate as a form operand or relax the other arity checks.
+    if (provenance == "host_source_ui_action" and form
+            and form[-1] == {"type": "net.minecraft.core.BlockPos", "name": "targetPos"}):
+        form = form[:-1]
+    return form

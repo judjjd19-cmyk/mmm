@@ -306,18 +306,10 @@ def _message_partition(record, native, presentation, intent):
         return None
     cut = boundaries[0]
     before, after = intent[:cut.start()].strip(), intent[cut.end():].strip()
-    lists = list(_LIST.finditer(before))
-    noun, verb = cut["noun"], cut["verb"]
-    if (len(lists) != 1 or lists[0][1] != noun or _ADDITIONAL_ACTIVATION.search(after)
-            or not re.search(r"\bserver\b", before, re.IGNORECASE)
-            or not _MUTATION.search(after)
-            or len(re.findall(r"\b(?:ID|identifier)\b", lists[0][2], re.IGNORECASE)) != 1
-            or not re.search(rf"\b{noun} (?:ID|identifier)\b", lists[0][2], re.I)
-            or _UNSAFE_CONFIRMATION.search(intent)
-            or _MUTATION.search(before[:lists[0].start()] + " " + before[lists[0].end():])
-            or _MUTATION.search(re.sub(r"\bconsumed counts\b", "", lists[0][2], flags=re.IGNORECASE))
-            or _MUTATION.search(native + " " + presentation)):
+    noun = _message_list_name(cut, before, after, intent, native, presentation)
+    if not noun:
         return None
+    verb = cut["verb"]
     feedback = str(record.get("client_feedback") or "")
     controls = re.findall(
         rf"\b{verb} button (?:activates|is enabled) only (?:on|for) (?:hovered|selected) {noun} (?:cards?|rows?|entries)\b",
@@ -350,8 +342,7 @@ def effect_partition(record, occurrence_family):
     if opening is None:
         return None
     native, presentation = trigger[:opening.start()].strip(), trigger[opening.end():].strip()
-    if (not occurrence_family(native) or not _OPEN.match(presentation)
-            or not _surface(presentation)):
+    if not _is_screen_open(native, presentation, occurrence_family):
         return None
     # The later independent activation must appear in executable effect text,
     # not merely in a screen description or feedback message.
@@ -370,3 +361,23 @@ def effect_partition(record, occurrence_family):
         return None
     return {"clauses": {"0": native, "1": presentation, "2": activation},
             "opening_effect": before, "submission_effect": after}
+
+
+def _message_list_name(cut, before, after, intent, native, presentation):
+    lists = list(_LIST.finditer(before))
+    noun = cut["noun"]
+    if (len(lists) != 1 or lists[0][1] != noun or _ADDITIONAL_ACTIVATION.search(after)
+            or not re.search(r"\bserver\b", before, re.IGNORECASE)
+            or not _MUTATION.search(after)
+            or len(re.findall(r"\b(?:ID|identifier)\b", lists[0][2], re.IGNORECASE)) != 1
+            or not re.search(rf"\b{noun} (?:ID|identifier)\b", lists[0][2], re.I)
+            or _UNSAFE_CONFIRMATION.search(intent)
+            or _MUTATION.search(before[:lists[0].start()] + " " + before[lists[0].end():])
+            or _MUTATION.search(re.sub(r"\bconsumed counts\b", "", lists[0][2], flags=re.IGNORECASE))
+            or _MUTATION.search(native + " " + presentation)):
+        return None
+    return noun
+
+
+def _is_screen_open(native, presentation, occurrence_family):
+    return occurrence_family(native) and _OPEN.match(presentation) and _surface(presentation)

@@ -68,12 +68,7 @@ def _input_value(row):
 
 
 def _invocation_case(action, abi):
-    arguments = ", ".join(["source", *(_input_value(row) for row in action["inputs"])])
-    guard = ""
-    if abi["parameter_names"][-1] == "targetPos":
-        guard = ("                var targetPos = AuthoredActionOpen.target(action, source);\n"
-                 "                if (targetPos == null) return 0;\n")
-        arguments += ", targetPos"
+    guard, arguments = _invocation_arguments(action, abi)
     after = source_ui_success_callback(abi)
     return f'''            case {json.dumps(action["id"])}: {{
 {guard}                int result = {abi["event_field"]}.invoker().onAction({arguments});
@@ -88,11 +83,7 @@ def render_source_ui_action_files(plan, *, package, minecraft_version, server_tr
     actions = _source_actions(plan)
     if not actions:
         return {}
-    from .source_action_open_transport import partitioned_action_bindings
-    physical = {row["action_id"] for row in partitioned_action_bindings(plan, sections or {})
-                if row["physical_target"]}
-    if physical and not server_transport:
-        raise ValueError("SOURCE_UI_PHYSICAL_SESSION_TRANSPORT_REQUIRED")
+    physical = _physical_actions(plan, sections, server_transport)
     declarations, invocations = [], []
     for action in actions:
         abi = _source_ui_event_abi(action["id"], action["inputs"], package,
@@ -151,3 +142,28 @@ def materialize_source_ui_action_files(plan, *, root, package, minecraft_version
     for path in files:
         assert_owned(root, path, marker=SOURCE_UI_OWNER_MARKER)
     return files
+
+
+def _invocation_arguments(action, abi):
+    arguments = ", ".join(["source", *(_input_value(row) for row in action["inputs"])])
+    guard = ""
+    if abi["parameter_names"][-1] == "targetPos":
+        guard = ("                var targetPos = AuthoredActionOpen.target(action, source);\n"
+                 "                if (targetPos == null) return 0;\n")
+        arguments += ", targetPos"
+    return guard, arguments
+
+
+def _physical_actions(plan, sections, server_transport):
+    from .source_action_open_transport import partitioned_action_bindings
+    physical = {row["action_id"] for row in partitioned_action_bindings(plan, sections or {})
+                if row["physical_target"]}
+    if physical and not server_transport:
+        raise ValueError("SOURCE_UI_PHYSICAL_SESSION_TRANSPORT_REQUIRED")
+    return physical
+
+
+def render_scaffold_actions(program, saved, package, minecraft_version):
+    return render_source_ui_action_files(
+        program, package=package, minecraft_version=minecraft_version,
+        sections=saved.get("structured_sections", {}), server_transport=str(minecraft_version) == "26.2")

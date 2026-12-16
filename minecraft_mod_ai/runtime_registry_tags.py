@@ -1,17 +1,20 @@
 """Resolve a finite, initialization-owned tag index over registered Java items."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
-
-from .registry_collection_state import registered_identifiers
-from .runtime_registry_projection import _digest, _fields
 
 _BINDINGS = re.compile(
     r"\b(?P<tag>[a-z]+) tag bindings \((?P<items>[a-z0-9_, ]+)\) registered at mod initialization\.?$")
 _ENUM = re.compile(r"\(([A-Z][A-Z0-9_]*(?:,\s*[A-Z][A-Z0-9_]*)+)\)")
 _UNSAFE = re.compile(r"\b(?:not|never|except|unless|mutable|overwrite\w*|reassign\w*|reload\w*)\b", re.IGNORECASE)
+
+
+def _digest(record):
+    payload = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _records(records, requirement, kind):
@@ -33,6 +36,36 @@ _ITEMS = re.compile(r"\(([a-z][a-z0-9_]*(?:,\s*[a-z][a-z0-9_]*)+)\)")
 _TAG = re.compile(r"\bexactly one ([a-z]+) tag\b", re.IGNORECASE)
 
 
+def _unique_item_tags(group, domain):
+    items = [item.strip() for item in group.split(",")]
+    if len(items) != len(domain) or len(set(items)) != len(domain):
+        return None
+    links = {}
+    for item in items:
+        choices = domain.intersection(item.upper().split("_"))
+        if len(choices) == 1:
+            links[item] = choices.pop()
+    return links if set(links.values()) == domain else None
+
+
+def _resource_candidates(resources, rid, tag, domain):
+    candidates = []
+    for resource in resources:
+        if resource.get("source_requirement_id") != rid:
+            continue
+        purpose = resource.get("purpose", "")
+        for sentence in re.split(r"(?<=[.!?])\s+", purpose):
+            if (_UNSAFE.search(sentence) or "mod initialization" not in sentence.lower()
+                    or not re.search(r"\bregister(?:s|ed|ing)?\b", sentence, re.IGNORECASE)
+                    or not re.search(rf"\b{tag} (?:enum|tag)\b", sentence, re.IGNORECASE)):
+                continue
+            for group in _ITEMS.findall(sentence):
+                links = _unique_item_tags(group, domain)
+                if links:
+                    candidates.append((resource, links))
+    return candidates
+
+
 def _tag_contract(registry, resources):
     """Derive a canonical read port before the behavior model names any state."""
     rule = registry.get("binding_requirement", "")
@@ -46,27 +79,7 @@ def _tag_contract(registry, resources):
             or "item identifier" not in rule.lower()):
         return None
     tag = tags[0].lower()
-    candidates = []
-    for resource in resources:
-        if resource.get("source_requirement_id") != rid:
-            continue
-        purpose = resource.get("purpose", "")
-        for sentence in re.split(r"(?<=[.!?])\s+", purpose):
-            if (_UNSAFE.search(sentence) or "mod initialization" not in sentence.lower()
-                    or not re.search(r"\bregister(?:s|ed|ing)?\b", sentence, re.IGNORECASE)
-                    or not re.search(rf"\b{tag} (?:enum|tag)\b", sentence, re.IGNORECASE)):
-                continue
-            for group in _ITEMS.findall(sentence):
-                items = [item.strip() for item in group.split(",")]
-                if len(items) != len(domain) or len(set(items)) != len(domain):
-                    continue
-                links = {}
-                for item in items:
-                    choices = domain.intersection(item.upper().split("_"))
-                    if len(choices) == 1:
-                        links[item] = choices.pop()
-                if set(links.values()) == domain:
-                    candidates.append((resource, links))
+    candidates = _resource_candidates(resources, rid, tag, domain)
     if len(candidates) != 1:
         return None
     resource, links = candidates[0]
@@ -95,6 +108,10 @@ def _owned_contract(name, rid, records, writers):
     direct = [p for p in ports if p["source_name"] == name]
     if direct:
         return direct[0] if not writers else None
+    return _legacy_contract(name, ports, writers)
+
+
+def _legacy_contract(name, ports, writers):
     # Legacy proposals used a prose label and a separate initialization
     # behavior. Neither is authority unless both prove the same contract.
     match = _BINDINGS.search(name)
@@ -111,6 +128,10 @@ def _owned_contract(name, rid, records, writers):
             or len(items) != len(set(items))
             or not any(set(re.split(r",\s*", group)) == set(items) for group in _ITEMS.findall(effects))):
         return None
+    return _matching_writer(ports, match, name, tag, items, effects, writer)
+
+
+def _matching_writer(ports, match, name, tag, items, effects, writer):
     matches = [p for p in ports if p["tag"] == tag and set(p["items"]) == set(items)
                and set(p["items"].values()) == _domain(effects)
                and p["source_name"].removesuffix(f"_{tag}_by_item").replace("_", " ") in name[:match.start()]]
@@ -119,7 +140,7 @@ def _owned_contract(name, rid, records, writers):
     return {**matches[0], "writer": writer["behavior_id"], "writer_sha256": _digest(writer)}
 
 
-def try_registered_tags(*, graph, behavior, source_records, materialized_prerequisite_api):
+def registered_tag_contract(graph, behavior, source_records):
     """Require independent agreement of writer, registry, resource and real registration keys."""
     name = graph.get("source_name") or ""
     binding = graph.get("binding") or {}
@@ -132,32 +153,17 @@ def try_registered_tags(*, graph, behavior, source_records, materialized_prerequ
             or name not in behavior.get("runtime_state_reads", ())
             or name in behavior.get("runtime_state_writes", ())):
         return None
+    return _reader_contract(behavior, name, rid, source_records)
+
+
+def _reader_contract(behavior, name, rid, source_records):
     writers = [row for row in behavior.get("_source_policy_behaviors", ())
                if row.get("requirement_id") == rid and name in row.get("runtime_state_writes", ())]
-    contract = _owned_contract(name, rid, source_records, writers)
-    if not contract:
-        return None
-    items = contract["items"]
-    keys = registered_identifiers(materialized_prerequisite_api)
-    fields = _fields(materialized_prerequisite_api)
-    members, entries = [], []
-    for item in sorted(items):
-        matches = [f for f in fields if f["type"] == "net.minecraft.world.item.Item"
-                   and f["name"] == item.upper()]
-        if len(matches) != 1:
-            return None
-        field = matches[0]
-        key = keys.get((field["ref"], field["source_hash"]))
-        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9_.-]+:" + re.escape(item), key):
-            return None
-        label = items[item]
-        members.append({**field, "identifier": key, "tag": label})
-        entries.append(f'java.util.Map.entry({field["owner"]}.{field["name"]}, {json.dumps(label)})')
-    if (len({f["owner"] for f in members}) != 1
-            or len({f["identifier"].split(":")[0] for f in members}) != 1):
-        return None
-    return {"java_type": "java.util.Map", "expression": "java.util.Map.ofEntries(" + ", ".join(entries) + ")",
-            "provenance": "host_authored_checked_source_unverified", "runtime_verified": False,
-            "source_symbol_refs": sorted(f["ref"] for f in members),
-            "registered_tag_projection": {"members": members, "contract": contract,
-                                          "source_sha256": _digest(graph["original_source_quote"])}}
+    return _owned_contract(name, rid, source_records, writers)
+
+
+def is_immutable_input(plan):
+    return plan.get("registered_tag_projection") is not None or plan.get("provenance") in {
+        "model_authored_configuration_unverified", "bound_canonical_source_value_unverified",
+        "host_authored_design_data_unverified",
+    }
