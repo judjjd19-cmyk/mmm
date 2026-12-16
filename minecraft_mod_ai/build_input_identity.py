@@ -12,7 +12,9 @@ _PLATFORM_LOCK = '.minecraft_ai/platform-lock.json'
 
 
 def _raise_walk_error(error):
-    raise error
+    # os.walk would otherwise skip this subtree and certify a partial manifest.
+    raise OSError(error.errno, f"BUILD_INPUT_SCAN_FAILED: {error.strerror}",
+                  error.filename) from error
 
 
 def _regular_kind(path):

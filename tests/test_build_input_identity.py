@@ -6,6 +6,24 @@ import pytest
 from minecraft_mod_ai.build_input_identity import build_input_manifest_sha256
 
 
+def test_unreadable_source_stops_receipt_and_reports_original_path(tmp_path, monkeypatch):
+    denied = tmp_path / 'src'
+    denied.mkdir()
+    scan = os.scandir
+
+    def restrict(path):
+        if os.fspath(path) == str(denied):
+            raise PermissionError(13, 'Permission denied', str(denied))
+        return scan(path)
+
+    monkeypatch.setattr(os, 'scandir', restrict)
+    with pytest.raises(PermissionError, match='BUILD_INPUT_SCAN_FAILED') as caught:
+        build_input_manifest_sha256(tmp_path)
+    assert caught.value.filename == str(denied)
+    assert caught.value.errno == 13
+    assert isinstance(caught.value.__cause__, PermissionError)
+
+
 def test_provider_contract_change_invalidates_receipt(tmp_path):
     state = tmp_path / '.minecraft_ai'
     state.mkdir()

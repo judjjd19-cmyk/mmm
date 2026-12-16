@@ -16,7 +16,10 @@ from .java_region_parser import _parse
 
 
 def _field_initializer(source, diagnostic, filename):
-    line = re.search(re.escape(filename) + r":(\d+):", diagnostic)
+    # Select the same target as method repair before looking for a field.
+    # A companion such as OtherDemo.java must never select a line in Demo.java.
+    diagnostic = _first_compiler_error(diagnostic, filename=filename)
+    line = re.search(r"(?<![\w$])" + re.escape(filename) + r":(\d+):", diagnostic)
     if line is None:
         raise ValueError("JAVA_HOST_REPAIR_NO_SOURCE_LINE")
     number = int(line[1])
@@ -36,7 +39,7 @@ def _field_initializer(source, diagnostic, filename):
                      "suffix": raw[value.end_byte:node.end_byte].decode()}
             return raw, node, raw[node.start_byte:node.end_byte].decode(), frame
         pending.extend(reversed(node.named_children))
-    raise ValueError("JAVA_HOST_REPAIR_NOT_A_MEMBER_DIAGNOSTIC")
+    raise ValueError("JAVA_HOST_REPAIR_NOT_A_MEMBER_DIAGNOSTIC: " + diagnostic.splitlines()[0])
 
 
 def _repair_payload(context, source, original, frame, diagnostic):
