@@ -197,12 +197,8 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
                 "host_authored_design_data_unverified",
             }):
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
-    if (plan.get("clock_registry_projection") is not None
-            or validated["last_result"].get("clock_registry_projection") is not None):
-        from .runtime_registry_projection import verify_clock_registry_projection
-        if validated["last_result"].get("clock_registry_projection") != plan.get("clock_registry_projection"):
-            raise ValueError("CLOCK_REGISTRY_EXECUTION_RECEIPT_DRIFT")
-        verify_clock_registry_projection(plan, graph=graph)
+    from .runtime_registry_projection import check_registry_receipts
+    check_registry_receipts(plan, validated["last_result"], graph)
     if plan.get("provenance") == "host_authored_design_data_unverified":
         from .host_authored_data_producer import verify_design_source_receipt
         verify_design_source_receipt(
@@ -1119,14 +1115,11 @@ def execute_missing_runtime_producer(
                     inspected_planner=inspected_planner),
                 source_quote=str(graph.get("original_source_quote") or ""),
             )
-            # A new mod-owned registry may have no native Minecraft getter.
-            # Materialize its actual time-dependent read from existing Java
-            # registry members and a checked callback clock before falling
-            # back to the native-only expression author. No constant fallback.
+            # Prefer a verified registry read before asking for a native getter.
             if not semantic_live:
-                from .runtime_registry_projection import try_clock_registry_projection
-                projected = try_clock_registry_projection(
-                    router, graph=graph, behavior=behavior,
+                from .runtime_registry_projection import project_registry_read
+                projected = project_registry_read(
+                    router, graph=graph, behavior=behavior, fresh=fresh,
                     callback_params=callback_params, symbols=symbols,
                     source_records=source_records,
                     materialized_prerequisite_api=materialized_prerequisite_api,

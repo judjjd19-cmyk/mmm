@@ -575,3 +575,73 @@ def verify_clock_registry_projection(plan, *, graph, behavior=None,
                 if fact["schema"] == _CONTRACT else None)
         if fact["clock"] != _projection_clock(unit, callback_params or (), symbols or {}, inspected_planner):
             raise ValueError("CLOCK_REGISTRY_LIVE_CLOCK_DRIFT")
+
+
+def try_registered_tags(*, graph, behavior, source_records, materialized_prerequisite_api):
+    """Verify the actual registered fields before compiling an immutable tag read."""
+    from .registry_collection_state import registered_identifiers
+    from .runtime_registry_tags import registered_tag_contract
+    contract = registered_tag_contract(graph, behavior, source_records)
+    if not contract:
+        return None
+    items = contract["items"]
+    keys = registered_identifiers(materialized_prerequisite_api)
+    fields = _fields(materialized_prerequisite_api)
+    members, entries = [], []
+    for item in sorted(items):
+        matches = [f for f in fields if f["type"] == "net.minecraft.world.item.Item"
+                   and f["name"] == item.upper()]
+        if len(matches) != 1:
+            return None
+        field = matches[0]
+        key = keys.get((field["ref"], field["source_hash"]))
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9_.-]+:" + re.escape(item), key):
+            return None
+        label = items[item]
+        members.append({**field, "identifier": key, "tag": label})
+        entries.append(f'java.util.Map.entry({field["owner"]}.{field["name"]}, {json.dumps(label)})')
+    if (len({f["owner"] for f in members}) != 1
+            or len({f["identifier"].split(":")[0] for f in members}) != 1):
+        return None
+    return {"java_type": "java.util.Map", "expression": "java.util.Map.ofEntries(" + ", ".join(entries) + ")",
+            "provenance": "host_authored_checked_source_unverified", "runtime_verified": False,
+            "source_symbol_refs": sorted(f["ref"] for f in members),
+            "registered_tag_projection": {"members": members, "contract": contract,
+                                          "source_sha256": _digest(graph["original_source_quote"])}}
+
+def project_registry_read(router, *, graph, behavior, callback_params, symbols,
+                          source_records, materialized_prerequisite_api, inspected_planner, fresh):
+    tags = try_registered_tags(
+        graph=graph, behavior=behavior, source_records=source_records,
+        materialized_prerequisite_api=materialized_prerequisite_api)
+    if tags is not None and fresh([tags]):
+        return tags
+    return try_clock_registry_projection(
+        router, graph=graph, behavior=behavior, callback_params=callback_params, symbols=symbols,
+        source_records=source_records, materialized_prerequisite_api=materialized_prerequisite_api,
+        inspected_planner=inspected_planner)
+
+
+def check_registry_receipts(plan, result, graph):
+    if plan.get("registered_tag_projection") != result.get("registered_tag_projection"):
+        raise ValueError("REGISTERED_TAG_EXECUTION_RECEIPT_DRIFT")
+    if plan.get("clock_registry_projection") != result.get("clock_registry_projection"):
+        raise ValueError("CLOCK_REGISTRY_EXECUTION_RECEIPT_DRIFT")
+    if plan.get("clock_registry_projection") is not None:
+        verify_clock_registry_projection(plan, graph=graph)
+
+
+def replay_registry_read(plan, *, binding, required_java_type, behavior, source_records,
+                         materialized_prerequisite_api, compiler_diagnostic):
+    if plan.get("registered_tag_projection") is None:
+        return
+    current = try_registered_tags(
+        graph={**plan["source_work_receipt"]["graph"], "binding": binding,
+               "required_java_type": required_java_type,
+               "original_source_quote": behavior.get("source_quote")},
+        behavior=behavior, source_records=source_records,
+        materialized_prerequisite_api=materialized_prerequisite_api)
+    if not current or any(plan.get(k) != v for k, v in current.items()):
+        raise ValueError("REGISTERED_TAG_SOURCE_DRIFT")
+    if compiler_diagnostic:
+        raise ValueError("REGISTERED_TAG_HOST_COMPILER_REPAIR_REQUIRED")

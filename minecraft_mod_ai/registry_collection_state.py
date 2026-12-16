@@ -212,15 +212,8 @@ def projection_activation(producer, event, runtime_inputs):
     return matches[0]
 
 
-def projected_writes(projections, behavior_id, runtime_inputs, plans, prerequisite_api):
-    """Serialize the exact observed members of the checked registry producer."""
-    owned = {name: row for name, row in projections.items() if row["behavior_id"] == behavior_id}
-    if not owned:
-        return {}
-    from .runtime_source_scheduler import verify_runtime_source_execution_receipt
-    from .source_platform_partitions import record_digest
-    from .source_runtime_values import runtime_value_local
-
+def registered_identifiers(prerequisite_api):
+    """Resolve registration keys, including references to generated ResourceKey classes."""
     declarations = [(page["source_sha256"], row) for page in prerequisite_api
         if page.get("authority") == "materialized_prerequisite_declarations"
         for row in page.get("types", ()) if row.get("publicly_accessible") is True]
@@ -230,6 +223,19 @@ def projected_writes(projections, behavior_id, runtime_inputs, plans, prerequisi
             for source_hash, row in declarations
             for field, key in row.get("registration_keys", {}).items()
             if field in row.get("registered_fields", ())}
+    return {ref: key.get("id") or identifiers.get(key.get("ref")) for ref, key in keys.items()}
+
+
+def projected_writes(projections, behavior_id, runtime_inputs, plans, prerequisite_api):
+    """Serialize the exact observed members of the checked registry producer."""
+    owned = {name: row for name, row in projections.items() if row["behavior_id"] == behavior_id}
+    if not owned:
+        return {}
+    from .runtime_source_scheduler import verify_runtime_source_execution_receipt
+    from .source_platform_partitions import record_digest
+    from .source_runtime_values import runtime_value_local
+
+    keys = registered_identifiers(prerequisite_api)
     result = {}
     for name, binding in owned.items():
         source_name = binding["source_name"]
@@ -249,8 +255,7 @@ def projected_writes(projections, behavior_id, runtime_inputs, plans, prerequisi
         entries = []
         seen = set()
         for field in fact["fields"]:
-            key = keys.get((field["ref"], field["source_hash"]), {})
-            identifier = key.get("id") or identifiers.get(key.get("ref"))
+            identifier = keys.get((field["ref"], field["source_hash"]))
             if (not isinstance(identifier, str) or identifier in seen
                     or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", identifier)):
                 raise ValueError("REGISTRY_COLLECTION_MEMBER_KEY_UNPROVEN: " + field["ref"])

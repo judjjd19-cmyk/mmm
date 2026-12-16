@@ -114,7 +114,7 @@ _qwen4_35b_iq1_s: &qwen4_35b_iq1_s
   model_id: KarLexAI/Qwen4-35B-A3B-GGUF
   adapter: llama_cpp
   gguf_filename: Qwen4-35B-A3B-KLX-IQ1_S.gguf
-  gguf_revision: d92d79d5bcbe5028d3f296d3abb23cb4aaa572dd
+  gguf_revision: ecda9cdba21b4b57f614cef1b9ae798750be6344
   mmproj_filename: mmproj-Qwen4-35B-A3B-BF16.gguf
   runtime_contract: qwen
   qwen_family: qwen4

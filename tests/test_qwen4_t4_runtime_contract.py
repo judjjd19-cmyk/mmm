@@ -133,7 +133,7 @@ def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(
     assert set(filenames) == {model.name, projector.name}
     assert filenames.count(projector.name) == 1
     assert {item["repo_id"] for item in downloads} == {"KarLexAI/Qwen4-35B-A3B-GGUF"}
-    assert {item["revision"] for item in downloads} == {"d92d79d5bcbe5028d3f296d3abb23cb4aaa572dd"}
+    assert {item["revision"] for item in downloads} == {"ecda9cdba21b4b57f614cef1b9ae798750be6344"}
 
     parts = hardware._server_payload(SimpleNamespace(config=config), vision)["messages"][0]["content"]
     assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,")

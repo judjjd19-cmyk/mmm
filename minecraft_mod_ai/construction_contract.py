@@ -33,11 +33,11 @@ def construction_contract(manifest, inputs, spec):
     # This is a logical capability in legacy manifests, not the Java class
     # name of the official namespace. Preserve the capability/manifest and
     # project the correct API identity into the actual target contract.
-    if (str(bindings.get('minecraft_version', '')).startswith('26.')
-            and 'ComponentType' in host_requirements.get('symbols', ())):
-        host_requirements['symbols'] = [
-            'net.minecraft.core.component.DataComponentType' if symbol == 'ComponentType' else symbol
-            for symbol in host_requirements.get('symbols', ())]
+    if str(bindings.get('minecraft_version', '')).startswith('26.') and host_requirements.get('symbols'):
+        official = {'ComponentType': 'net.minecraft.core.component.DataComponentType'}
+        if manifest['id'] == 'minecraft/effect/registry':
+            official['StatusEffect'] = 'net.minecraft.world.effect.MobEffect'
+        host_requirements['symbols'] = [official.get(key, key) for key in host_requirements['symbols']]
     contract = {
         'canonical_leaf': manifest['id'], 'responsibility': manifest['task'],
         'rules': list(manifest.get('rules', ())),

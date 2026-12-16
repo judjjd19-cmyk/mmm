@@ -19,6 +19,7 @@ from .host_port_schema import closed_object as closed
 from .java_operation_ir import java_literal
 from .structured_output import StructuredOutputValidationError
 from .typed_resources import JsonResource
+from .runtime_registry_tags import is_immutable_input
 
 def requires_live_observer_binding(binding):
     """Distinguish an actual runtime owner from a provisional read-only label.
@@ -683,6 +684,7 @@ def plan_runtime_value(
             and not (provisional_design or canonical_source is not None)):
         raise ValueError("SOURCE_RUNTIME_CANONICAL_DATA_NOT_ORIGINAL_READONLY")
     if prior_plan is not None:
+        from .runtime_source_scheduler import verify_runtime_source_execution_receipt
         if (strict_source and isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
             raise ValueError("SOURCE_RUNTIME_LEGACY_GUESSED_DATA_REJECTED")
@@ -737,9 +739,6 @@ def plan_runtime_value(
                 source_name, callback_params, symbols or {},
                 required_java_type, binding=binding)
             if prior_plan.get("provenance") == "host_authored_design_data_unverified":
-                from .runtime_source_scheduler import (
-                    verify_runtime_source_execution_receipt,
-                )
                 verify_runtime_source_execution_receipt(
                     prior_plan, behavior_id=behavior_id,
                     source_name=source_name)
@@ -766,11 +765,13 @@ def plan_runtime_value(
                         "SOURCE_RUNTIME_DESIGN_DATA_COMPILER_REPAIR_REQUIRED")
                 return dict(prior_plan)
             if prior_plan.get("provenance") == "host_authored_checked_source_unverified":
-                from .runtime_source_scheduler import (
-                    verify_runtime_source_execution_receipt,
-                )
                 verify_runtime_source_execution_receipt(
                     prior_plan, behavior_id=behavior_id, source_name=source_name)
+                from .runtime_registry_projection import replay_registry_read
+                replay_registry_read(
+                    prior_plan, binding=binding, required_java_type=required_java_type, behavior=behavior,
+                    source_records=source_records, materialized_prerequisite_api=materialized_prerequisite_api,
+                    compiler_diagnostic=compiler_diagnostic)
                 projection = prior_plan.get("clock_registry_projection")
                 if projection is not None:
                     from .runtime_registry_projection import (
@@ -817,7 +818,6 @@ def plan_runtime_value(
                 return correction
             if prior_plan.get("provenance") == "host_composed_inspected_source_unverified":
                 if prior_plan.get("source_formula_receipt") is not None:
-                    from .runtime_source_scheduler import verify_runtime_source_execution_receipt
                     verify_runtime_source_execution_receipt(
                         prior_plan, behavior_id=behavior_id, source_name=source_name)
                 # A saved expression cannot certify a changed generated owner:
@@ -1594,12 +1594,7 @@ def verify_materialized_runtime_values(
             local_name = runtime_value_local(behavior_id, source_name)
             if required is not None and original_plan.get("nullable_runtime_source") is True:
                 _verify_nullable_source_guard(raw, handler, local_name)
-            if (required is not None
-                    and original_plan.get("provenance") in {
-                        "model_authored_configuration_unverified",
-                        "bound_canonical_source_value_unverified",
-                        "host_authored_design_data_unverified",
-                    }):
+            if required is not None and is_immutable_input(original_plan):
                 # Any immutable source remains immutable regardless of which
                 # producer created it. Compiler repair must not turn a
                 # read-only typed value into a writable runtime object.
