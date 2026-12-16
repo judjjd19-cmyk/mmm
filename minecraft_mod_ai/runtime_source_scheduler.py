@@ -197,6 +197,8 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
                 "host_authored_design_data_unverified",
             }):
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
+    if plan.get("registered_tag_projection") != validated["last_result"].get("registered_tag_projection"):
+        raise ValueError("REGISTERED_TAG_EXECUTION_RECEIPT_DRIFT")
     if (plan.get("clock_registry_projection") is not None
             or validated["last_result"].get("clock_registry_projection") is not None):
         from .runtime_registry_projection import verify_clock_registry_projection
@@ -1123,6 +1125,13 @@ def execute_missing_runtime_producer(
             # Materialize its actual time-dependent read from existing Java
             # registry members and a checked callback clock before falling
             # back to the native-only expression author. No constant fallback.
+            if not semantic_live and pinned_ref is None:
+                from .runtime_registry_tags import try_registered_tags
+                tags = try_registered_tags(
+                    graph=graph, behavior=behavior, source_records=source_records,
+                    materialized_prerequisite_api=materialized_prerequisite_api)
+                if tags is not None and fresh([tags]):
+                    return tags
             if not semantic_live:
                 from .runtime_registry_projection import try_clock_registry_projection
                 projected = try_clock_registry_projection(

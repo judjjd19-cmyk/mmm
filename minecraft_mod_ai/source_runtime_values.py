@@ -770,6 +770,18 @@ def plan_runtime_value(
                 )
                 verify_runtime_source_execution_receipt(
                     prior_plan, behavior_id=behavior_id, source_name=source_name)
+                if prior_plan.get("registered_tag_projection") is not None:
+                    from .runtime_registry_tags import try_registered_tags
+                    current = try_registered_tags(
+                        graph={**prior_plan["source_work_receipt"]["graph"], "binding": binding,
+                               "required_java_type": required_java_type,
+                               "original_source_quote": behavior.get("source_quote")},
+                        behavior=behavior, source_records=source_records,
+                        materialized_prerequisite_api=materialized_prerequisite_api)
+                    if not current or any(prior_plan.get(k) != v for k, v in current.items()):
+                        raise ValueError("REGISTERED_TAG_SOURCE_DRIFT")
+                    if compiler_diagnostic:
+                        raise ValueError("REGISTERED_TAG_HOST_COMPILER_REPAIR_REQUIRED")
                 projection = prior_plan.get("clock_registry_projection")
                 if projection is not None:
                     from .runtime_registry_projection import (
@@ -1597,11 +1609,12 @@ def verify_materialized_runtime_values(
             if required is not None and original_plan.get("nullable_runtime_source") is True:
                 _verify_nullable_source_guard(raw, handler, local_name)
             if (required is not None
-                    and original_plan.get("provenance") in {
+                    and (original_plan.get("registered_tag_projection") is not None
+                         or original_plan.get("provenance") in {
                         "model_authored_configuration_unverified",
                         "bound_canonical_source_value_unverified",
                         "host_authored_design_data_unverified",
-                    }):
+                    })):
                 # Any immutable source remains immutable regardless of which
                 # producer created it. Compiler repair must not turn a
                 # read-only typed value into a writable runtime object.

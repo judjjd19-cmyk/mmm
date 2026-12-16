@@ -20,7 +20,13 @@ def _ui_input_paths(callback, name, parameters):
         return []
     from .host_rule_provenance import _canonical_words
     wanted = _canonical_words(name)
-    pairs = list(enumerate(zip(inputs, parameters[1:], strict=True), 1))
+    form = parameters[1:]
+    # Physical source actions end in a server session target. Never expose
+    # that coordinate as a form operand or relax the other arity checks.
+    if (provenance == "host_source_ui_action" and form
+            and form[-1] == {"type": "net.minecraft.core.BlockPos", "name": "targetPos"}):
+        form = form[:-1]
+    pairs = list(enumerate(zip(inputs, form, strict=True), 1))
     exact = [(i, p) for i, (row, p) in pairs if row["name"] == name]
     if not exact:
         exact = [(i, p) for i, (row, p) in pairs

@@ -1312,6 +1312,7 @@ def validate_typed_plan_generation_contract(
     from .source_ui_actions_java import render_source_ui_action_files
     files.update(render_source_ui_action_files(
         raw_plan, package=package_name, minecraft_version=config.get("minecraft_version", ""),
+        sections=config.get("typed_plan_structured_sections", {}),
         server_transport=str(config.get("minecraft_version") or "") == "26.2"))
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):
@@ -1536,6 +1537,7 @@ def generate_typed_plan_module(
     files.update(materialize_source_ui_action_files(
         raw_plan, root=root, package=package_name,
         minecraft_version=config.get("minecraft_version", ""), assert_owned=_assert_host_owned_or_absent,
+        sections=config.get("typed_plan_structured_sections", {}),
         server_transport=str(config.get("minecraft_version") or "") == "26.2"))
     from .typed_action_contract import action_bindings
     if action_bindings(raw_plan):

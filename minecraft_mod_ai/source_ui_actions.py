@@ -297,7 +297,7 @@ def source_ui_preflight_sections(sections, *, enabled=True) -> dict:
     return result
 
 
-def _source_ui_event_abi(action_id, inputs, package):
+def _source_ui_event_abi(action_id, inputs, package, *, physical=False):
     suffix = action_id.removeprefix("action_")
     owner = package + ".AuthoredSourceActions"
     event_field = "EVENT_" + suffix
@@ -307,8 +307,10 @@ def _source_ui_event_abi(action_id, inputs, package):
         "event_interface": owner + ".Listener_" + suffix,
         "method": "onAction",
         "parameters": ["net.minecraft.commands.CommandSourceStack",
-                       *(_JAVA_SCALARS[row["type"]] for row in inputs)],
-        "parameter_names": ["source", *("input_" + str(i) for i in range(len(inputs)))],
+                       *(_JAVA_SCALARS[row["type"]] for row in inputs),
+                       *(["net.minecraft.core.BlockPos"] if physical else [])],
+        "parameter_names": ["source", *("input_" + str(i) for i in range(len(inputs))),
+                            *(["targetPos"] if physical else [])],
         "return_type": "int", "throws": [], "type_parameters": [],
     }
 
@@ -322,8 +324,15 @@ def source_ui_callback(record, *, package) -> dict:
         raise ValueError("SOURCE_UI_SOURCE_UNKNOWN: " + str(source))
     metadata = validate_action_metadata(record["server_action"])
     action_id = action_record_identity(record)
+    from .source_interaction_partition import PARTITION, validate_partition_rows
+    from .source_occurrence_integrity import occurrence_family
+    receipt = record.get(PARTITION) or {}
+    physical = False
+    if receipt.get("part") == "submit":
+        validate_partition_rows([record], require_pair=False)
+        physical = occurrence_family(receipt["native"]) in {"block_use", "block_attack"}
     return {
-        **_source_ui_event_abi(action_id, metadata["inputs"], package),
+        **_source_ui_event_abi(action_id, metadata["inputs"], package, physical=physical),
         "action_id": action_id, SOURCE_REQUIREMENT: source,
         "trigger": record.get("trigger", ""), "inputs": metadata["inputs"],
     }

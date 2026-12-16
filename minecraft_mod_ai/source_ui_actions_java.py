@@ -69,22 +69,34 @@ def _input_value(row):
 
 def _invocation_case(action, abi):
     arguments = ", ".join(["source", *(_input_value(row) for row in action["inputs"])])
+    guard = ""
+    if abi["parameter_names"][-1] == "targetPos":
+        guard = ("                var targetPos = AuthoredActionOpen.target(action, source);\n"
+                 "                if (targetPos == null) return 0;\n")
+        arguments += ", targetPos"
     after = source_ui_success_callback(abi)
     return f'''            case {json.dumps(action["id"])}: {{
-                int result = {abi["event_field"]}.invoker().onAction({arguments});
+{guard}                int result = {abi["event_field"]}.invoker().onAction({arguments});
                 if (result > 0) {after["event_field"]}.invoker().afterAction({arguments});
                 return result;
             }}'''
 
 
-def render_source_ui_action_files(plan, *, package, minecraft_version, server_transport=False) -> dict[str, str]:
+def render_source_ui_action_files(plan, *, package, minecraft_version, server_transport=False,
+                                  sections=None) -> dict[str, str]:
     """Render only persisted exact host delegates, never guessed source effects."""
     actions = _source_actions(plan)
     if not actions:
         return {}
+    from .source_action_open_transport import partitioned_action_bindings
+    physical = {row["action_id"] for row in partitioned_action_bindings(plan, sections or {})
+                if row["physical_target"]}
+    if physical and not server_transport:
+        raise ValueError("SOURCE_UI_PHYSICAL_SESSION_TRANSPORT_REQUIRED")
     declarations, invocations = [], []
     for action in actions:
-        abi = _source_ui_event_abi(action["id"], action["inputs"], package)
+        abi = _source_ui_event_abi(action["id"], action["inputs"], package,
+                                   physical=action["id"] in physical)
         declarations.append(_event_declaration(abi))
         declarations.append(_success_declaration(abi))
         invocations.append(_invocation_case(action, abi))
@@ -132,10 +144,10 @@ public final class AuthoredSourceActions {{
 
 
 def materialize_source_ui_action_files(plan, *, root, package, minecraft_version, assert_owned,
-                                       server_transport=False):
+                                       server_transport=False, sections=None):
     """Apply the production backend's strict ownership check before replacement."""
     files = render_source_ui_action_files(plan, package=package, minecraft_version=minecraft_version,
-                                          server_transport=server_transport)
+                                          server_transport=server_transport, sections=sections)
     for path in files:
         assert_owned(root, path, marker=SOURCE_UI_OWNER_MARKER)
     return files
