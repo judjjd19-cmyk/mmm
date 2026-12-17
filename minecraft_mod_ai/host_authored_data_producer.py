@@ -125,6 +125,19 @@ def _root_for_type(router, context, required_java_type, identity: str) -> str:
     return value["root_kind"]
 
 
+def _collect_new_data(delegate, messages, identity, root, direct_ref, record):
+    from .runtime_data_record_views import is_registry_record
+    from .source_platform_data_compiler import _collect_source_data_pages, _host_pointer
+
+    if direct_ref is not None and root == "map" and is_registry_record(record):
+        from .fixed_template_generation import _validate_native_arguments
+        from .registry_record_batch import collect_registry_entries
+        return collect_registry_entries(
+            delegate, messages, identity, _host_pointer, _validate_native_arguments)
+    return _collect_source_data_pages(
+        delegate, messages, "design_data_nodes_" + identity, fixed_root_kind=root)
+
+
 def produce_requirement_design_data(
     router, *,
     behavior: Mapping[str, Any],
@@ -138,9 +151,8 @@ def produce_requirement_design_data(
     original request text survive compilation and replay, so model output
     cannot later be relabeled as a verified Minecraft runtime observation.
     """
-    from .registry_record_batch import collect_design_value
     from .source_platform_data_compiler import (
-        _collect_source_data_pages, _source_data_from_nodes, _host_pointer,
+        _collect_source_data_pages, _source_data_from_nodes,
     )
     requirement = str(behavior.get("requirement_id") or "").strip()
     behavior_id = str(behavior.get("behavior_id") or "").strip()
@@ -264,8 +276,7 @@ def produce_requirement_design_data(
                 identity=identity, collect_pages=_collect_source_data_pages,
                 decode_nodes=_source_data_from_nodes)
         else:
-            candidate = collect_design_value(delegate, messages, identity, root, direct_ref,
-                                             record, _collect_source_data_pages, _host_pointer)
+            candidate = _collect_new_data(delegate, messages, identity, root, direct_ref, record)
         return candidate, validate_whole_tree(candidate)
 
     from .construction_journal import JournaledConstructionRouter

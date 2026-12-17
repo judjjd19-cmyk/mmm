@@ -7,28 +7,24 @@ from __future__ import annotations
 
 import json
 
+from .host_port_schema import closed_object
 from .source_data_progress import SourceDataProgress
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
-
-
-def _object(**fields):
-    return {"type": "object", "properties": fields, "required": list(fields),
-            "additionalProperties": False}
 
 
 def _fields(levels):
     # The llama transport encodes numeric JSON as decimal strings. Tag
     # them so "001" and similar string identifiers never change type.
-    number = _object(numeric={"type": "string", "maxLength": 64,
-                              "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"})
+    number = closed_object({"numeric": {"type": "string", "maxLength": 64,
+                              "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"}})
     choices = [token_budgeted_text({"type": "string"}), {"type": "boolean"}, number]
     if levels:
-        choices.append(_object(fields=_fields(levels - 1)))
+        choices.append(closed_object({"fields": _fields(levels - 1)}))
     value = {"anyOf": [*choices, token_budgeted_array({"anyOf": choices})]}
-    return token_budgeted_array(_object(key=token_budgeted_text(), value=value), min_items=1)
+    return token_budgeted_array(closed_object({"key": token_budgeted_text(), "value": value}), min_items=1)
 
 
-_SCHEMA = _object(entries=_fields(2))
+_SCHEMA = closed_object({"entries": _fields(2)})
 
 
 def _emit(nodes, path, value, pointer):
@@ -59,12 +55,7 @@ def _emit_fields(nodes, path, fields, pointer):
         _emit(nodes, (*path, key), field["value"], pointer)
 
 
-def collect_design_value(delegate, messages, identity, root, direct_ref, record, collect, pointer):
-    from .runtime_data_record_views import is_registry_record
-    from .fixed_template_generation import _validate_native_arguments
-
-    if not (direct_ref and root == "map" and is_registry_record(record)):
-        return collect(delegate, messages, "design_data_nodes_" + identity, fixed_root_kind=root)
+def collect_registry_entries(delegate, messages, identity, pointer, validate):
     name = "design_registry_entries_" + identity
     SourceDataProgress(name).before_call((), 0, 0)
     # Preserve the approved data and source quote. Replace the generic
@@ -82,7 +73,7 @@ def collect_design_value(delegate, messages, identity, root, direct_ref, record,
             "references, Java or serialized JSON. No pagination. Never invent live state.")},
         {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}],
         data_name=name, parameters=_SCHEMA)
-    entries = _validate_native_arguments(reply, _SCHEMA)["entries"]
+    entries = validate(reply, _SCHEMA)["entries"]
     nodes = []
     _emit_fields(nodes, (), entries, pointer)
     return {"root_kind": "map", "root_text": "", "nodes": nodes}
