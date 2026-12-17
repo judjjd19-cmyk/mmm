@@ -119,15 +119,7 @@ def test_nonexistent_source_quote_is_not_a_durable_behavior(tmp_path):
             "state_reads": [],
             "state_writes": [],
         },
-        {
-            "status": "complete",
-            "intent": "",
-            "source_quote": "",
-            "trigger": "",
-            "effects": "",
-            "state_reads": [],
-            "state_writes": [],
-        },
+        {"status": "complete"},
     )
     good = _journal(tmp_path, valid)
     accepted = author_behavior_requirements(scope, good)
