@@ -222,6 +222,17 @@ def _identity(api, inputs, scope):
     return _world_dimension(api, kind, receiver)
 
 
+def _event_identity(api, inputs, scope, event, behavior, owners):
+    from .block_instance_tick_abi import is_block_instance_tick
+    from .placed_actor_identity import LINK, actor_context
+    if scope == "player" and event.get(LINK) and is_block_instance_tick(event):
+        if (event.get("behavior_id") != behavior.get("behavior_id")
+                or not event.get("producer_source_sha256")):
+            return None
+        return actor_context(event["event_owner"], event[LINK], inputs, behavior, owners)
+    return _identity(api, inputs, scope)
+
+
 def callback_state_owner_conflicts(event, behavior, owners, api):
     """Validate the entire canonical state identity contract on one inspected SAM.
 
@@ -250,7 +261,7 @@ def callback_state_owner_conflicts(event, behavior, owners, api):
     return tuple(sorted(
         scope for scope in scoped
         if scope not in {"player", "world", "dimension", "team", "custom_team", "block"}
-        or _identity(api, inputs, scope) is None
+        or _event_identity(api, inputs, scope, event, behavior, owners) is None
     ))
 
 
@@ -272,7 +283,7 @@ def require_callback_state_write_accessors(event, behavior, owners, api, contrac
     contexts = {
         scope: evidence
         for scope in sorted(scoped & {"player", "world", "dimension", "team", "custom_team", "block"})
-        if (evidence := _identity(api, inputs, scope)) is not None
+        if (evidence := _event_identity(api, inputs, scope, event, behavior, owners)) is not None
     }
     from .host_callback_body import _required_state_write_slots
     return _required_state_write_slots({
@@ -295,6 +306,16 @@ def require_callback_state_owner_contract(event, behavior, owners, api):
         )
 
 
+def _handler_identity(api, inputs, scope, placed, behavior, owners):
+    from .placed_actor_identity import LINK, actor_context
+    if scope == "block" and placed is not None:
+        from .placed_instance_dispatch import target_identity
+        return target_identity(api, inputs, placed["position"])
+    if scope == "player" and placed and placed.get(LINK):
+        return actor_context(placed["registry"], placed[LINK], inputs, behavior, owners)
+    return _identity(api, inputs, scope)
+
+
 def bind_callback_state_context(frame, api, *, owners=None):
     behavior = frame.get("host_behavior_contract") or {}
     if owners is None:
@@ -307,11 +328,7 @@ def bind_callback_state_context(frame, api, *, owners=None):
     for scope in sorted({owners[name] for name in relevant if name in owners}):
         if scope in {"world", "dimension", "player", "team", "custom_team", "block"}:
             placed = frame.get("host_placed_instance")
-            if scope == "block" and placed is not None:
-                from .placed_instance_dispatch import target_identity
-                identity = target_identity(api, inputs, placed["position"])
-            else:
-                identity = _identity(api, inputs, scope)
+            identity = _handler_identity(api, inputs, scope, placed, behavior, owners)
             if identity is not None:
                 contexts[scope] = identity
     frame["host_callback_state_owners"] = owners

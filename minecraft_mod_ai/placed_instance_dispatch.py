@@ -64,6 +64,8 @@ def resolve_placed_receipts(bindings, behaviors, owners, state_contracts=()):
         if not _FQCN.fullmatch(registry):
             raise ValueError("PLACED_STATE_REGISTRY_IDENTITY_INVALID")
         result[bid] = {**item, "registry": registry, "state_owner": model}
+    from .block_instance_sampling_runtime import verify_materialized_links
+    verify_materialized_links(bindings, rows, result, variables)
     return result
 
 
@@ -184,6 +186,22 @@ def native_block_candidates(api, inputs, plan):
     return result
 
 
+def _placed_commit(plan, event, api, names, lines, unhandled):
+    from .placed_actor_identity import CAPTURE
+    from .host_callback_state_context import _identity
+    registry = plan["registry"]
+    if not plan.get(CAPTURE):
+        return registry + "::commitPlacedState"
+    if plan["mode"] != "create":
+        raise ValueError("PLACED_ACTOR_CREATE_REQUIRED")
+    actor = _identity(api, list(zip(event["parameters"], names, strict=True)), "player")
+    if not actor or "__mmmPlacementPlayer" in names:
+        raise ValueError("PLACED_ACTOR_SERVER_PLAYER_REQUIRED")
+    lines.append(f"final var __mmmPlacementPlayer = {actor[0]};")
+    lines.append(f"if (__mmmPlacementPlayer == null) {unhandled}")
+    return f"{registry}.createdStateCommit(__mmmPlacementPlayer.{actor[1]})"
+
+
 def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
     inventory = plan.get("inventory")
     if len(names) != len(event["parameters"]) or any(
@@ -222,10 +240,11 @@ def wrap_dispatch(plan, event, api, names, body, results, *, after_success=""):
     else:
         wrapper = f"{registry}.runPlacedWorldSnapshot({WORLD}, {POSITION}, {json.dumps(plan['mode'])},"
         locate = f"{registry}.placedStateOwner({WORLD}, {POSITION})"
+    commit = _placed_commit(plan, event, api, names, lines, unhandled)
     lines.extend([f"final boolean {APPLIED} = {wrapper}",
                   f"    () -> {inventory_prefix}{state}.runPlacedState({IDENTITY}, {json.dumps(plan['mode'])},",
                   f"    java.util.Set.of({fields}), () -> {locate},",
-                  f"    {registry}::snapshotPlacedState, {registry}::commitPlacedState, () -> {{",
+                  f"    {registry}::snapshotPlacedState, {commit}, () -> {{",
                   body, "}))" + inventory_suffix + ";"])
     if after_success:
         lines.append("if (" + APPLIED + ") {\n" + after_success + "\n}")

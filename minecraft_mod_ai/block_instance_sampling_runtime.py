@@ -35,6 +35,7 @@ def materialized_sampling_events(bindings, behaviors, owners):
     selected = json.loads(bindings.get(BINDING) or "{}")
     if not selected:
         return {}
+    links = materialized_actor_links(bindings, behaviors)
     owners = tuple(owners.values())
     rows = {row["behavior_id"]: row for row in behaviors}
     result = {}
@@ -51,4 +52,32 @@ def materialized_sampling_events(bindings, behaviors, owners):
         if len(matches) != 1:
             raise ValueError("BLOCK_INSTANCE_SAMPLING_MATERIALIZED_OWNER_REQUIRED: " + identity)
         result[identity] = _event(matches[0], identity, blocks)
+        result[identity].update(links.get(identity, {}))
     return result
+
+
+def verify_materialized_links(bindings, rows, entries, variables):
+    from .placed_actor_identity import CAPTURE, LINK, verified_links
+    sampled = json.loads(bindings.get(BINDING) or "{}")
+    reads = verified_links(rows, entries, variables, sampled)
+    captures = set()
+    for bid in reads:
+        receipt = sampled[bid]
+        if (not receipt_matches(rows[bid], receipt)
+                or list(receipt_blocks(receipt)) != entries[bid]["blocks"]):
+            raise ValueError("PLACED_ACTOR_SAMPLING_DRIFT: " + bid)
+        captures.update(entries[bid][LINK]["creates"])
+    if any(entry.get(CAPTURE, False) is not (bid in captures) for bid, entry in entries.items()):
+        raise ValueError("PLACED_ACTOR_CAPTURE_DRIFT")
+    return {bid: {LINK: entries[bid][LINK]} for bid in reads}
+
+
+def materialized_actor_links(bindings, behaviors):
+    from .placed_instance_plan import BINDING
+    entries = json.loads(bindings.get(BINDING) or "{}")
+    if not entries:
+        return {}
+    variables = json.loads(bindings.get("shared_state_contract_json") or "{}").get(
+        "specification", {}).get("variables", ())
+    rows = {row["behavior_id"]: row for row in behaviors}
+    return verify_materialized_links(bindings, rows, entries, variables)

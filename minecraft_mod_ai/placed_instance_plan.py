@@ -235,6 +235,36 @@ def _receipt(group, rows, decisions):
                           **decisions[r["behavior_id"]]} for r in rows}}
 
 
+def _restore_actor_link(item, decision):
+    from .placed_actor_identity import LINK
+    if LINK in item:
+        decision[LINK] = item[LINK]
+
+
+def _check_actor_links(group, entries, plan):
+    from .placed_actor_identity import verified_links
+    rows = {row["behavior_id"]: row for row in group["rows"]}
+    scoped = {bid: {**entry, "blocks": group["blocks"]} for bid, entry in entries.items()}
+    verified_links(rows, scoped, _variables(plan), group["sampled"])
+
+
+def _actor_creator_ids(receipt):
+    from .placed_actor_identity import LINK
+    return {creator for item in receipt["behaviors"].values()
+            for creator in item.get(LINK, {}).get("creates", ())}
+
+
+def sampled_actor_reads(plan):
+    from .placed_actor_identity import LINK
+    return {bid: item[LINK]["reads"] for receipt in _validate_receipts(plan).values()
+            for bid, item in receipt["behaviors"].items() if LINK in item}
+
+
+def _actor_capture(receipt, bid):
+    from .placed_actor_identity import CAPTURE
+    return {CAPTURE: True} if bid in _actor_creator_ids(receipt) else {}
+
+
 def _validate_receipts(plan):
     saved = getattr(plan, "request_scope", {}).get(KEY, {})
     if not isinstance(saved, dict):
@@ -259,7 +289,9 @@ def _validate_receipts(plan):
                 raise ValueError("PLACED_STATE_READ_EDGE_LOST")
             if decision["mode"] in {"create", "remove"} and "block.state" not in row.get("runtime_state_writes", ()):
                 raise ValueError("PLACED_STATE_NATIVE_TRANSITION_REQUIRED")
+            _restore_actor_link(item, decision)
             decisions[row["behavior_id"]] = decision
+        _check_actor_links(group, entries, plan)
         if any(item["mode"] == "after_remove" and "block.state" in
                next(r for r in rows if r["behavior_id"] == bid).get("runtime_state_writes", ())
                for bid, item in decisions.items()):
@@ -299,6 +331,8 @@ def bind_placed_instance_state(router, plan):
                 target["runtime_state_writes"] = list(dict.fromkeys([
                     "block.state", *target.get("runtime_state_writes", ())]))
             decisions[row["behavior_id"]] = decision
+        from .placed_actor_identity import bind_actor_reads
+        bind_actor_reads(router, group, rows, decisions, _variables(plan))
         receipts[group["requirement_id"]] = _receipt(
             group, [rows[r["behavior_id"]] for r in group["rows"]], decisions)
     scope[KEY] = receipts
@@ -315,7 +349,7 @@ def feature_placed_bindings(plan, requirements):
     receipts = _validate_receipts(plan)
     rows = {row["behavior_id"]: row for row in plan.request_scope.get("behavior_requirements", ())}
     return {bid: {"requirement_id": rid, "blocks": receipt["blocks"],
-                  "fields": receipt["fields"], **item,
+                  "fields": receipt["fields"], **item, **_actor_capture(receipt, bid),
                   **({"restore_substrate": "block.state" in rows[bid].get("runtime_state_writes", ())}
                      if item["mode"] == "after_remove" else {})}
             for rid, receipt in receipts.items() if rid in requirements
