@@ -101,3 +101,68 @@ def test_same_engine_independent_owner_graphs(prefix, position):
     sections["state_model"]["specification"]["updates"] = [{
         "mutation": [{"target": fields[0], "operator": "=", "value": {"kind": "literal", "value": 0}}]}]
     assert not placed_fields(bind_placed_instance_state(router, replace(plan, structured_sections=sections)))
+
+
+class ActorChoice(Choose):
+    def __init__(self, fields, blocks, choice):
+        super().__init__("relay", "above_callback_block", fields, blocks)
+        self.choice = choice
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        if data_name == "resolve_placed_actor_relay_advance":
+            from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+            assert_atomic_model_schema(parameters, surface=data_name)
+            self.calls.append(data_name)
+            assert json.loads(messages[-1]["content"])["creators"][0]["behavior_id"] == "relay_create"
+            return {"identity": self.choice}
+        return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
+
+
+def _actor_plan(choice="placement_actor", shared=True, write=False):
+    plan, requirement, fields, blocks = fixture("relay")
+    variables = plan.structured_sections["state_model"]["specification"]["variables"]
+    variables.append(dict(variables[0], owner="player", name="phase"))
+    rows = plan.request_scope["behavior_requirements"]
+    if shared:
+        rows[0]["state_reads"].append("phase")
+    rows[1]["state_reads"].append("phase")
+    if write:
+        rows[1]["state_writes"].append("phase")
+    router = ActorChoice(fields, blocks, choice)
+    return router, bind_sampling_plan(router, plan, "26.2"), requirement
+
+
+def test_tick_can_only_read_the_confirmed_physical_creators_state():
+    from minecraft_mod_ai.block_instance_sampling_plan import validate_sampling_state_owners
+    from minecraft_mod_ai.placed_instance_plan import KEY
+    router, plan, requirement = _actor_plan()
+    with pytest.raises(ValueError, match="SAMPLING_STATE_OWNER_UNSATISFIED"):
+        validate_sampling_state_owners(plan)
+    bound = bind_placed_instance_state(router, plan)
+    validate_sampling_state_owners(bound)
+    links = feature_placed_bindings(bound, [requirement])
+    assert links["relay_create"]["capture_placement_actor"] is True
+    assert "capture_placement_actor" not in links["relay_remove"]
+    assert links["relay_advance"]["placement_actor"]["reads"] == ["phase"]
+    assert bind_placed_instance_state(None, bound) is bound
+    for invalid in (None, {}, dict(links["relay_advance"]["placement_actor"], reads=["other"])):
+        scope = deepcopy(bound.request_scope)
+        scope[KEY][requirement]["behaviors"]["relay_advance"]["placement_actor"] = invalid
+        with pytest.raises(ValueError, match="PLACED_ACTOR_EVIDENCE_DRIFT"):
+            validate_sampling_state_owners(replace(bound, request_scope=scope))
+    sections = deepcopy(bound.structured_sections)
+    sections["state_model"]["specification"]["variables"][-1]["default"] = "5"
+    with pytest.raises(ValueError, match="PLACED_ACTOR_EVIDENCE_DRIFT"):
+        validate_sampling_state_owners(replace(bound, structured_sections=sections))
+
+
+@pytest.mark.parametrize("choice,shared,write", [
+    ("unresolved", True, False), ("placement_actor", False, False), ("placement_actor", True, True)])
+def test_ambiguous_actor_or_player_mutation_cannot_borrow_a_player(choice, shared, write):
+    from minecraft_mod_ai.block_instance_sampling_plan import validate_sampling_state_owners
+    router, plan, requirement = _actor_plan(choice, shared, write)
+    bound = bind_placed_instance_state(router, plan)
+    assert ("resolve_placed_actor_relay_advance" in router.calls) == (shared and not write)
+    assert "placement_actor" not in feature_placed_bindings(bound, [requirement])["relay_advance"]
+    with pytest.raises(ValueError, match="SAMPLING_STATE_OWNER_UNSATISFIED"):
+        validate_sampling_state_owners(bound)

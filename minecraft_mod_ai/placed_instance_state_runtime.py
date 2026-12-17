@@ -13,12 +13,48 @@ import re
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 TYPES = frozenset({"boolean", "int", "long", "double", "string"})
 
-ENTITY_MEMBERS = """        private final java.util.Map<String, String> mmmPlacedState = new java.util.HashMap<>();
+ENTITY_MEMBERS = """        private java.util.UUID mmmPlacementActor;
+        private final java.util.Map<String, String> mmmPlacedState = new java.util.HashMap<>();
 """
-SAVE = '            output.store("mmmPlacedState", MMM_INSTANCE_HISTORY_CODEC, mmmPlacedState);\n'
-LOAD = """            mmmPlacedState.clear();
+SAVE = """            output.store("mmmPlacedState", MMM_INSTANCE_HISTORY_CODEC, mmmPlacedState);
+            if (mmmPlacementActor != null)
+                output.store("mmmPlacementActor", com.mojang.serialization.Codec.STRING, mmmPlacementActor.toString());
+"""
+LOAD = """            mmmPlacementActor = null;
+            input.read("mmmPlacementActor", com.mojang.serialization.Codec.STRING).ifPresent(text -> {
+                if (text.length() == 36) {
+                    try {
+                        java.util.UUID id = java.util.UUID.fromString(text);
+                        if (id.toString().equals(text)) mmmPlacementActor = id;
+                    } catch (IllegalArgumentException invalid) {
+                        // Corrupt or legacy data never authorizes another player.
+                    }
+                }
+            });
+            mmmPlacedState.clear();
             mmmPlacedState.putAll(input.read("mmmPlacedState", MMM_INSTANCE_HISTORY_CODEC)
                 .orElse(java.util.Map.of()));
+"""
+
+
+ACTOR_MEMBERS = """    public static java.util.UUID placementActor(BlockEntity owner) {
+        if (!(owner instanceof GeneratedBlockEntity instance) || instance.isRemoved()) return null;
+        return instance.mmmPlacementActor;
+    }
+
+    public static java.util.function.BiConsumer<BlockEntity, java.util.Map<String, String>>
+            createdStateCommit(java.util.UUID actor) {
+        java.util.Objects.requireNonNull(actor);
+        return (owner, values) -> {
+            if (!(owner instanceof GeneratedBlockEntity instance) || instance.isRemoved()
+                    || instance.mmmPlacementActor != null)
+                throw new IllegalStateException("Invalid placement actor assignment");
+            commitPlacedState(instance, values);
+            instance.mmmPlacementActor = actor;
+            instance.setChanged();
+        };
+    }
+
 """
 
 
@@ -119,7 +155,7 @@ def registry_members(count):
         return state;
     }
 
-    public static java.util.Map<String, String> snapshotPlacedState(BlockEntity owner) {
+""" + ACTOR_MEMBERS + """    public static java.util.Map<String, String> snapshotPlacedState(BlockEntity owner) {
         if (!(owner instanceof GeneratedBlockEntity instance))
             throw new IllegalArgumentException("Invalid placed state owner");
         return java.util.Map.copyOf(instance.mmmPlacedState);
