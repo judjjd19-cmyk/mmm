@@ -13,6 +13,7 @@ import math
 import re
 from collections.abc import Mapping
 
+from .source_data_progress import SourceDataProgress
 from .source_runtime_values import _configuration_value
 from .java_region_parser import _parse
 from .token_budgeted_text import token_budgeted_text, token_budgeted_array
@@ -137,7 +138,7 @@ def _host_pointer(parts):
 
 def _collect_source_data_pages(
     delegate, messages, data_name, *, fixed_root_kind=None,
-    transaction_retry_budget=None, require_nonempty_root=False, role="coder",
+    transaction_retry_budget=None, require_nonempty_root=False, role="coder", progress=None,
 ):
     """Author values, not addressing instructions.
 
@@ -154,6 +155,7 @@ def _collect_source_data_pages(
     )
     from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
 
+    progress = progress or SourceDataProgress(data_name)
     pending = deque([((), fixed_root_kind)])
     nodes = []
     root_kind = root_text = None
@@ -164,11 +166,7 @@ def _collect_source_data_pages(
         while True:
             schema = _child_page_schema(kind, len(parent),
                                         accepted_keys=tuple(siblings) if kind == "map" else ())
-            # A completed root can explicitly close after its last full
-            # page. Requiring a fresh root child on every continuation
-            # forced the model to repeat an existing key or invent one.
-            if siblings:
-                schema["properties"]["nodes"]["minItems"] = 0
+            # _child_page_schema allows a final empty page for every container.
             structured_output_token_ceiling(
                 effective_model_transport_schema(schema),
                 absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
@@ -182,13 +180,13 @@ def _collect_source_data_pages(
                 "accepted_nodes_count": len(nodes),
                 "recent_tree_nodes": nodes[-16:],
                 "contract": (
-                    "Return only immediate children of this container. "
+                    "Provide a finite concrete value, never an expanding template. "
+                    "Return all remaining immediate children that fit, then set has_more=false. "
                     "A map child key is its literal property name; a list "
                     "child key is empty. The host assigns array positions "
                     "and visits every nested map/list separately. For a "
                     "container child, text is empty. has_more means more "
                      "siblings in this container, not descendants. "
-                     "Return immediate siblings that fit the available response budget. "
                     "Do not repeat keys already accepted; the host owns key identity. "
                     "If this container "
                      "is complete, return nodes=[] and has_more=false. "
@@ -207,7 +205,8 @@ def _collect_source_data_pages(
                 if correction:
                     name += "_repair_" + str(correction)
                 name += "_page_" + str(page_idx)
-                request_context = dict(context)
+                remaining = progress.before_call(parent, len(pending), len(nodes))
+                request_context = dict(context, spare_calls_after_queued_containers=remaining)
                 if rejected:
                     request_context["rejected_page"] = rejected
                 try:
@@ -273,6 +272,7 @@ def _collect_source_data_pages(
                 if root_kind is None:
                     root_kind, root_text = chosen, page["root_text"]
                 kind = chosen
+                progress.observe(parent, page)
                 siblings.update(staged)
                 nodes.extend(fresh)
                 pending.extend(children)
@@ -298,6 +298,7 @@ def _validated_source_data_inference(delegate, messages, data_name, validate, *,
     No failed or partial tree is journaled and nested retries cannot multiply.
     """
     from .structured_output import StructuredOutputValidationError
+    progress = SourceDataProgress(data_name)
     retry_budget = [1]
     attempt = 0
     correction = None
@@ -310,7 +311,7 @@ def _validated_source_data_inference(delegate, messages, data_name, validate, *,
                 }, ensure_ascii=False)}]
             combined = _collect_source_data_pages(
                 delegate, scoped, data_name + "_attempt_" + str(attempt),
-                transaction_retry_budget=retry_budget,
+                transaction_retry_budget=retry_budget, progress=progress,
                 require_nonempty_root=require_nonempty_root)
             return combined, validate(combined)
         except (ValueError, StructuredOutputValidationError) as error:

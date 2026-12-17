@@ -2543,6 +2543,8 @@ class CompleteProductionOrchestrator:
             review_workers = max(1, min(4, int(capacities['cpu_io'])))
         review_pool = ThreadPoolExecutor(max_workers=max(1, review_workers), thread_name_prefix='blockbench_review')
         node_futures: dict[str, Future[Any]] = {}
+        from .source_data_progress import GenerationPageScope
+        page_scope = GenerationPageScope()
         generation_errors: dict[str, str] = {}
         source_dependency_failures: dict[str, dict[str, Any]] = {}
         report_path = project_root / '.minecraft_ai' / 'construction-failures.json'
@@ -2614,14 +2616,14 @@ class CompleteProductionOrchestrator:
             # Model/tool/compiler layers own their own bounded waits and liveness checks.
             args = (process_node, node)
             if resource_class == 'llm':
-                return llm_pool.submit(*args)
+                return llm_pool.submit(page_scope.run, *args)
             if resource_class == 'image_gpu':
                 raise CompleteProductionError(
                     "AI_TEXTURE_GENERATION_REMOVED: image work cannot be scheduled"
                 )
             if resource_class == 'commit':
-                return commit_pool.submit(*args)
-            return cpu_pool.submit(*args)
+                return commit_pool.submit(page_scope.run, *args)
+            return cpu_pool.submit(page_scope.run, *args)
 
         lease_heartbeat_stop = threading.Event()
         lease_heartbeat_errors: list[BaseException] = []
@@ -2685,12 +2687,12 @@ class CompleteProductionOrchestrator:
                                 flush=True,
                             )
                             continue
-                        # Preserve this node's failure but continue ready,
-                        # independent work; failed prerequisites remain blocked.
+                        # Keep partial builds. Stop speculative data paging on terminal failures.
                         generation_errors[node_id] = error_text
                         from .generation_source_recovery import failure_record
                         source_failure = failure_record(exc)
                         source_dependency_failures.pop(node_id, None)
+                        page_scope.note_failure(source_failure)
                         if source_failure is not None:
                             source_dependency_failures[node_id] = source_failure
                 for node_id in done_ids:
@@ -2703,11 +2705,7 @@ class CompleteProductionOrchestrator:
                     cold_start_node_id = None
 
                 # When a completed feature is waiting for a JAR, pause only
-                # NEW generation admissions. Already-running independent work
-                # finishes in parallel; then an immutable snapshot is copied,
-                # and new work resumes immediately while Gradle builds it.
-                # Without this drain, a continuously busy producer pool could
-                # postpone every candidate until the entire mod is finished.
+                # NEW generation admissions until a stable snapshot can be copied.
                 progressive_drain = False
                 if progressive_builds is not None:
                     try:

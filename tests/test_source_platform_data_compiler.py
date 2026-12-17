@@ -371,3 +371,102 @@ def test_container_children_have_no_independent_nonempty_text_choice_in_decoder(
         assert not validator.is_valid(_page(root_kind, [_node(key, "boolean", "not a bool")]))
         assert validator.is_valid(_page(root_kind, [_node(key, "integer", "12")]))
         assert effective_structured_output_token_ceiling(schema) <= 4096
+
+
+class _ScriptedData:
+    def __init__(self, make):
+        self.make = make
+        self.calls = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        self.calls.append(data_name)
+        assert len(self.calls) < 40, "unbounded page generation"
+        return self.make(len(self.calls))
+
+
+@pytest.mark.parametrize("pattern,reason,count", [
+    ("identical", "repeated_open_page", 4),
+    ("changing", "request_budget", 32),
+    ("nested", "container_depth", 13),
+    ("wide", "request_budget", 1),
+])
+def test_runaway_data_cannot_restart_as_a_tree_repair(pattern, reason, count):
+    from minecraft_mod_ai.source_platform_data_compiler import _validated_source_data_inference
+    from minecraft_mod_ai.source_data_progress import SourceDataStopped
+
+    def generate(n):
+        if pattern == "identical":
+            return _page("list", [_node("", "integer", "1")], True)
+        if pattern == "nested":
+            return _page("map", [_node("level" + str(n), "map")])
+        if pattern == "wide":
+            return _page("list", [_node("", "map") for _ in range(32)])
+        return _page("map", [_node(str(n), "integer", str(n))], True)
+
+    model = _ScriptedData(generate)
+    with pytest.raises(SourceDataStopped, match=reason + " data=one_tree calls=" + str(count)):
+        _validated_source_data_inference(model, [], "one_tree", lambda _: pytest.fail("partial tree"))
+    assert len(model.calls) == count
+
+
+def test_page_time_budget_prevents_next_call_even_with_fresh_keys(monkeypatch):
+    from minecraft_mod_ai import source_data_progress as progress
+    now = [0.0]
+    monkeypatch.setattr(progress, "monotonic", lambda: now[0])
+
+    def generate(n):
+        now[0] += 150
+        return _page("map", [_node(str(n), "integer", str(n))], True)
+
+    model = _ScriptedData(generate)
+    with pytest.raises(progress.SourceDataStopped, match="elapsed_budget"):
+        _collect_source_data_pages(model, [], "slow", fixed_root_kind="map")
+    assert len(model.calls) == 2
+
+
+def test_tree_repair_and_invalid_pages_share_admission_budget(monkeypatch):
+    from minecraft_mod_ai.source_platform_data_compiler import _validated_source_data_inference
+    from minecraft_mod_ai.source_data_progress import SourceDataStopped, SourceDataProgress
+    monkeypatch.setattr(SourceDataProgress, "max_calls", 2)
+    model = _ScriptedData(lambda n: _page("map", [_node(str(n), "integer", str(n))], n == 2))
+
+    def reject(_):
+        raise ValueError("typed tree invalid")
+
+    with pytest.raises(SourceDataStopped, match="request_budget"):
+        _validated_source_data_inference(model, [], "tree", reject)
+    assert model.calls == ["tree_attempt_0_page_0", "tree_attempt_1_page_0"]
+
+
+def test_failed_sibling_stops_new_pages_across_worker_contexts_only():
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from minecraft_mod_ai.source_data_progress import GenerationPageScope, SourceDataStopped
+
+    scope = GenerationPageScope()
+    scope.note_failure({"job_id": "recoverable-source"})
+
+    def generate(n):
+        scope.note_failure(None)
+        return _page("list", [_node("", "integer", "1")], n == 1)
+
+    model = _ScriptedData(generate)
+
+    def collect():
+        return _collect_source_data_pages(model, [], "tree", fixed_root_kind="list")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = scope.run(lambda: pool.submit(copy_context().run, collect))
+        with pytest.raises(SourceDataStopped, match="terminal_generation_failure"):
+            future.result(timeout=10)
+        with pytest.raises(SourceDataStopped, match="terminal_generation_failure"):
+            scope.run(collect)
+        assert len(model.calls) == 1
+        assert _source_data_from_nodes(pool.submit(collect).result(timeout=10)) == [1]
+        assert _source_data_from_nodes(GenerationPageScope().run(collect)) == [1]
+
+
+def test_finite_tree_may_close_at_last_call_with_equal_values():
+    model = _ScriptedData(lambda n: _page("list", [_node("", "integer", "1")], n < 4))
+    wire = _collect_source_data_pages(model, [], "finite", fixed_root_kind="list")
+    assert _source_data_from_nodes(wire) == [1] * 4
