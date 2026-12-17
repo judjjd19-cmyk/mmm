@@ -508,3 +508,30 @@ def test_same_original_data_reuses_one_atomic_journal_row_across_behavior_consum
     assert read(restored, second) == next_use
     assert restored.position == 1
     assert len(restored.rows) == 1
+
+
+def test_stalled_data_never_publishes_a_partial_tree_and_can_resume(tmp_path, monkeypatch):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    from minecraft_mod_ai.source_data_progress import SourceDataProgress
+
+    monkeypatch.setattr(SourceDataProgress, "max_calls", 2)
+    spec = {"target_path": "src/main/java/example/Probe.java", "language": "java"}
+    context = {"target": {}, "prerequisite_hashes": {}, "authoring_contract": {}}
+    model = DesignRouter(nodes=[{"key": "item" + str(i), "kind": "integer", "text": str(i)}
+                                for i in range(4)])
+    router = JournaledConstructionRouter(model, tmp_path, spec, context)
+    args = dict(behavior=_behavior(), source_name="phase_table", source_records=_design_records(),
+                callback_params=_params(), symbols={}, strict_source=True,
+                allow_source_authoring=True, required_java_type="java.util.Map")
+    with pytest.raises(RuntimeSourceWorkRequired) as blocked:
+        plan_runtime_value(router, **args)
+    assert "SOURCE_DATA_GENERATION_STOPPED: request_budget" in blocked.value.graph["blocking_reason"]
+    assert len(model.calls) == 2
+    assert not router.rows
+
+    fresh = JournaledConstructionRouter(DesignRouter(), tmp_path, spec, context)
+    valid = plan_runtime_value(fresh, **args)
+    assert len(fresh.rows) == 1
+    replay = JournaledConstructionRouter(DesignRouter(), tmp_path, spec, context)
+    assert plan_runtime_value(replay, **args) == valid
+    assert not replay.router.calls
