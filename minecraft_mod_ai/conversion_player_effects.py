@@ -82,10 +82,14 @@ def _columns(view, behavior):
     return numeric, strings, catalogue
 
 
-def _writes(behavior):
-    from .native_inventory_plan import INVENTORY_WRITE_NAMES
-    return sorted(set(behavior.get("runtime_state_writes") or ()) -
-                  (INVENTORY_WRITE_NAMES | {"block.state"}))
+def _state_bindings(scope):
+    return (scope or {}).get("behavior_state_bindings", {})
+
+
+def _writes(behavior, scope=None):
+    from .native_inventory_views import inventory_writes
+    inventory = inventory_writes(behavior, _state_bindings(scope))
+    return sorted(set(behavior.get("runtime_state_writes") or ()) - inventory - {"block.state"})
 
 
 def _schema(numeric, strings, writes):
@@ -100,9 +104,9 @@ def _schema(numeric, strings, writes):
             "required": list(properties), "additionalProperties": False}
 
 
-def _compile(view, behavior, selection, bindings):
+def _compile(view, behavior, selection, bindings, scope=None):
     numeric, strings, _ = _columns(view, behavior)
-    writes = _writes(behavior)
+    writes = _writes(behavior, scope)
     Draft202012Validator(_schema(numeric, strings, writes)).validate(selection)
     statuses = strings[selection["status"]]
     if set(bindings) != (set(statuses.values()) if statuses else set()):
@@ -163,7 +167,7 @@ def bind_player_effect_contracts(router, plan):
         identity = _source(view, behavior)
         old = previous.get(action)
         if old is not None and old.get("schema") == SCHEMA and old.get("source_sha256") == identity:
-            compiled = _compile(view, behavior, old["selection"], old["status_bindings"])
+            compiled = _compile(view, behavior, old["selection"], old["status_bindings"], scope)
             if compiled != old["compiled"]:
                 raise ValueError("CONVERSION_PLAYER_EFFECT_RECEIPT_DRIFT")
             result[action] = deepcopy(old)
@@ -171,7 +175,7 @@ def bind_player_effect_contracts(router, plan):
 
         def author():
             numeric, strings, catalogue = _columns(view, behavior)
-            writes = _writes(behavior)
+            writes = _writes(behavior, scope)
             schema = _schema(numeric, strings, writes)
             selection = router.generate_structured_data("planner", [
                 {"role": "system", "content": (
@@ -210,7 +214,7 @@ def bind_player_effect_contracts(router, plan):
                     parameters=status_schema)
                 Draft202012Validator(status_schema).validate(selected)
                 bindings[value] = selected["effect"]
-            compiled = _compile(view, behavior, selection, bindings)
+            compiled = _compile(view, behavior, selection, bindings, scope)
             return {"schema": SCHEMA, "source_sha256": identity, "selection": selection,
                     "status_bindings": bindings, "compiled": compiled}
         result[action] = infer_shared_source_owner(router, "conversion-player-effects", identity, author)
@@ -225,7 +229,7 @@ def attach_player_effects(action, view, scope, behavior):
         return view
     if receipt.get("schema") != SCHEMA or receipt.get("source_sha256") != _source(view, behavior):
         raise ValueError("CONVERSION_PLAYER_EFFECT_SOURCE_DRIFT")
-    value = _compile(view, behavior, receipt["selection"], receipt["status_bindings"])
+    value = _compile(view, behavior, receipt["selection"], receipt["status_bindings"], scope)
     if value != receipt["compiled"]:
         raise ValueError("CONVERSION_PLAYER_EFFECT_RECEIPT_DRIFT")
     if not value["write_owners"] and not any(

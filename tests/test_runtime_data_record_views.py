@@ -211,8 +211,7 @@ def test_exact_record_reference_resolves_only_the_declared_owner():
         behavior(missing, owner="req-energy"), missing, binding(missing), records) is None
 
 
-def test_direct_record_alias_producer_reuses_exact_selected_record(monkeypatch):
-    from minecraft_mod_ai import source_platform_data_compiler
+def test_direct_record_alias_producer_reuses_exact_selected_record():
     from minecraft_mod_ai.host_authored_data_producer import verify_design_source_receipt
     ref = "resources_and_ui.data_resources[4]"
     record = {"record_ref": ref, "record": {
@@ -222,19 +221,16 @@ def test_direct_record_alias_producer_reuses_exact_selected_record(monkeypatch):
     other = {"record_ref": "resources_and_ui.data_resources[5]", "record": {
         **record["record"], "purpose": "A completely separate mapping."}}
     calls = []
-    def author(router, messages, *args, **kwargs):
-        import json
-        payload = json.loads(messages[-1]["content"])
-        assert payload["source_records"] == [record]
-        assert kwargs["fixed_root_kind"] == "map"
-        calls.append(1)
-        return {"root_kind": "map", "root_text": "", "nodes": [
-            {"path": "/channel", "kind": "integer", "text": "8"}]}
-    monkeypatch.setattr(source_platform_data_compiler, "_collect_source_data_pages", author)
-    class NoModel:
-        def generate_structured_data(self, *args, **kwargs):
-            raise AssertionError("No duplicate root or alias inference")
-    kwargs = dict(router=NoModel(), callback_params=[], symbols={},
+    class Registry:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            import json
+            payload = json.loads(messages[-1]["content"])
+            assert payload["source_records"] == [record]
+            assert payload["type"] == "map"
+            assert data_name.startswith("design_registry_entries_")
+            calls.append(data_name)
+            return {"entries": [{"key": "channel", "value": {"numeric": "8"}}]}
+    kwargs = dict(router=Registry(), callback_params=[], symbols={},
                   source_records=[record, other], strict_source=True,
                   allow_source_authoring=True)
     b1 = behavior(ref, owner="req-power", bid="first", effect="Read the approved mapping.")
@@ -245,6 +241,7 @@ def test_direct_record_alias_producer_reuses_exact_selected_record(monkeypatch):
                                 binding=binding(alias), shared_plan=first,
                                 required_java_type="java.util.Map")
     assert first["expression"] == second["expression"]
+    assert first["design_source_receipt"]["source_value"] == {"channel": 8}
     assert first["design_source_receipt"]["owned_source_refs"] == [ref]
     assert second["design_source_receipt"]["owned_source_refs"] == [ref]
     assert len(calls) == 1
@@ -342,3 +339,38 @@ def test_schema_annotated_record_uses_one_exact_approved_owner(form):
     assert resolve_owned_design_data_resource(
         {**b, "effects": "Update network route registry every tick"},
         name, binding(name), [row]) is None
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_season_registry_authors_nested_values_in_one_request(duplicate):
+    ref = "resources_and_ui.data_resources[0]"
+    record = {"record_ref": ref, "record": {
+        "kind": "crop_registry", "owner": "server", "source_requirement_id": "req-crop",
+        "purpose": "A read-only map of seasons to ordered lists of crop records."}}
+    calls = []
+    entry = {"key": "spring", "value": [{"fields": [
+        {"key": "crop/id~", "value": "001"},
+        {"key": "days", "value": {"numeric": "3"}},
+        {"key": "chance", "value": {"numeric": "0.25"}},
+        {"key": "available", "value": True}]}]}
+
+    class Registry:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            calls.append(data_name)
+            assert len(calls) == 1
+            assert data_name.startswith("design_registry_entries_")
+            return {"entries": [entry, entry] if duplicate else [entry]}
+
+    def author():
+        return plan_runtime_value(
+            router=Registry(), callback_params=[], symbols={}, source_records=[record],
+            strict_source=True, allow_source_authoring=True, source_name=ref, binding=binding(ref),
+            behavior=behavior(ref, owner="req-crop", effect="Read the approved mapping."))
+
+    if duplicate:
+        with pytest.raises(ValueError, match="REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY"):
+            author()
+    else:
+        assert author()["design_source_receipt"]["source_value"] == {
+            "spring": [{"crop/id~": "001", "days": 3, "chance": 0.25, "available": True}]}
+    assert len(calls) == 1

@@ -68,7 +68,7 @@ class _NativeProjectionAbi:
             for ref, row in symbols.items():
                 if (row.get("kind") == "METHOD" and row.get("name") in _METHOD_NAMES
                         or row.get("kind") == "FIELD"
-                        and row.get("owner") in {_BLOCKS, _REGISTRIES}):
+                        and row.get("owner") in {_BLOCKS, _REGISTRIES, _INVENTORY}):
                     index.setdefault((row.get("owner"), row.get("name")), []).append((ref, row))
             self.planner._mmm_native_projection_index = index
         self.index = index
@@ -269,7 +269,17 @@ def inventory_ingredient_snapshot(behavior, name, params, symbols, records, requ
                         ids, separators=(",", ":")).encode()).hexdigest())
 
 
-def inventory_contents_snapshot(behavior, name, params, symbols, required_type, planner=None):
+def _inventory_limit(abi, inv, behavior, name):
+    if name not in (behavior.get("runtime_state_writes") or ()):
+        return inv + ".getContainerSize()"
+    # Ingredient staging consumes only ordinary inventory slots. Never count
+    # armor or offhand as available inputs for this read/modify/write view.
+    if abi.field(_INVENTORY, "INVENTORY_SIZE", {"int"}) is None:
+        return None
+    return _INVENTORY + ".INVENTORY_SIZE"
+
+
+def inventory_contents_snapshot(behavior, name, params, symbols, required_type, planner=None, *, binding=None):
     """Read a complete detached slot snapshot through the real callback actor.
 
     Copy every actual ItemStack, including empty slots and component data.
@@ -283,9 +293,9 @@ def inventory_contents_snapshot(behavior, name, params, symbols, required_type, 
                "complete", "snapshot", "all", "slot", "slots", "item",
                "items", "stack", "stacks", "components", "component", "nbt",
                "data", "count", "counts"}
-    if (not {"player", "inventory", "contents"} <= words
-            or words - allowed or required_type not in (None, "java.util.List")
-            or name in (behavior.get("runtime_state_writes") or ())):
+    from .native_inventory_views import can_read_slots
+    contents = {"player", "inventory", "contents"} <= words <= allowed
+    if required_type not in (None, "java.util.List") or not can_read_slots(behavior, name, binding, contents):
         return None
     abi = _NativeProjectionAbi(params, symbols, planner)
     if not abi.valid:
@@ -312,11 +322,12 @@ def inventory_contents_snapshot(behavior, name, params, symbols, required_type, 
     while local in {row["name"] for row in abi.params}:
         local += "_"
     inv = actor + ".getInventory()"
-    # Null is an unavailable observation, not a fabricated empty inventory.
-    # The host handler checks it before predicates and effects.
+    limit = _inventory_limit(abi, inv, behavior, name)
+    if not limit:
+        return None
     expression = (
         f"({actor} == null ? null : java.util.stream.IntStream.range(0, "
-        f"{inv}.getContainerSize()).mapToObj({local} -> "
+        f"{limit}).mapToObj({local} -> "
         f"{inv}.getItem({local}).copy()).toList())")
     return {**abi.plan(expression, {}, [_STACK],
                       native_projection="detached_player_inventory_slots"),

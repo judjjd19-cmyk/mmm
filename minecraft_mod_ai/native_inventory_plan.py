@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import json
-import re
 from copy import deepcopy
 from dataclasses import replace
 from jsonschema import Draft202012Validator
 
+from .native_inventory_views import (
+    INVENTORY_WRITE_NAMES as INVENTORY_WRITE_NAMES, inventory_write_port,
+    materialized_writes,
+)
 from .placed_instance_plan import _digest, _source
 from .host_action_occurrence import select_original_player_action
 from .source_occurrence_integrity import occurrence_family
 from .source_behavior_presentation import presentation_behavior_ids
 
+_inventory_write_port = inventory_write_port
 KEY = "native_inventory_transaction_contracts"
 BINDING = KEY + "_json"
 OPERATIONS = ("consume_held", "consume_inventory", "grant_inventory")
-INVENTORY_WRITE_NAMES = frozenset({"player.inventory", "player_inventory"})
+
 DELIVERIES = ("inventory_only", "overflow_drop")
 
 
@@ -242,29 +246,6 @@ def feature_inventory_bindings(plan, requirements):
             if r["operations"] and r["requirement_id"] in requirements}
 
 
-def _inventory_write_port(name, runtime_bindings):
-    """Normalize only a source-bound native player stack-collection alias.
-
-    A vague inventory-related field (capacity, permissions, equipment, other
-    entity inventory, etc.) is not an inventory transfer participant.
-    The transaction receipt and independently bound native observation must
-    both exist before this alias can borrow the physical inventory owner.
-    """
-    if name in INVENTORY_WRITE_NAMES:
-        return "player.inventory"
-    entry = runtime_bindings.get(name)
-    if (not isinstance(entry, dict) or entry.get("binding") != "world_state"
-            or entry.get("original_name") != name or entry.get("observation") != name
-            or entry.get("semantic_status") != "host_native_runtime_owner"):
-        return name
-    if re.fullmatch(
-            r"player(?:'s)?\s+inventory\s+(?:item\s+)?stack\s+contents"
-            r"(?:\s*\(native observation of [^()\r\n]+\))?",
-            name, re.I):
-        return "player.inventory"
-    return name
-
-
 def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     data = json.loads(bindings.get(BINDING) or "{}")
     if not data:
@@ -302,14 +283,8 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         # Native inventory aliases are the same platform-owned collection,
         # not a new unmaterialized state writer.
         runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
-        writes = {_inventory_write_port(name, runtime_bindings)
-                  for name in (row.get("runtime_state_writes") or ())}
-        if effects and "block.state" in writes:
-            raise ValueError("NATIVE_CONVERSION_WORLD_PLAYER_PARTICIPANT_REQUIRED: " + bid)
-        owned = set(effects["write_owners"]) if effects else set()
-        if writes - ({"block.state"} | INVENTORY_WRITE_NAMES | owned):
-            raise ValueError("NATIVE_INVENTORY_UNSUPPORTED_SIDE_EFFECT: " + bid)
         result[bid] = {**receipt, "state_owner": model,
+                       **materialized_writes(row, runtime_bindings, effects),
                        **({"player_effects": effects} if effects else {})}
     return result
 
