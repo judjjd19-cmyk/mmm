@@ -13,6 +13,23 @@ from collections.abc import Mapping, Sequence
 # The categories describe Minecraft observable events, not feature-specific
 # prompts.  Unknown occurrences remain unclassified rather than silently
 # becoming a command.
+# Selection can prepare the held stack for a later world activation. The
+# selection alone (or a click on an inventory slot) is not a block event.
+_ACTOR = r"^\s*(?:(?:when|once)\s+)?(?:(?:the|a)\s+)?(?:player|user)\s+"
+_PLAYER_ACTOR = re.compile(_ACTOR, re.I)
+_ITEM_SELECTION = re.compile(
+    _ACTOR + r"(?:selects?|chooses?|equips?)\s+[^.;,]{0,64}?\b"
+    r"(?:(?:item|stack|tool)\b|from\s+(?:(?:their|the)\s+)?(?:inventory|hotbar)\b)"
+    r"(?:\s+while\s+[^.;,]{1,120}?)?\s*,?\s+(?:and(?:\s+then)?|then)\s+",
+    re.I)
+_ACTIVATE_TARGET = re.compile(
+    r"(?:activates?|taps?)(?:\s*\((?:clicks?|taps?|right[- ]clicks?)"
+    r"(?:\s*(?:/|or)\s*(?:clicks?|taps?|right[- ]clicks?))*\))?\s+"
+    r"(?:on\s+)?(?:(?:the|a|an|this|that|targeted|selected|placed|tilled|soil)\s+)*"
+    r"(?:block|tile|farmland|station)\b(?!\s+(?:button|icon|menu|screen|slot|control)\b)", re.I)
+_UI_LOCATION = re.compile(
+    r"\s+(?:in|on|inside|within)\s+(?:(?:a|the|an)\s+)?(?:\w+\s+){0,3}"
+    r"(?:screen|gui|menu|dialog|inventory|hotbar|interface)\b", re.I)
 # Right-clicking an in-world target is use, not destruction. In particular
 # a past participle describing an input item ("harvested crops") is not
 # an event. Keep these modality patterns independent of any mod theme.
@@ -122,17 +139,43 @@ def _explicit_ui_activation(trigger):
     return bool(_UI_SURFACE.search(target))
 
 
+def _primary_trigger(text):
+    primary = re.split(r"[;\n]|(?<=[.!?])\s+", text, maxsplit=1)[0]
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", primary)
+
+
+def _block_use_activation(primary):
+    # Require a direct actor and target. A screen action, a guard about an
+    # earlier click or an automatic block update cannot supply the position.
+    prefix = _ITEM_SELECTION.match(primary) or _PLAYER_ACTOR.match(primary)
+    if prefix and not _UI_SURFACE.search(primary[:prefix.end()]):
+        activation = _ACTIVATE_TARGET.match(primary, prefix.end())
+        if activation and not _UI_LOCATION.match(primary, activation.end()):
+            return activation
+    return _BLOCK_USE.search(primary)
+
+
+def _uses_held_item(trigger):
+    trigger = _primary_trigger(trigger)
+    if _HELD_ITEM.search(trigger):
+        return True
+    selection = _ITEM_SELECTION.match(trigger)
+    if not selection:
+        return False
+    return bool(_ACTIVATE_TARGET.match(trigger, selection.end())
+                or _BLOCK_USE.match(trigger, selection.end()))
+
+
 def occurrence_family(behavior: Mapping | str | None) -> str | None:
     """Identify a physical event only from the original *trigger*, not effects."""
     if isinstance(behavior, Mapping):
         text = str(behavior.get("trigger") or "")
     else:
         text = str(behavior or "")
-    primary = re.split(r"[;\n]|(?<=[.!?])\s+", text, maxsplit=1)[0]
-    primary = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", primary)
+    primary = _primary_trigger(text)
     if _explicit_ui_activation(primary):
         return None
-    physical = [("block_use", _BLOCK_USE.search(primary)),
+    physical = [("block_use", _block_use_activation(primary)),
                 ("block_attack", _BLOCK_ATTACK.search(primary))]
     # Prefer the first actual activation, not a later guard or independent
     # right-click alternative. Compound alternatives are projected separately.
@@ -177,7 +220,7 @@ def inspected_event_matches_original(behavior: Mapping, event: Mapping | str) ->
         if family != "block_use":
             return False
         trigger = str(behavior.get("trigger") or "")
-        if (event_id.endswith("#USE_WITHOUT_ITEM") and _HELD_ITEM.search(trigger)
+        if (event_id.endswith("#USE_WITHOUT_ITEM") and _uses_held_item(trigger)
                 or event_id.endswith("#USE_ITEM_ON") and _EMPTY_HAND.search(trigger)):
             return False
         method, parameters = _MODERN_BLOCK_USE[event_id]
