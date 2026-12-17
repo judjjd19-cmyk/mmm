@@ -304,7 +304,7 @@ def test_short_source_can_author_many_distinct_actions_and_dependencies():
         if i == 0:
             page["effects"] = "x" * 500
         pages.append(page)
-    pages.append(_page(status="complete"))
+    pages.append({"status": "complete"})
 
     class ValidatingRouter(PageRouter):
         def generate_structured_data(self, role, messages, *, data_name, parameters):

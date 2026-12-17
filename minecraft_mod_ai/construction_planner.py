@@ -10,8 +10,8 @@ from .construction_trigger_provenance import preserve_grounded_trigger
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
 
-_BEHAVIOR_SCHEMA = {"type": "object", "properties": {
-    "status": {"type": "string", "enum": ["behavior", "complete"]},
+_BEHAVIOR_ROW = {"type": "object", "properties": {
+    "status": {"type": "string", "enum": ["behavior"]},
     "intent": token_budgeted_text({"type": "string"}),
     "source_quote": token_budgeted_text({"type": "string"}),
     "trigger": token_budgeted_text({"type": "string"}),
@@ -20,6 +20,29 @@ _BEHAVIOR_SCHEMA = {"type": "object", "properties": {
     "state_writes": token_budgeted_array(token_budgeted_text()),
 }, "required": ["status", "intent", "source_quote", "trigger", "effects", "state_reads", "state_writes"],
     "additionalProperties": False}
+
+
+# Constrain the decoder itself. A completion has no free text or state ports.
+# Keep the discriminant first so the sampler commits to a single variant.
+_TERMINAL_STATUS = {"type": "string", "enum": ["complete"]}
+_BEHAVIOR_SCHEMA = {"anyOf": [
+    _BEHAVIOR_ROW,
+    {"type": "object", "properties": {"status": _TERMINAL_STATUS},
+     "required": ["status"], "additionalProperties": False},
+]}
+_LEGACY_TERMINAL = {**_BEHAVIOR_ROW, "properties": {
+    **_BEHAVIOR_ROW["properties"], "status": _TERMINAL_STATUS}}
+
+
+def _behavior_page(candidate):
+    # Older direct providers returned all six empty placeholders. Never strip
+    # a substantive field, even when every source character was already used.
+    if isinstance(candidate, dict) and candidate.get("status") == "complete" and len(candidate) > 1:
+        row = _validate_native_arguments(candidate, _LEGACY_TERMINAL)
+        if any(value for key, value in row.items() if key != "status"):
+            raise _InvalidGroundedBehaviorDecision("nonempty_completion", row)
+        return {"status": "complete"}
+    return _validate_native_arguments(candidate, _BEHAVIOR_SCHEMA)
 
 
 def _id(parent, intent, start, end):
@@ -261,7 +284,9 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
         "not named literally in the original language; quote its actual supporting "
         "source span and do not invent any further mechanics. Output one behavior "
         "at a time, or status=complete when the CURRENT requirement has no further "
-        "independent behavior. Never paraphrase previously output behavior as new work. "
+        'independent behavior. To finish, return exactly {"status":"complete"} with no '
+        "other fields or explanation. Only status=behavior carries intent, source_quote, "
+        "trigger, effects, state_reads and state_writes. Never repeat prior work. "
         "Keep atomic transactions together, and do not invent mechanics. "
         "Use a contiguous quote from source_text, allowing different "
         "whitespace. Alternatively copy the complete CURRENT approved statement "
@@ -415,14 +440,12 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                     "repair": ("A completion must have no intent, source quote, trigger, effects or state accesses. "
                                "If the rejected state accesses describe a missing occurrence, author "
                                "that occurrence with status=behavior and its real source. Otherwise "
-                               "return a clean completion. Do not discard requested work."),
+                               'return exactly {"status":"complete"}. Do not discard requested work.'),
                 })
                 messages[-1] = {"role": "user", "content": json.dumps(feedback, ensure_ascii=False)}
             def validate_source_before_publication(candidate):
-                row = _validate_native_arguments(candidate, _BEHAVIOR_SCHEMA)
+                row = _behavior_page(candidate)
                 if row["status"] == "complete":
-                    if any(row[key] for key in ("intent", "source_quote", "trigger", "effects", "state_reads", "state_writes")):
-                        raise _InvalidGroundedBehaviorDecision("nonempty_completion", row)
                     return row
                 row = _bind_approved_source_quote(
                     scope, requirement, source_text, row, anchored)
