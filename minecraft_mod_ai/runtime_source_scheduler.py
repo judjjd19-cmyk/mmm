@@ -993,7 +993,7 @@ def execute_missing_runtime_producer(
                     requirement, inspected_planner)
             if observed is None:
                 observed = inventory_contents_snapshot(
-                    behavior, name, callback_params, symbols, requirement, inspected_planner)
+                    behavior, name, callback_params, symbols, requirement, inspected_planner, binding=binding)
             if observed is None:
                 observed = interaction_held_item_id(
                     behavior, name, callback_params, symbols, requirement, inspected_planner)

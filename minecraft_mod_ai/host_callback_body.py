@@ -970,9 +970,8 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     inventory = frame.get("host_inventory_transaction") if effect_receipt else None
     if inventory:
         from .native_inventory_plan import INVENTORY_WRITE_NAMES
-        # The staged transaction owns both accepted names of the same
-        # physical inventory. Never generate an additional native mutation.
-        native_owned = INVENTORY_WRITE_NAMES | set((inventory.get("player_effects") or {}).get("write_owners", {}))
+        inventory_owned = INVENTORY_WRITE_NAMES.union(inventory.get("inventory_write_aliases", ()))
+        native_owned = inventory_owned | set((inventory.get("player_effects") or {}).get("write_owners", {}))
         runtime_targets = tuple(t for t in runtime_targets if t not in native_owned)
     statements = []
     semantic_statements = []
@@ -1038,7 +1037,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                     # A participant is committed by the same synchronous
                     # transaction. Preserve the actual staged statement for
                     # each source-owned non-inventory effect.
-                    player_owned = name not in INVENTORY_WRITE_NAMES
+                    player_owned = name not in inventory_owned
                     collector.append({"behavior_id": frame["host_behavior_contract"]["behavior_id"],
                         "state_name": name,
                         "verified_signature": inventory["state_owner"] + (

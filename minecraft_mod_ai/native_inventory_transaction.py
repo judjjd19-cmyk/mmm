@@ -61,6 +61,18 @@ private static final class $mmmInventoryTransaction {
         inventory.setChanged();
     }
 
+    void publishFinalSlots() {
+        // Notify only after the final decision. Never expose staged inputs or
+        // replay an accepted item transfer because a client disconnected.
+        try {
+            player.inventoryMenu.broadcastChanges();
+            if (player.containerMenu != player.inventoryMenu) player.containerMenu.broadcastChanges();
+        } catch (RuntimeException disconnected) {
+            System.getLogger("mmm.inventory").log(System.Logger.Level.WARNING,
+                    "Inventory sync deferred to the next server tick", disconnected);
+        }
+    }
+
     boolean consume(net.minecraft.world.item.ItemStack wanted, int first, int end) {
         if (wanted == null || wanted.isEmpty() || wanted.getCount() <= 0) return false;
         int remaining = wanted.getCount();
@@ -268,6 +280,7 @@ public static synchronized boolean runInventoryCallback(
             }
         } finally {
             $mmmInventoryActive.remove();
+            transaction.publishFinalSlots();
         }
     }
 }

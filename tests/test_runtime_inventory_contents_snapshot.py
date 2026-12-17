@@ -99,3 +99,67 @@ def test_nullable_guard_cannot_be_deleted_after_source_generation():
                  decl + "consume(); " + guard + "return 1;"):
         with pytest.raises(ValueError, match="NULL_GUARD_MISSING"):
             _verify_nullable_source_guard(*method(body), local)
+
+
+def _transaction_fixture(name):
+    from minecraft_mod_ai.construction_behavior_state import _resolve_unbound_state
+    from minecraft_mod_ai.native_inventory_plan import _receipt, BINDING
+    from minecraft_mod_ai.placed_instance_dispatch import OWNER
+    import json
+
+    behavior = {"behavior_id": "submit", "requirement_id": "factory",
+                "source_quote": "Exchange stored materials at a station.",
+                "intent": "Exchange components", "trigger": "Player activates the station",
+                "effects": "Consume selected stacks and grant the result.",
+                "runtime_state_reads": ["resources_and_ui.data_resources[1]", name],
+                "runtime_state_writes": [name]}
+    binding = _resolve_unbound_state(None, name, [{"access": "state_reads"}, {"access": "state_writes"}], {}, [])
+    receipt = _receipt(behavior, ["consume_inventory", "grant_inventory"], delivery="inventory_only")
+    feature = {OWNER: "example.AuthoredStateModel", BINDING: json.dumps({"submit": receipt}),
+               "runtime_state_bindings_json": json.dumps({name: binding})}
+    contracts = [{"owner": feature[OWNER], "inventory_transaction": True}]
+    return behavior, binding, feature, contracts
+
+
+def test_checked_inventory_snapshot_has_one_observer_and_one_physical_writer():
+    from minecraft_mod_ai.native_inventory_plan import resolve_inventory_bindings
+    from minecraft_mod_ai.conversion_player_effects import _writes
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+
+    name = "player_inventory_snapshot"
+    b, binding, feature, contracts = _transaction_fixture(name)
+    plan = resolve_inventory_bindings(feature, [b], contracts)["submit"]
+    assert plan["inventory_write_aliases"] == [name]
+    assert plan["operations"] == ["consume_inventory", "grant_inventory"]
+    assert not _writes(b, {"behavior_state_bindings": {name: binding}})
+    assert _writes(b, {}) == [name]
+    player, _, stack, symbols = inventory_fixture()
+    inv = "net.minecraft.world.entity.player.Inventory"
+    params = [{"type": player, "name": "actor"}]
+    assert inventory_contents_snapshot(b, name, params, symbols, None, binding=binding) is None
+    symbols[inv + "#INVENTORY_SIZE"] = {"kind": "FIELD", "owner": inv, "name": "INVENTORY_SIZE",
+                                        "access": 25, "static": True, "return_type": "int"}
+    assert inventory_contents_snapshot(b, name, params, symbols, None, binding={}) is None
+    observed = plan_runtime_value(None, behavior=b, source_name=name, binding=binding, strict_source=True,
+                                  callback_params=params, symbols=symbols, source_records=[])
+    assert observed["java_type"] == "java.util.List"
+    assert observed["item_types"] == [stack]
+    assert inv + ".INVENTORY_SIZE" in observed["expression"]
+    assert "actor.getInventory().getItem(__mmmInventorySlot).copy()" in observed["expression"]
+
+
+def test_inventory_receipt_does_not_authorize_detached_or_unrelated_writes():
+    import json
+    from minecraft_mod_ai.native_inventory_plan import resolve_inventory_bindings
+    name = "player_inventory_snapshot"
+    row, binding, feature, contracts = _transaction_fixture(name)
+    for invalid in ({}, {**binding, "observation": "other"}, {**binding, "semantic_status": "model_authored"}):
+        altered = {**feature, "runtime_state_bindings_json": json.dumps({name: invalid})}
+        with pytest.raises(ValueError, match="NATIVE_INVENTORY_UNSUPPORTED_SIDE_EFFECT.*player_inventory_snapshot"):
+            resolve_inventory_bindings(altered, [row], contracts)
+    for changes in ({"runtime_state_reads": []}, {"runtime_state_writes": [name, "player.health"]},
+                    {"runtime_state_writes": ["other_player_inventory_snapshot"]}):
+        with pytest.raises(ValueError, match="NATIVE_INVENTORY_UNSUPPORTED_SIDE_EFFECT"):
+            resolve_inventory_bindings(feature, [{**row, **changes}], contracts)
+    with pytest.raises(ValueError, match="TRANSACTION_NOT_MATERIALIZED"):
+        resolve_inventory_bindings(feature, [row], [])

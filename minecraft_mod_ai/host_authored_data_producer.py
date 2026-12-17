@@ -138,8 +138,9 @@ def produce_requirement_design_data(
     original request text survive compilation and replay, so model output
     cannot later be relabeled as a verified Minecraft runtime observation.
     """
+    from .registry_record_batch import collect_design_value
     from .source_platform_data_compiler import (
-        _collect_source_data_pages, _source_data_from_nodes,
+        _collect_source_data_pages, _source_data_from_nodes, _host_pointer,
     )
     requirement = str(behavior.get("requirement_id") or "").strip()
     behavior_id = str(behavior.get("behavior_id") or "").strip()
@@ -263,9 +264,8 @@ def produce_requirement_design_data(
                 identity=identity, collect_pages=_collect_source_data_pages,
                 decode_nodes=_source_data_from_nodes)
         else:
-            candidate = _collect_source_data_pages(
-                delegate, messages, "design_data_nodes_" + identity,
-                fixed_root_kind=root)
+            candidate = collect_design_value(delegate, messages, identity, root, direct_ref,
+                                             record, _collect_source_data_pages, _host_pointer)
         return candidate, validate_whole_tree(candidate)
 
     from .construction_journal import JournaledConstructionRouter
