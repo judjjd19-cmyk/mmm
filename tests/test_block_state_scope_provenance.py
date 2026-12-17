@@ -125,3 +125,49 @@ public class BlockStateProbe {
     executed = subprocess.run([java, "-cp", str(tmp_path), "proof.BlockStateProbe"],
                               capture_output=True, text=True, timeout=30)
     assert executed.returncode == 0, executed.stderr
+
+
+def test_selected_item_uses_target_position_before_state_owner_admission():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.construction_behavior_state import (
+        bind_inspected_behavior_occurrences,
+        rebind_unreachable_callback_state_owners,
+    )
+    from minecraft_mod_ai.source_ui_actions import is_native_interaction
+
+    trigger = ("Player selects a seed item from inventory while standing on or targeting "
+               "a tilled soil tile, then activates (clicks/taps) the tile to plant.")
+    assert is_native_interaction({"trigger": trigger, "source_requirement_id": "r",
+                                  "server_action": {"intent": "Place the item", "inputs": []}})
+    variables = [{"name": "growth", "owner": "block"}, {"name": "stamp", "owner": "block"}]
+    behavior = {"behavior_id": "use", "requirement_id": "r", "trigger": trigger,
+                "state_reads": [], "state_writes": ["growth", "stamp"], "intent": "Place the item",
+                "source_quote": "Use the item", "effects": "Update the clicked block"}
+    plan = AuthoredPlan(requested_prompt="Use the item", text="Use the item",
+                        request_scope={"behavior_requirements": [behavior]},
+                        structured_sections={"state_model": {"specification": {"variables": variables}}})
+    owner = "net.fabricmc.fabric.api.event.player.BlockEvents"
+    common = ["net.minecraft.world.level.block.state.BlockState", LEVEL, POS,
+              "net.minecraft.world.entity.player.Player"]
+    result = "net.minecraft.world.InteractionResult"
+    use = {"event_id": owner + "#USE_ITEM_ON", "method": "useItemOn", "return_type": result,
+           "parameters": ["net.minecraft.world.item.ItemStack", *common,
+                          "net.minecraft.world.InteractionHand", HIT]}
+    empty = {"event_id": owner + "#USE_WITHOUT_ITEM", "method": "useWithoutItem",
+             "parameters": [*common, HIT], "return_type": result}
+
+    class Router:
+        _mmm_callback_abi_preflight = {"events": [empty, use], "symbols": _api().symbols}
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "select_source_owned_observation_hook"
+            assert parameters["properties"]["event_id"]["enum"] == [use["event_id"], "SOURCE_REQUIRED"]
+            return {"event_id": use["event_id"]}
+
+    router = Router()
+    bound = bind_inspected_behavior_occurrences(router, plan)
+    row, = bound.request_scope["behavior_requirements"]
+    assert row["event_binding"] == use["event_id"]
+    assert rebind_unreachable_callback_state_owners(router, bound) is bound
+    assert row["state_writes"] == ["growth", "stamp"]
+    assert all(v["owner"] == "block" for v in bound.structured_sections["state_model"]["specification"]["variables"])

@@ -195,3 +195,40 @@ def test_old_native_prose_and_promoted_metadata_have_same_identity():
     promoted = promote_action_sections(None, plan.structured_sections, minecraft_version="26.2")
     assert native_interactions(promoted)[0]["server_action"]["inputs"] == []
     assert action_record_identity(native_interactions(promoted)[0]) == original
+
+
+@pytest.mark.parametrize("trigger", [
+    "Player selects a seed item from inventory while standing on or targeting a tilled soil tile, "
+    "then activates (clicks/taps) the tile to plant.",
+    "The player selects a tool from inventory while targeting a block and activates (clicks/taps) that block.",
+    "Player chooses a wrench from the hotbar and then taps on the placed block.",
+])
+def test_equipping_then_using_world_target_has_only_one_native_owner(trigger):
+    plan, record = fixture(trigger)
+    assert native_interactions(plan.structured_sections) == [record]
+    assert deferred_ui_interactions(plan.structured_sections) == []
+    bound = bind_source_ui_behavior_scope(Router(), plan, package="demo")
+    row, = bound.request_scope["behavior_requirements"]
+    assert row["trigger"] == trigger
+    assert not planned_ui_events(bound.request_scope)
+    receipt = bound.request_scope[PLAN_KEY][action_record_identity(record)]
+    assert receipt["occurrence"]["family"] == "block_use"
+    validate_native_interaction_owners(finalize_source_ui_behavior_scope(bound, package="demo"), package="demo")
+
+
+@pytest.mark.parametrize("trigger", [
+    "Player selects a tool from inventory while targeting the block.",
+    "Player selects an item from inventory, then activates the tile button.",
+    "Player selects an item from inventory, then clicks a button to update the block.",
+    "Player taps a tile in the crafting menu.",
+    "Player activates the tile on the inventory screen.",
+    "Player selects an inventory slot while targeting a block, then activates that block.",
+    "The server activates a block automatically.",
+    "Player confirms a choice in the menu after tapping a tile.",
+])
+def test_activation_needs_a_physical_target_not_ui_or_guard(trigger):
+    assert occurrence_family({"trigger": trigger, "effects": "Activate the block"}) is None
+
+
+def test_selecting_an_item_does_not_turn_attack_into_use():
+    assert occurrence_family("Player equips a tool and left-clicks the block.") == "block_attack"
