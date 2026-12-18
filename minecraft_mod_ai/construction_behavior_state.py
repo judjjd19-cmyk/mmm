@@ -17,6 +17,7 @@ from dataclasses import replace
 from .construction_behavior_checkpoint import reconcile_scoped_drafts
 from .construction_direct_writer import _digest, _read_checkpoint, _save_checkpoint
 from .fixed_template_generation import _validate_native_arguments
+from .runtime_calendar_read import attach_calendar_reads
 from .structured_state_runtime import (
     state_concern_schema,
     state_variable_default_schema,
@@ -660,7 +661,7 @@ def reconcile_behavior_state(router, plan):
                         "effects": behavior["effects"], "source_quote": behavior["source_quote"],
                     })
     if not uses:
-        return replace(plan, request_scope=scope) if restored_canonical else plan
+        return attach_calendar_reads(replace(plan, request_scope=scope) if restored_canonical else plan)
     conflicts = conflicting_fields(uses, _explicit_state_identity)
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
@@ -747,8 +748,8 @@ def reconcile_behavior_state(router, plan):
         "runtime_observations": sum(b["binding"] == "world_state" for b in accepted.values()),
         "runtime_verified": False,
     }), flush=True)
-    return replace(plan, request_scope=scope, structured_sections=sections,
-                   typed_plan_ir=typed_plan)
+    return attach_calendar_reads(replace(plan, request_scope=scope, structured_sections=sections,
+                                         typed_plan_ir=typed_plan))
 
 
 def _respawn_transfer_state_names(sections):
@@ -855,8 +856,8 @@ def bind_inspected_behavior_occurrences(router, plan):
                 or behavior.get("source_status") == "source_preserved_unresolved"
                 or not str(behavior.get("trigger") or "").strip()):
             continue
-        if (occurrence_family(behavior) is None
-                and select_original_player_action(behavior) is not None):
+        from .player_day_cadence import player_daily
+        if player_daily(behavior, owners) or select_original_player_action(behavior) is not None:
             continue
         state_names = {
             *(behavior.get("state_reads") or ()),

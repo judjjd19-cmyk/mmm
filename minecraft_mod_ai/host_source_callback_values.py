@@ -52,7 +52,8 @@ def callback_runtime_paths(planner, callback, behavior, name, parameters, bindin
         paths = planner.plans(name, callback["parameters"])
     if pin:
         paths = [path for path in paths if path["symbol_refs"] == [pin]]
-    return paths
+    from .native_inventory_views import physical_inventory_paths
+    return physical_inventory_paths(name, bindings, paths)
 
 
 def partition_callback_runtime_reads(planner, callback, behavior, parameters, bindings):

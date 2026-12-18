@@ -206,11 +206,42 @@ def _legacy_full_record_label(label, record):
     return supplied == identity or (bool(owner) and supplied == owner + identity)
 
 
+_NAMED_READ = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+\(read-only resource reference\)")
+
+
+def declared_table(record):
+    return bool(re.search(r"\btable\s+mapping\b", str(record.get("purpose", "")), re.I))
+
+
+def keyed_record(record):
+    return is_registry_record(record) or declared_table(record)
+
+
+def _named_view(name, record, ref):
+    match = _NAMED_READ.fullmatch(str(name))
+    if (match and isinstance(ref, str) and re.fullmatch(_RECORD_LOCATOR, ref)
+            and match[1] == record.get("kind") and str(record.get("owner") or "").strip()
+            and keyed_record(record)):
+        return "record:" + ref
+    return None
+
+
+def owned_record_reference(name, records, owner):
+    """Resolve a legacy full-table label to exactly one local worksheet ID."""
+    if not _NAMED_READ.fullmatch(str(name)):
+        return record_reference_from_name(name)
+    refs = [row.get("record_ref") for row in records
+            if isinstance(row, Mapping) and isinstance(row.get("record"), Mapping)
+            and row["record"].get("source_requirement_id") == owner
+            and _named_view(name, row["record"], row.get("record_ref"))]
+    return refs[0] if len(refs) == 1 else ""
+
+
 def direct_record_view(source_name, record, record_ref=None):
     """Bind a bare or schema-annotated exact record path to one owner."""
     name = str(source_name)
     if record_ref is None or len(list(_RECORD_MENTION.finditer(name))) != 1:
-        return None
+        return _named_view(name, record, record_ref)
     match = _DIRECT_RECORD.fullmatch(name)
     embedded = None if match else _EMBEDDED_RECORD.fullmatch(name)
     legacy = None if (match or embedded) else _LEGACY_READ_REFERENCE.fullmatch(name)

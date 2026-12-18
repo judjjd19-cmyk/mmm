@@ -387,3 +387,55 @@ def inventory_contents_snapshot(behavior, name, params, symbols, required_type, 
     return {**abi.plan(expression, {}, [_STACK],
                       native_projection="detached_player_inventory_slots"),
             "java_type": "java.util.List", "nullable_runtime_source": True}
+
+
+def observed_input(behavior, name, params, symbols, records, required, planner, binding):
+    """Compose a native operand only after existing exact source paths were exhausted."""
+    from .runtime_callback_item import interaction_held_item_id
+    from .runtime_command_item import command_held_item
+
+    args = (behavior, name, params, symbols, required, planner)
+    return (calendar_tag(behavior, name, params, symbols, records, required, planner, binding)
+            or target_tile_snapshot(*args)
+            or inventory_ingredient_snapshot(behavior, name, params, symbols, records, required, planner)
+            or inventory_observation(*args, binding=binding)
+            or interaction_held_item_id(*args)
+            or command_held_item(*args))
+
+
+def calendar_tag(behavior, name, params, symbols, records, required, planner, binding):
+    from .runtime_calendar_read import _calendar_policy, _reads_tag
+    from .runtime_registry_projection import _projection_clock, _GAME_DAY_TICKS_JAVA
+    if required not in (None, "java.lang.String", "String") or not _reads_tag(behavior, name, binding):
+        return None
+    policy = _calendar_policy(behavior, records)
+    if policy is None:
+        return None
+    clock = _projection_clock("day", params, symbols, planner) or _player_clock(params, symbols)
+    if not clock:
+        return None
+    labels, days = policy
+    values = ", ".join(f'"{label}"' for label in labels)
+    phase = f'java.lang.Math.floorDiv({clock["expression"]}, {days}L * {_GAME_DAY_TICKS_JAVA})'
+    return {
+        "expression": f"java.util.List.of({values}).get(java.lang.Math.floorMod({phase}, {len(labels)}))",
+        "java_type": "java.lang.String",
+        "source_symbol_refs": [*clock["refs"], clock["phase_duration_ref"]],
+        "provenance": "host_composed_inspected_source_unverified",
+        "runtime_verified": False,
+    }
+
+
+def _player_clock(params, symbols):
+    from .clock_owned_state import CONSTANTS, LEVEL, _read_member
+    from .player_day_cadence import PLAYER
+    if len(params) != 1 or params[0].get("type") != PLAYER:
+        return None
+    arg = params[0].get("name") or ""
+    bridge = _read_member(symbols, PLAYER, "level", LEVEL)
+    clock = _read_member(symbols, LEVEL, "getOverworldClockTime", "long")
+    ticks = _read_member(symbols, CONSTANTS, "TICKS_PER_GAME_DAY", "int", static=True, field=True)
+    if not (bridge and clock and ticks and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", arg)):
+        return None
+    return {"expression": arg + ".level().getOverworldClockTime()", "refs": [bridge, clock],
+            "phase_duration_ref": ticks}

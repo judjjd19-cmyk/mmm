@@ -164,10 +164,15 @@ def _owned_resource_names_value(
 
 
 def _design_kind(record, static_kinds, direct_ref, source_records):
-    from .item_registration_data import registration_evidence
     from .runtime_data_record_views import is_registry_record
     return (record.get("kind") in static_kinds or is_registry_record(record)
-            or (direct_ref is not None and registration_evidence(record, source_records) is not None))
+            or (direct_ref is not None and _declared_resource(record, source_records)))
+
+
+def _declared_resource(record, source_records):
+    from .item_registration_data import registration_evidence
+    from .runtime_data_record_views import declared_table
+    return declared_table(record) or registration_evidence(record, source_records) is not None
 
 
 def resolve_owned_design_data_resource(
@@ -215,9 +220,9 @@ def resolve_owned_design_data_resource(
     mentioned_in_effect = name_words <= effect_words
     from .runtime_data_record_views import (
         data_record_view, direct_record_view,
-        record_reference_from_name, view_mutation_is_possible,
+        owned_record_reference, view_mutation_is_possible,
     )
-    direct_ref = record_reference_from_name(source_name)
+    direct_ref = owned_record_reference(source_name, source_records, owner)
     if direct_ref is not None and sum(
             isinstance(entry, Mapping) and entry.get("record_ref") == direct_ref
             for entry in source_records) != 1:

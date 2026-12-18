@@ -48,7 +48,21 @@ def daily_evidence(behavior):
 
 
 def daily_mode(behavior, event):
+    from .player_day_cadence import MODE, player_day
+    if player_day(behavior, event):
+        return MODE
+    return _instance_mode(behavior, event)
+
+
+def _instance_mode(behavior, event):
     return _MODE if is_block_instance_tick(event) and daily_evidence(behavior) else None
+
+
+def require_activation_clock(symbols, mode):
+    from .player_day_cadence import MODE, verified_tick
+    if mode == MODE:
+        return verified_tick(symbols, None, "player_daily")
+    return require_daily_clock(symbols)
 
 
 def require_daily_clock(symbols):
@@ -80,6 +94,15 @@ def day_history(behavior, event):
 
 def render_daily_guard(behavior, event, names):
     """Render the first statements of the void listener, before any game work."""
+    from .player_day_cadence import day_guard, player_day
+    if player_day(behavior, event):
+        if len(names) != 1 or not _IDENT.fullmatch(names[0]):
+            raise ValueError("PLAYER_DAILY_RECEIVER_ABI_DRIFT")
+        return day_guard(behavior, names[0])
+    return _instance_guard(behavior, event, names)
+
+
+def _instance_guard(behavior, event, names):
     if (len(names) != len(event.get("parameters", ())) or len(names) != 4
             or len(set(names)) != len(names)
             or any(not isinstance(x, str) or not _IDENT.fullmatch(x) for x in names)

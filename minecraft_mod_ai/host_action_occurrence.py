@@ -7,6 +7,7 @@ No command may be created from a world condition or an implicit player wish.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from collections.abc import Mapping
@@ -144,6 +145,21 @@ def author_project_player_occurrence(router, behavior, *, project_root,
     )
 
 
+def daily_request(row, bindings, side):
+    """Only a grounded cadence with actual player writes can fan out per player."""
+    if side != "COMMON" or row.get("event_binding") or row.get("source_site_ref"):
+        return False
+    from .host_callback_state_context import state_owners
+    from .player_day_cadence import player_daily
+    owners = state_owners(json.loads(bindings.get("shared_state_contract_json") or "{}"))
+    return player_daily(row, owners)
+
+
+def has_host_occurrence(behavior, *, symbols, context, bindings, side):
+    return daily_request(behavior, bindings, side) or has_host_manual_occurrence(
+        behavior, symbols=symbols, context=context, bindings=bindings, side=side)
+
+
 def has_host_manual_occurrence(behavior, *, symbols, context, bindings, side):
     """Only an original, unpinned manual action on the checked UI ABI qualifies."""
     if side == "CLIENT" or behavior.get("event_binding"):
@@ -181,6 +197,16 @@ def _admit_manual_occurrence(produced, contract_check):
     return produced if contract_check(produced["callback"]) else None
 
 
+def _pinned_occurrence(behavior, source_ref, symbols, contract_check):
+    if source_ref:
+        _require_site_contract(behavior, source_ref, symbols, contract_check)
+        return source_ref, False, None
+    if behavior.get("event_binding"):
+        raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
+                                    reason="pinned_occurrence_not_bound", inspected=0)
+    return None
+
+
 def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
                                       symbols, package, bindings, side, contract_check=None):
     """Resolve a pinned site or the exact native/manual producer contract."""
@@ -188,15 +214,15 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
     if _compound_native_activation(behavior.get("trigger")):
         raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
                                     reason="compound_occurrence_requires_atomic_owner_plan", inspected=0)
-    if source_ref:
-        _require_site_contract(behavior, source_ref, symbols, contract_check)
-        return source_ref, False, None
-    if behavior.get("event_binding"):
-        raise SourceHookUnavailable(str(behavior.get("behavior_id") or ""),
-                                    reason="pinned_occurrence_not_bound", inspected=0)
+    pinned = _pinned_occurrence(behavior, source_ref, symbols, contract_check)
+    if pinned:
+        return pinned
     from .source_owned_site_choice import (
         choose_verified_sampled_tick_site, choose_verified_source_site,
     )
+    from .player_day_cadence import verified_tick
+    if daily_request(behavior, bindings, side):
+        return verified_tick(symbols, contract_check, behavior["behavior_id"])
     args = {"context": context, "symbols": symbols, "package": package,
             "bindings": bindings, "side": side}
     if has_host_manual_occurrence(behavior, symbols=symbols, context=context,

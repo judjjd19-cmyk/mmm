@@ -665,11 +665,11 @@ def compose_first_pass_java(
                 source_ref = (behavior.get("source_site_ref")
                               or site_bindings.get(behavior_id))
                 from .source_occurrence_integrity import occurrence_family
-                from .host_action_occurrence import has_host_manual_occurrence
-                manual_owner = has_host_manual_occurrence(
+                from .host_action_occurrence import has_host_occurrence
+                host_occurrence = has_host_occurrence(
                     behavior, symbols=symbol_index, context=construction_context,
                     bindings=bindings, side=str(spec.get("side") or "COMMON").upper())
-                if event_candidates and not requires_original_producer and not source_ref and not manual_owner:
+                if event_candidates and not requires_original_producer and not source_ref and not host_occurrence:
                     try:
                         from .source_owned_hook import _event_candidates_for_occurrence
                         from .source_runtime_values import required_live_runtime_reads
@@ -1161,7 +1161,7 @@ def compose_first_pass_java(
                 from .host_tick_activation import select_sampled_activation
                 projection = next((value for value in registry_collection_writes.values()
                                    if value["behavior_id"] == behavior_id), None)
-                from .block_instance_day_cadence import daily_mode, require_daily_clock
+                from .block_instance_day_cadence import daily_mode, require_activation_clock
                 day_mode = daily_mode(row, event)
                 delegated = json.loads(bindings.get("clock_behavior_delegations_json") or "{}").get(behavior_id, {})
                 if delegated:
@@ -1179,7 +1179,7 @@ def compose_first_pass_java(
                     if sampling not in activation_options(event, runtime_inputs):
                         raise ValueError("CLOCK_CONSUMER_EPOCH_ABI_REQUIRED: " + behavior_id)
                 elif day_mode is not None:
-                    require_daily_clock(symbol_index)
+                    require_activation_clock(symbol_index, day_mode)
                     if projection is not None:
                         raise ValueError("BLOCK_INSTANCE_DAILY_PROJECTION_CONFLICT")
                     sampling = day_mode
@@ -2497,7 +2497,7 @@ def compose_first_pass_java(
             construction_context.setdefault("incremental_state", {})[
                 "source_platform_data_receipts"] = source_data_receipts
     from .sampled_history_compiler import render_history_members
-    finished.extend(render_history_members(clock_histories, value_histories))
+    finished.extend(render_history_members(clock_histories, value_histories, behaviors, bound_events))
     if callback_values or value_producers:
         from .host_source_callback_values import verify_callback_value_uses
         for behavior in behaviors:

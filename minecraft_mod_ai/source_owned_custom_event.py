@@ -136,6 +136,7 @@ def plan_verified_custom_event(
         at == "RETURN"
         and (site["owner"], site["name"]) in {
             ("net.minecraft.server.level.ServerLevel", "tick"),
+            ("net.minecraft.server.level.ServerPlayer", "tick"),
             ("net.minecraft.server.MinecraftServer", "tickServer"),
         }
     )

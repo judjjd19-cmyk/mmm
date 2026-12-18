@@ -20,7 +20,9 @@ def bind_sampled_history(behavior, event, sampling, runtime_inputs, condition, v
     return transition
 
 
-def render_history_members(clock_histories, value_histories):
+def render_history_members(clock_histories, value_histories, behaviors=(), events=None):
+    from .player_day_cadence import history_members
+    yield from history_members(behaviors, events)
     for plan in clock_histories.values():
         if plan.get("instance_history"):
             continue
