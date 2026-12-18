@@ -163,6 +163,13 @@ def _owned_resource_names_value(
                for word in expected)
 
 
+def _design_kind(record, static_kinds, direct_ref, source_records):
+    from .item_registration_data import registration_evidence
+    from .runtime_data_record_views import is_registry_record
+    return (record.get("kind") in static_kinds or is_registry_record(record)
+            or (direct_ref is not None and registration_evidence(record, source_records) is not None))
+
+
 def resolve_owned_design_data_resource(
     behavior: Mapping, source_name: str, binding: Mapping | None,
     source_records: Sequence[Mapping],
@@ -207,7 +214,7 @@ def resolve_owned_design_data_resource(
         return None
     mentioned_in_effect = name_words <= effect_words
     from .runtime_data_record_views import (
-        data_record_view, direct_record_view, is_registry_record,
+        data_record_view, direct_record_view,
         record_reference_from_name, view_mutation_is_possible,
     )
     direct_ref = record_reference_from_name(source_name)
@@ -229,8 +236,7 @@ def resolve_owned_design_data_resource(
             continue
         record = entry["record"]
         if (record.get("source_requirement_id") != owner
-                or (record.get("kind") not in static_kinds
-                    and not is_registry_record(record))
+                or not _design_kind(record, static_kinds, direct_ref, source_records)
                 or record.get("source_value_owner") in {
                     "runtime", "world", "entity", "player", "inventory"}):
             continue

@@ -45,8 +45,10 @@ def _owned_data_records(
     source_records: Sequence[Mapping[str, Any]], requirement: str,
 ) -> list[dict[str, Any]]:
     """Canonicalize actual same-owner source evidence before authoring/replay."""
+    from .item_registration_data import with_registration
     accepted = [
-        {"record_ref": entry.get("record_ref"), "record": dict(entry["record"])}
+        with_registration({"record_ref": entry.get("record_ref"), "record": dict(entry["record"])},
+                          source_records)
         for entry in source_records
         if isinstance(entry, Mapping)
         and isinstance(entry.get("record"), Mapping)
@@ -125,11 +127,28 @@ def _root_for_type(router, context, required_java_type, identity: str) -> str:
     return value["root_kind"]
 
 
-def _collect_new_data(delegate, messages, identity, root, direct_ref, record):
+def _exact_records(source_records, requirement, source_name):
+    candidates = _owned_data_records(source_records, requirement)
+    from .runtime_data_record_views import direct_record_view, record_reference_from_name
+    direct_ref = record_reference_from_name(source_name)
+    if direct_ref is not None:
+        candidates = [row for row in candidates if direct_record_view(
+            source_name, row["record"], row["record_ref"]) is not None]
+        if len(candidates) != 1:
+            raise ValueError("DESIGN_DATA_EXACT_RECORD_REFERENCE_UNRESOLVED")
+    return direct_ref, candidates
+
+
+def _keyed_data(record):
+    from .item_registration_data import item_kind
     from .runtime_data_record_views import is_registry_record
+    return is_registry_record(record) or bool(item_kind(record))
+
+
+def _collect_new_data(delegate, messages, identity, root, direct_ref, record):
     from .source_platform_data_compiler import _collect_source_data_pages, _host_pointer
 
-    if direct_ref is not None and root == "map" and is_registry_record(record):
+    if direct_ref is not None and root == "map" and _keyed_data(record):
         from .fixed_template_generation import _validate_native_arguments
         from .registry_record_batch import collect_registry_entries
         return collect_registry_entries(
@@ -166,14 +185,7 @@ def produce_requirement_design_data(
         raise ValueError("DESIGN_DATA_WRITABLE_VALUE_FORBIDDEN")
     if not callable(getattr(router, "generate_structured_data", None)):
         raise ValueError("DESIGN_DATA_AUTHOR_TRANSPORT_UNAVAILABLE")
-    candidates = _owned_data_records(source_records, requirement)
-    from .runtime_data_record_views import direct_record_view, record_reference_from_name
-    direct_ref = record_reference_from_name(source_name)
-    if direct_ref is not None:
-        candidates = [row for row in candidates if direct_record_view(
-            source_name, row["record"], row["record_ref"]) is not None]
-        if len(candidates) != 1:
-            raise ValueError("DESIGN_DATA_EXACT_RECORD_REFERENCE_UNRESOLVED")
+    direct_ref, candidates = _exact_records(source_records, requirement, source_name)
     context = {
         "schema": _DATA_SCHEMA,
         "original_source_quote": quote,
@@ -191,7 +203,7 @@ def produce_requirement_design_data(
     ).hexdigest()[:20]
     from .runtime_source_authority import resolve_owned_design_data_resource
     from .runtime_data_record_views import (
-        conversion_table_from_record, declared_literal_table, is_registry_record,
+        conversion_table_from_record, declared_literal_table,
         qualified_registry_view,
     )
     owned = resolve_owned_design_data_resource(behavior, source_name, None, source_records)
@@ -214,7 +226,7 @@ def produce_requirement_design_data(
         raise ValueError("DESIGN_CONVERSION_KEYED_MAP_REQUIRED")
     if (partial_table is not None or literal_table is not None
             or qualified_registry_view(source_name, record) is not None
-            or (direct_ref is not None and is_registry_record(record))):
+            or (direct_ref is not None and _keyed_data(record))):
         root = "map" if required_java_type in (None, "java.util.Map") else _root_for_type(
             router, context, required_java_type, identity)
     else:
@@ -306,6 +318,8 @@ def produce_requirement_design_data(
             publish_complete_tree,
         )
     value = accepted["source_value"]
+    from .item_registration_data import check_catalog
+    check_catalog(candidates, value, direct_ref)
     if partial_table is not None:
         from .runtime_data_record_views import extend_conversion_table
         if extend_conversion_table(partial_table, value, record=record) != value:
@@ -489,17 +503,13 @@ def verify_design_source_receipt(
             or fact.get("source_value_sha256") != _sha(fact.get("source_value"))):
         raise ValueError("DESIGN_DATA_SOURCE_DIGEST_MISMATCH")
     if source_records is not None:
-        owned = _owned_data_records(source_records, source_requirement_id)
-        from .runtime_data_record_views import direct_record_view, record_reference_from_name
-        if record_reference_from_name(source_name) is not None:
-            owned = [row for row in owned if direct_record_view(
-                source_name, row["record"], row["record_ref"]) is not None]
-            if len(owned) != 1:
-                raise ValueError("DESIGN_DATA_EXACT_RECORD_REFERENCE_UNRESOLVED")
+        direct_ref, owned = _exact_records(source_records, source_requirement_id, source_name)
         if (fact.get("source_records_sha256") != _sha(owned)
                 or fact.get("owned_source_refs") != sorted(
                     str(row["record_ref"]) for row in owned)):
             raise ValueError("DESIGN_DATA_SOURCE_EVIDENCE_DRIFT")
+        from .item_registration_data import check_catalog
+        check_catalog(owned, fact.get("source_value"), direct_ref)
     root = fact.get("root_kind")
     value = fact["source_value"]
     if source_records is not None:
