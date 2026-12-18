@@ -983,7 +983,7 @@ def execute_missing_runtime_producer(
             from .runtime_callback_item import interaction_held_item_id
             from .runtime_command_item import command_held_item
             from .runtime_native_projection import (
-                inventory_contents_snapshot, inventory_ingredient_snapshot, target_tile_snapshot,
+                inventory_observation, inventory_ingredient_snapshot, target_tile_snapshot,
             )
             observed = target_tile_snapshot(
                 behavior, name, callback_params, symbols, requirement, inspected_planner)
@@ -992,7 +992,7 @@ def execute_missing_runtime_producer(
                     behavior, name, callback_params, symbols, source_records,
                     requirement, inspected_planner)
             if observed is None:
-                observed = inventory_contents_snapshot(
+                observed = inventory_observation(
                     behavior, name, callback_params, symbols, requirement, inspected_planner, binding=binding)
             if observed is None:
                 observed = interaction_held_item_id(

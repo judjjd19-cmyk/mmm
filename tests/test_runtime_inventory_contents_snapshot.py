@@ -163,3 +163,38 @@ def test_inventory_receipt_does_not_authorize_detached_or_unrelated_writes():
             resolve_inventory_bindings(feature, [{**row, **changes}], contracts)
     with pytest.raises(ValueError, match="TRANSACTION_NOT_MATERIALIZED"):
         resolve_inventory_bindings(feature, [row], [])
+
+
+@pytest.mark.parametrize("noun", ["crops", "crystals", "copper_ingots"])
+def test_consumed_inventory_collection_requires_source_and_transfer(noun):
+    import json
+    from minecraft_mod_ai.native_inventory_plan import _receipt, resolve_inventory_bindings, BINDING
+    name = "player_inventory_" + noun
+    row, binding, feature, contracts = _transaction_fixture(name)
+    words = noun.replace("_", " ")
+    effect = f"Validates inputs, deducts matched {words} from inventory, then grants the output."
+
+    def resolve(text, operations=("consume_inventory", "grant_inventory"), **changes):
+        behavior = {**row, "effects": text, **changes}
+        receipt = _receipt(behavior, list(operations), delivery="inventory_only")
+        data = {**feature, BINDING: json.dumps({"submit": receipt})}
+        return resolve_inventory_bindings(data, [behavior], contracts)["submit"]
+
+    assert resolve(effect)["inventory_write_aliases"] == [name]
+    params = [{"type": "net.minecraft.server.level.ServerPlayer", "name": "actor"}]
+    _, _, _, symbols = inventory_fixture()
+    inv = "net.minecraft.world.entity.player.Inventory"
+    symbols[inv + "#INVENTORY_SIZE"] = {"kind": "FIELD", "owner": inv, "name": "INVENTORY_SIZE",
+                                        "access": 25, "static": True, "return_type": "int"}
+    plan = inventory_contents_snapshot({**row, "effects": effect}, name, params, symbols, None, binding=binding)
+    assert ".INVENTORY_SIZE" in plan["expression"] and ".copy()" in plan["expression"]
+    for bad in (effect.replace(words, "coins"), effect.replace("deducts", "never deducts"),
+                effect.replace("inventory", "other inventory"), "Only reads inventory."):
+        with pytest.raises(ValueError, match=name):
+            resolve(bad)
+    with pytest.raises(ValueError, match=name):
+        resolve(effect, runtime_state_reads=[])
+    with pytest.raises(ValueError, match=name):
+        resolve(effect, operations=("grant_inventory",))
+    with pytest.raises(ValueError, match="player_inventory_capacity"):
+        resolve(effect, runtime_state_writes=[name, "player_inventory_capacity"])

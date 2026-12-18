@@ -174,3 +174,64 @@ def test_host_manual_route_keeps_pinned_native_source_and_never_searches_arbitra
     native = {**TRADE, "trigger": "Player right-clicks a block", "effects": "Open the block"}
     assert not has_host_manual_occurrence(native, **args)
     assert not has_host_manual_occurrence(TRADE, **{**args, "side": "CLIENT"})
+
+
+def _support_symbols():
+    from minecraft_mod_ai import physical_command_inputs as c
+    stack = "net.minecraft.world.item.ItemStack"
+    types = [c._SOURCE, c._PLAYER, c._SERVER, c._POS, c._BLOCKS, c._BLOCK, c._STATE, c._HAND, stack]
+    symbols = {**SYMBOLS, **{k: {"kind": "CLASS", "owner": k, "access": 1} for k in types}}
+    for owner, method, result, args in (
+        (c._SOURCE, "getPlayer", c._PLAYER, []), (c._SOURCE, "getLevel", c._SERVER, []),
+        (c._PLAYER, "level", c._SERVER, []), (c._PLAYER, "onGround", "boolean", []),
+        (c._PLAYER, "getOnPos", c._POS, []), (c._SERVER, "getBlockState", c._STATE, [c._POS]),
+        (c._STATE, "getBlock", c._BLOCK, []), (c._PLAYER, "getItemInHand", stack, [c._HAND]),
+        (stack, "copy", stack, []),
+    ):
+        symbols[owner + "#" + method] = {"kind": "METHOD", "owner": owner,
+            "name": method, "return_type": result, "parameters": args, "access": 1}
+    for owner, field, kind in [(c._BLOCKS, "FARMLAND", c._BLOCK), (c._HAND, "MAIN_HAND", c._HAND)]:
+        symbols[owner + "#" + field] = {"kind": "FIELD", "owner": owner, "name": field,
+                                       "static": True, "return_type": kind, "access": 25}
+    return symbols
+
+
+def test_command_support_and_hand_are_server_operands_not_form_fields():
+    from minecraft_mod_ai.host_source_callback_values import _form_parameters
+    from minecraft_mod_ai.source_owned_ui_event import _command_operands as command_operands
+    from minecraft_mod_ai.source_owned_ui_event import _render_recipe
+    from minecraft_mod_ai.runtime_native_projection import inventory_observation
+    name = "SeasonalCropSystem.seasonal_crop_seed_item"
+    row = {"behavior_id": "plant", "source_quote": "Grow seasonal crops", "intent": "Plant",
+           "trigger": ("The player issues the command:plant_seasonal_seed while holding a valid "
+                       "seasonal seed item and standing at a tilled farmland tile."),
+           "effects": "Plant the selected seed.", "state_writes": ["growth"],
+           "runtime_state_reads": [name]}
+    symbols = _support_symbols()
+    plan = author_host_owned_player_occurrence(
+        SmallMiMo(), row, symbols=symbols, package="demo", mod_id="seasons", minecraft_version="26.2")
+    assert _render_recipe(plan["recipe"], symbols) == plan
+    event = plan["callback"]
+    assert event["action"]["inputs"] == []
+    params = [dict(type=t, name=n) for t, n in zip(event["parameters"], event["parameter_names"], strict=True)]
+    assert len(params) == 3 and not _form_parameters(event["provenance"], params)
+    source = next(v for k, v in plan["files"].items() if k.endswith("/AuthoredProgram.java"))
+    for token in ("player.level() != actor.getLevel()", "!player.onGround()", "player.getOnPos()",
+                  "Blocks.FARMLAND", "InteractionHand.MAIN_HAND"):
+        assert token in source
+    assert 'values.get("__mmmSupport")' not in source
+    initializer = next(v for k, v in plan["files"].items() if k.endswith("/OccurrenceInitializer.java"))
+    assert 'getChild("plant_seasonal_seed") == null' in initializer
+    assert 'literal("mmm_occurrence_' in initializer
+    observed = inventory_observation(row, name, params, symbols, None)
+    assert "source.getPlayer().getItemInHand(__mmmHand).copy()" in observed["expression"]
+    assert inventory_observation(row, name, params[:-1], symbols, None) is None
+    wrong = name.replace("seed", "wand")
+    assert inventory_observation({**row, "runtime_state_reads": [wrong]}, wrong, params, symbols, None) is None
+    assert command_operands(row, symbols, "mmm/typed-ui-occurrence-v2") is None
+    for change in ("near", "not standing on", "looking at"):
+        altered = {**row, "trigger": row["trigger"].replace("standing at", change)}
+        assert command_operands(altered, symbols, None) is None
+    for member in ("getOnPos", "getPlayer", "FARMLAND", "MAIN_HAND", "getLevel", "onGround"):
+        incomplete = {k: v for k, v in symbols.items() if v.get("name") != member}
+        assert command_operands(row, incomplete, None) is None
