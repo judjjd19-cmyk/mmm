@@ -284,7 +284,7 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         # not a new unmaterialized state writer.
         runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
         result[bid] = {**receipt, "state_owner": model,
-                       **materialized_writes(row, runtime_bindings, effects),
+                       **materialized_writes(row, runtime_bindings, effects, receipt["operations"]),
                        **({"player_effects": effects} if effects else {})}
     return result
 

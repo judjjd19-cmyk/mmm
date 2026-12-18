@@ -374,3 +374,45 @@ def test_season_registry_authors_nested_values_in_one_request(duplicate):
         assert author()["design_source_receipt"]["source_value"] == {
             "spring": [{"crop/id~": "001", "days": 3, "chance": 0.25, "available": True}]}
     assert len(calls) == 1
+
+
+def test_exact_item_catalog_uses_declared_keys_and_pins_registry_evidence():
+    from minecraft_mod_ai.host_authored_data_producer import verify_design_source_receipt
+    ref = "resources_and_ui.data_resources[0]"
+    data = {"record_ref": ref, "record": {"kind": "seasonal_crop_seed_item",
+            "owner": "Farm", "source_requirement_id": "req-crop",
+            "purpose": "Item registration for each distinct seed (e.g., imaginary_seed)."}}
+    registry = {"record_ref": "resources_and_ui.registries[1]", "record": {
+        "source_requirement_id": "req-crop", "identifier": "farm_entries",
+        "binding_requirement": "Register seed items for each season—berry_seed, apple_seed—each with duration."}}
+    records = [data, registry]
+    b = behavior(ref)
+    assert explicitly_owned_design_data(b, ref, binding(ref), records)
+    for invalid in ([data], [data, registry, deepcopy(registry)],
+                    [data, {**registry, "record": {**registry["record"], "source_requirement_id": "other"}}],
+                    [data, {**registry, "record": {**registry["record"], "binding_requirement":
+                                                  "Register seed items: apple_seed, apple_seed."}}]):
+        assert not explicitly_owned_design_data(b, ref, binding(ref), invalid)
+    alias = "Farm.seasonal_crop_seed_item"
+    assert not explicitly_owned_design_data(behavior(alias), alias, binding(alias), records)
+    calls = []
+
+    class Catalog:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert set(parameters["required"]) == {"berry_seed", "apple_seed"}
+            assert not parameters["additionalProperties"]
+            calls.append(data_name)
+            return {key: [{"key": "duration", "value": {"numeric": "300"}}]
+                    for key in parameters["required"]}
+
+    plan = plan_runtime_value(Catalog(), behavior=b, source_name=ref, callback_params=[], symbols={},
+                              binding=binding(ref), source_records=records, strict_source=True,
+                              allow_source_authoring=True)
+    assert len(calls) == 1
+    assert plan["design_source_receipt"]["source_value"] == {
+        "apple_seed": {"duration": 300}, "berry_seed": {"duration": 300}}
+    args = dict(behavior_id=b["behavior_id"], source_name=ref,
+                source_requirement_id="req-crop", original_source_quote=b["source_quote"])
+    verify_design_source_receipt(plan, **args, source_records=records)
+    with pytest.raises(ValueError, match="EVIDENCE_DRIFT"):
+        verify_design_source_receipt(plan, **args, source_records=[data])

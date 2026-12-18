@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 
+from .physical_command_inputs import SCHEMA as _SUPPORT_SCHEMA, command_operands
 from .source_owned_hook import SourceHookUnavailable
 
 _ACTIVE = re.compile(
@@ -25,7 +26,7 @@ _LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1"
 _SCHEMA = "mmm/typed-ui-occurrence-v2"
 # v1 ABI is retained in place, including action IDs, commands and class names.
 _UPGRADED_LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1-success"
-_SUPPORTED_SCHEMAS = {_LEGACY_SCHEMA, _SCHEMA, _UPGRADED_LEGACY_SCHEMA}
+_SUPPORTED_SCHEMAS = {_LEGACY_SCHEMA, _SCHEMA, _UPGRADED_LEGACY_SCHEMA, _SUPPORT_SCHEMA}
 _PLAYER = re.compile(r"\b(?:player|user)\b|플레이어|사용자", re.IGNORECASE)
 
 
@@ -176,9 +177,42 @@ def author_typed_ui_occurrence(router, behavior, *, symbols, package, mod_id,
     )
 
 
+def _command_operands(behavior, symbols, schema):
+    from .runtime_native_projection import _NativeProjectionAbi
+    return command_operands(behavior, symbols, schema, _NativeProjectionAbi)
+
+
+def _event_parameters(action, ports):
+    types = [_ACTOR, *("java.lang.String" if row["type"] == "string" else row["type"]
+                       for row in action["inputs"])]
+    from .java_operation_ir import KEYWORDS
+    names = ["source"]
+    for index, row in enumerate(action["inputs"]):
+        name = row["name"]
+        if name in KEYWORDS:
+            name = "actionInput" + str(index)
+            while name in names or any(other["name"] == name for other in action["inputs"]):
+                name += "_"
+        names.append(name)
+    # The player identity is supplied by the server command context. No input
+    # field names a state key, receiver, function or permission source.
+    values = [f'({_ACTOR}) values.get("source")']
+    for row in action["inputs"]:
+        cast = {"string": "String", "boolean": "Boolean", "int": "Integer",
+                "long": "Long", "double": "Double"}[row["type"]]
+        values.append(f'({cast}) values.get({json.dumps(row["name"])})')
+    for kind, name, value in ports:
+        if name in names:
+            raise ValueError("COMMAND_NATIVE_PARAMETER_COLLISION")
+        types.append(kind)
+        names.append(name)
+        values.append(value)
+    return types, names, values
+
+
 def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
                              minecraft_version, symbols, activation_evidence=None,
-                             schema=_SCHEMA):
+                             schema=None):
     """Pure renderer for a concrete form -> validated server input -> event ABI."""
     _require_target(behavior, symbols, minecraft_version)
     _require_activation(behavior, activation_evidence)
@@ -194,7 +228,10 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
             or not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", mod_id)):
         raise ValueError("UI_OCCURRENCE_IDENTITY_INVALID")
     metadata = validate_action_metadata(action_metadata)
-    if schema not in _SUPPORTED_SCHEMAS:
+    physical = _command_operands(behavior, symbols, schema)
+    if schema is None:
+        schema = _SUPPORT_SCHEMA if physical else _SCHEMA
+    if schema not in _SUPPORTED_SCHEMAS or (schema == _SUPPORT_SCHEMA and not physical):
         raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
     recipe = _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence, schema)
     identity_recipe = ({**recipe, "schema": _LEGACY_SCHEMA}
@@ -208,29 +245,13 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
         {"type": "object", "name": "source"},
         *({"type": row["type"], "name": row["name"]} for row in action["inputs"]),
     ]}
+    alias, guards, ports = physical or (None, "", ())
     binding = {"event": "command", "function": function["id"], "config": {
         "literal": "mmm_occurrence_" + digest, "permission_level": 0, "action": action}}
     plan = {"functions": [function], "event_bindings": [binding]}
-    types = [_ACTOR, *("java.lang.String" if row["type"] == "string" else row["type"]
-                       for row in action["inputs"])]
-    from .java_operation_ir import KEYWORDS
-    names = ["source"]
-    for index, row in enumerate(action["inputs"]):
-        name = row["name"]
-        if name in KEYWORDS:
-            name = "actionInput" + str(index)
-            while name in names or any(other["name"] == name for other in action["inputs"]):
-                name += "_"
-        names.append(name)
+    types, names, values = _event_parameters(action, ports)
     declarations = ", ".join(typ + " " + name for typ, name in zip(types, names, strict=True))
     arguments = ", ".join(names)
-    # The player identity is supplied by the server command context. No input
-    # field names a state key, receiver, function or permission source.
-    values = [f'({_ACTOR}) values.get("source")']
-    for row in action["inputs"]:
-        cast = {"string": "String", "boolean": "Boolean", "int": "Integer",
-                "long": "Long", "double": "Double"}[row["type"]]
-        values.append(f'({cast}) values.get({json.dumps(row["name"])})')
     after_declaration = ""
     success = f"if (listener.onAction({arguments})) return true;"
     if schema != _LEGACY_SCHEMA:
@@ -266,12 +287,12 @@ public final class AuthoredProgram {{
     private AuthoredProgram() {{}}
     public static Object invoke(String function, java.util.Map<String,Object> values) {{
         if (!"apply_occurrence".equals(function)) throw new IllegalArgumentException("unknown function");
-        return Occurrence.EVENT.invoker().onAction({", ".join(values)}) ? 1 : 0;
+{guards}        return Occurrence.EVENT.invoker().onAction({", ".join(values)}) ? 1 : 0;
     }}
 }}
 '''
     registration = "\n".join(render_action_command_registration(
-        binding, minecraft_version=str(minecraft_version)))
+        binding, minecraft_version=str(minecraft_version), alias=alias))
     initializer = f'''package {namespace};
 
 public final class OccurrenceInitializer implements net.fabricmc.api.ModInitializer {{

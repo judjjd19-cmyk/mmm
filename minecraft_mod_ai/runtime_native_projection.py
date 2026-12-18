@@ -45,7 +45,8 @@ _VANILLA_BLOCK_TERMS = {"tilled soil": "farmland"}
 _METHOD_NAMES = {
     "getBlockPos", "getBlockState", "getBlock", "dimension", "identifier",
     "location", "asLong", "getInventory", "getContainerSize", "getItem",
-    "getKey", "getCount", "isEmpty", "getPlayer", "copy",
+    "getKey", "getCount", "isEmpty", "getPlayer", "copy", "getOnPos", "onGround",
+    "getLevel", "level", "getItemInHand",
 }
 
 
@@ -68,7 +69,7 @@ class _NativeProjectionAbi:
             for ref, row in symbols.items():
                 if (row.get("kind") == "METHOD" and row.get("name") in _METHOD_NAMES
                         or row.get("kind") == "FIELD"
-                        and row.get("owner") in {_BLOCKS, _REGISTRIES, _INVENTORY}):
+                        and row.get("owner") in {_BLOCKS, _REGISTRIES, _INVENTORY, "net.minecraft.world.InteractionHand"}):
                     index.setdefault((row.get("owner"), row.get("name")), []).append((ref, row))
             self.planner._mmm_native_projection_index = index
         self.index = index
@@ -277,6 +278,60 @@ def _inventory_limit(abi, inv, behavior, name):
     if abi.field(_INVENTORY, "INVENTORY_SIZE", {"int"}) is None:
         return None
     return _INVENTORY + ".INVENTORY_SIZE"
+
+
+def _matches_item_name(name, phrase):
+    # Qualified identifiers may repeat words from the declaring system.
+    owner, field = name.rsplit(".", 1)
+    wanted = phrase.lower().split()
+    if len(wanted) < 2:
+        return False
+    domain = observation_words(owner)
+    for word in field.split("_"):
+        if wanted and word == wanted[0]:
+            wanted.pop(0)
+        elif word not in domain:
+            return False
+    return not wanted
+
+
+def _held_item_operand(behavior, name):
+    # A logical system prefix identifies the owner, not part of the item name.
+    if not re.fullmatch(r"[A-Za-z_]\w*\.[a-z][a-z_0-9]*_item", name):
+        return False
+    trigger = behavior.get("trigger") or ""
+    holds = re.findall(r"\b(?:holding|holds)\s+(?:an? |the )?(?:valid )?([\w ]+? item)\b", trigger, re.I)
+    return (len(holds) == 1 and _matches_item_name(name, holds[0])
+            and name in (behavior.get("runtime_state_reads") or ())
+            and name not in (behavior.get("runtime_state_writes") or ()))
+
+
+def _held_item(abi, required_type):
+    if required_type not in (None, _STACK) or not abi.valid:
+        return None
+    hands = [p["name"] for p in abi.params if p["type"] == "net.minecraft.world.InteractionHand"]
+    actors = [p for p in abi.params if {_PLAYER, _SERVER_PLAYER, _COMMAND_SOURCE}
+              & set(abi.planner.ancestors(p["type"]))]
+    if len(actors) != 1 or len(hands) != 1:
+        return None
+    kind, source = actors[0]["type"], actors[0]["name"]
+    guard = f"{source} == null || {hands[0]} == null"
+    if kind == _COMMAND_SOURCE:
+        if not abi.method(kind, "getPlayer", {_SERVER_PLAYER}):
+            return None
+        source, kind = source + ".getPlayer()", _SERVER_PLAYER
+        guard += f" || {source} == null"
+    if not (abi.method(kind, "getItemInHand", {_STACK}, ("net.minecraft.world.InteractionHand",))
+            and abi.method(_STACK, "copy", {_STACK})):
+        return None
+    expression = f"({guard} ? null : {source}.getItemInHand({hands[0]}).copy())"
+    return abi.plan(expression, {}, [], java_type=_STACK, native_projection="detached_held_item")
+
+
+def inventory_observation(behavior, name, params, symbols, required_type, planner=None, *, binding=None):
+    if _held_item_operand(behavior, name):
+        return _held_item(_NativeProjectionAbi(params, symbols, planner), required_type)
+    return inventory_contents_snapshot(behavior, name, params, symbols, required_type, planner, binding=binding)
 
 
 def inventory_contents_snapshot(behavior, name, params, symbols, required_type, planner=None, *, binding=None):

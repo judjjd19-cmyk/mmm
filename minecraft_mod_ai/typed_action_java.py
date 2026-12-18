@@ -216,7 +216,7 @@ public final class AuthoredActions {{
 '''
 
 
-def render_action_command_registration(binding, *, minecraft_version, indent="        "):
+def render_action_command_registration(binding, *, minecraft_version, indent="        ", alias=None):
     config = binding["config"]
     action = config["action"]
     if minecraft_version.startswith("26."):
@@ -236,6 +236,19 @@ def render_action_command_registration(binding, *, minecraft_version, indent="  
     for row in reversed(action["inputs"]):
         tail = (f".then({commands}.argument({_lit(row['name'])}, "
                 f"com.mojang.brigadier.arguments.StringArgumentType.word()){tail})")
-    return [indent + "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT."
-            "register((dispatcher, registryAccess, environment) -> dispatcher.register("
-            f"{commands}.literal({_lit(config['literal'])}).requires({requirement}){tail}));"]
+    return _command_registrations(indent, commands, requirement, tail, config["literal"], alias)
+
+
+def _command_registrations(indent, commands, requirement, tail, literal, alias):
+    prefix = (indent + "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT."
+              "register((dispatcher, registryAccess, environment) -> ")
+    def register(literal):
+        return f"dispatcher.register({commands}.literal({_lit(literal)}).requires({requirement}){tail})"
+    primary = register(literal)
+    if alias is None:
+        return [prefix + primary + ");"]
+    # Keep the generated UI transport separate from user-facing command names.
+    # Brigadier merges duplicate roots, so never register over an existing one.
+    return [prefix + "{", indent + "    " + primary + ";",
+            indent + f"    if (dispatcher.getRoot().getChild({_lit(alias)}) == null) {register(alias)};",
+            indent + "});"]

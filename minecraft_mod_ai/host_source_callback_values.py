@@ -368,8 +368,25 @@ def verify_repaired_callback_values(behavior, inputs, source):
     members = [_text(raw, node) for node in members]
     verify_callback_value_uses(behavior, inputs, members)
 
+def _command_form(form):
+    # The inspected command adds these operands in order, never as form fields.
+    position = {"type": "net.minecraft.core.BlockPos", "name": "__mmmSupport"}
+    hand = {"type": "net.minecraft.world.InteractionHand", "name": "__mmmHand"}
+    if form[-2:] == [position, hand]:
+        return form[:-2]
+    if form and form[-1] == position:
+        return form[:-1]
+    return form
+
+
 def _form_parameters(provenance, parameters):
     form = parameters[1:]
+    if provenance == "host_typed_ui_action":
+        return _command_form(form)
+    return _source_form(provenance, form)
+
+
+def _source_form(provenance, form):
     # Physical source actions end in a server session target. Never expose
     # that coordinate as a form operand or relax the other arity checks.
     if (provenance == "host_source_ui_action" and form
