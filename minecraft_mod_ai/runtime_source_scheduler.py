@@ -980,26 +980,9 @@ def execute_missing_runtime_producer(
                 raise SourceWorkExecutionBlocked(task["id"], "CLOCK_EPOCH_PRODUCER_REQUIRED")
             return exact[0]
         if not options and isinstance(behavior, Mapping):
-            from .runtime_callback_item import interaction_held_item_id
-            from .runtime_command_item import command_held_item
-            from .runtime_native_projection import (
-                inventory_observation, inventory_ingredient_snapshot, target_tile_snapshot,
-            )
-            observed = target_tile_snapshot(
-                behavior, name, callback_params, symbols, requirement, inspected_planner)
-            if observed is None:
-                observed = inventory_ingredient_snapshot(
-                    behavior, name, callback_params, symbols, source_records,
-                    requirement, inspected_planner)
-            if observed is None:
-                observed = inventory_observation(
-                    behavior, name, callback_params, symbols, requirement, inspected_planner, binding=binding)
-            if observed is None:
-                observed = interaction_held_item_id(
-                    behavior, name, callback_params, symbols, requirement, inspected_planner)
-            if observed is None:
-                observed = command_held_item(
-                    behavior, name, callback_params, symbols, requirement, inspected_planner)
+            from .runtime_native_projection import observed_input
+            observed = observed_input(
+                behavior, name, callback_params, symbols, source_records, requirement, inspected_planner, binding)
             if observed is not None:
                 options = fresh([observed])
         pinned = graph.get("binding")

@@ -129,8 +129,8 @@ def _root_for_type(router, context, required_java_type, identity: str) -> str:
 
 def _exact_records(source_records, requirement, source_name):
     candidates = _owned_data_records(source_records, requirement)
-    from .runtime_data_record_views import direct_record_view, record_reference_from_name
-    direct_ref = record_reference_from_name(source_name)
+    from .runtime_data_record_views import direct_record_view, owned_record_reference
+    direct_ref = owned_record_reference(source_name, candidates, requirement)
     if direct_ref is not None:
         candidates = [row for row in candidates if direct_record_view(
             source_name, row["record"], row["record_ref"]) is not None]
@@ -141,8 +141,8 @@ def _exact_records(source_records, requirement, source_name):
 
 def _keyed_data(record):
     from .item_registration_data import item_kind
-    from .runtime_data_record_views import is_registry_record
-    return is_registry_record(record) or bool(item_kind(record))
+    from .runtime_data_record_views import keyed_record
+    return keyed_record(record) or bool(item_kind(record))
 
 
 def _collect_new_data(delegate, messages, identity, root, direct_ref, record):

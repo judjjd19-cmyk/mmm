@@ -56,7 +56,10 @@ _ATTACK_BLOCK_PARAMS = (
 _UI_TARGET = re.compile(
     r"\b(?:button|menu option|screen control|gui control|inventory slot)\b"
     r"|(?:버튼|메뉴 항목|화면 버튼)", re.I)
+_HARVEST = re.compile(
+    r"^(?:the )?player harvests? (?:a |the )?(?:mature )?crop on (?:a |the )?farmland tile\b", re.I)
 _OCCURRENCE_PATTERNS = (
+    ("block_break", _HARVEST),
     ("block_break", re.compile(
         r"\b(?:min(?:e|es|ed|ing)|break(?:s|ing)?|broke|broken|harvest(?:s|ed|ing)?)\b"
         r".{0,100}\b(?:blocks?|ores?|stone|wood|logs?|resource(?:s|_nodes)?)\b"
@@ -228,6 +231,12 @@ def inspected_event_matches_original(behavior: Mapping, event: Mapping | str) ->
             event.get("method") == method
             and tuple(event.get("parameters") or ()) == parameters
             and event.get("return_type") == "net.minecraft.world.InteractionResult"))
+    return _matches_family(behavior, family, event_id)
+
+
+def _matches_family(behavior, family, event_id):
+    if family == "block_break" and _HARVEST.match(_primary_trigger(str(behavior.get("trigger") or ""))):
+        return event_id == "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents#AFTER"
     normalized = event_id.casefold().replace("_", "").replace("$", ".")
     return any(marker in normalized for marker in _EVENT_MARKERS[family])
 

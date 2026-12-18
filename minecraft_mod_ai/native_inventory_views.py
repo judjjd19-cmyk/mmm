@@ -84,3 +84,11 @@ def can_read_slots(behavior, name, binding, contents):
     if name in (behavior.get("runtime_state_writes") or ()):
         return name in inventory_writes(behavior, {name: binding})
     return contents
+
+
+def physical_inventory_paths(name, bindings, paths):
+    """Do not let an ender chest or a menu supply an ordinary inventory transfer."""
+    if name not in INVENTORY_WRITE_NAMES or not _native_observation(name, bindings):
+        return paths
+    return [path for path in paths if path.get("return_type") in {
+        "net.minecraft.world.entity.player.Inventory", "net.minecraft.entity.player.PlayerInventory"}]
