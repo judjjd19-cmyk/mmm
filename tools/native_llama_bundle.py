@@ -4,12 +4,14 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
-import urllib.request
 import urllib.error
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
@@ -34,6 +36,28 @@ BUNDLE_RELEASE_BASE = (
 SUPPORTED_CUDA_ARCHES = frozenset({"75", "80", "89"})
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 CACHE_RECEIPT_NAME = ".archive.sha256"
+
+# The immutable bundle is built against CUDA 12.4.1. Colab may ship torch
+# built against CUDA 13, whose user-space libraries have different SONAMEs.
+# These are NVIDIA's Linux x86_64 wheels; never replace the host driver or torch.
+_CUDA12_WHEELS = (
+    (
+        "nvidia-cuda-runtime-cu12==12.4.127",
+        "64403288fa2136ee8e467cdc9c9427e0434110899d07c779f25b5c068934faa5",
+        Path("nvidia/cuda_runtime/lib"),
+        frozenset({"libcudart.so.12"}),
+    ),
+    (
+        "nvidia-cublas-cu12==12.4.5.8",
+        "2fc8da60df463fdefa81e323eef2e36489e1c94335b5358bcb38360adf75ac9b",
+        Path("nvidia/cublas/lib"),
+        frozenset({"libcublas.so.12", "libcublasLt.so.12"}),
+    ),
+)
+
+
+class NativeLinkageError(RuntimeError):
+    """A validated bundle cannot link on this host."""
 
 
 def _env_enabled(name: str, default: bool = True) -> bool:
@@ -311,22 +335,87 @@ def _prepend_library_path(directory: Path) -> None:
     )
 
 
+def _cuda12_wheel_lib(
+    requirement: str, digest: str, relative_lib: Path, sonames: frozenset[str]
+) -> Path:
+    cache = _cache_root() / "cuda12-userspace"
+    target = cache / digest
+    library = target / relative_lib
+
+    def complete(directory: Path) -> bool:
+        return all((directory / name).is_file() for name in sonames)
+
+    if complete(library):
+        return library
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="wheel-", dir=cache) as temporary:
+        staging = Path(temporary) / "install"
+        req_file = Path(temporary) / "requirements.txt"
+        req_file.write_text(f"{requirement} --hash=sha256:{digest}\n", encoding="utf-8")
+        subprocess.run(
+            [
+                sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                "--no-deps", "--only-binary=:all:", "--require-hashes",
+                "--target", str(staging), "-r", str(req_file),
+            ],
+            check=True,
+            timeout=300,
+        )
+        if not complete(staging / relative_lib):
+            raise NativeLinkageError(f"CUDA 12 wheel is missing required libraries: {requirement}")
+        try:
+            staging.rename(target)
+        except OSError:
+            # Another installer can have populated the same immutable cache.
+            if not complete(library):
+                raise
+    return library
+
+
 def _verify_linkage(binary: Path) -> None:
     ldd = shutil.which("ldd")
     if not ldd:
         return
-    completed = subprocess.run(
-        [ldd, str(binary)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-        timeout=20,
-        env=os.environ.copy(),
-    )
+
+    def probe(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [ldd, str(binary)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+            timeout=20,
+            env=env,
+        )
+
+    env = os.environ.copy()
+    completed = probe(env)
+    missing = set(re.findall(r"^\s*(\S+)\s+=>\s+not found\s*$", completed.stdout, re.MULTILINE))
+    supported = set().union(*(item[3] for item in _CUDA12_WHEELS))
+    if (
+        missing and missing <= supported and platform.system() == "Linux"
+        and platform.machine().lower() in {"x86_64", "amd64"}
+    ):
+        paths = [path for path in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if path]
+        try:
+            for requirement, digest, relative_lib, sonames in _CUDA12_WHEELS:
+                if missing & sonames:
+                    library = str(_cuda12_wheel_lib(requirement, digest, relative_lib, sonames))
+                    if library not in paths:
+                        paths.append(library)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise NativeLinkageError(
+                "CUDA 12.4 user-space install failed for " + ", ".join(sorted(missing))
+                + "; the existing PyTorch CUDA installation was left unchanged."
+            ) from exc
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(paths)
+        completed = probe(env)
+        if completed.returncode == 0 and "not found" not in completed.stdout:
+            # The version preflight and actual server inherit the verified path.
+            os.environ["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]
     if completed.returncode != 0 or "not found" in completed.stdout:
         tail = completed.stdout[-1600:].strip()
-        raise RuntimeError(
+        raise NativeLinkageError(
             "prebuilt native llama shared-library linkage failed: " + tail
         )
 
@@ -354,6 +443,9 @@ def _cached_bundle(
         if not ok:
             raise RuntimeError(detail)
         return binary
+    except NativeLinkageError:
+        # Downloading the same verified bundle again cannot fix a host ABI issue.
+        raise
     except Exception:
         return None
 
