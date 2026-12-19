@@ -154,3 +154,67 @@ def test_physical_catalogue_closes_before_dependent_resource_authoring():
     assert list(closed) == ["state", "unrelated", "plant"]
     assert [phase[0] for phase in phases] == ["validate", "author", "validate"]
     assert entities == before
+
+
+def test_recovery_context_falls_back_to_execution_behaviors_when_physical_obligations_absent():
+    entities, owned, _ = _source()
+    constraints = {"resource_execution_behaviors": [
+        {"requirement_id": "r", "record": {"source_requirement_id": "r", "operation": "grow_step"}},
+        {"requirement_id": "other", "record": {"source_requirement_id": "other", "operation": "unrelated"}},
+    ]}
+    seen = []
+
+    def author(context):
+        seen.append(context["source_records"])
+        return [{"entity_id": "plant", "kind": "block", "role": "Actual placed plant"}]
+
+    result = recover_owner_catalogue(
+        entities, PhysicalHostSetUnresolved("state"), owned, constraints,
+        author=author, collision_safe_id=lambda node, rid, graph: node["entity_id"],
+        source_clause=lambda context: context["requirement"],
+    )
+    assert "plant" in result
+    assert seen == [[{"source_requirement_id": "r", "operation": "grow_step"}]]
+
+
+def test_close_owner_catalogue_retires_misclassified_runtime_subsystem_and_fails_closed_otherwise():
+    from minecraft_mod_ai.physical_owner_recovery import close_owner_catalogue
+
+    entities, owned, physical = _source()
+    entities["state"]["role"] = "Server-side mod subsystem registered at mod_initialize on built-in blocks."
+    before = deepcopy(entities)
+
+    class Adjudicator:
+        def __init__(self, decision):
+            self.decision = decision
+            self.calls = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            return {"classification": self.decision}
+
+    def always_unresolved(context):
+        if "state" in context["entity_ids"]:
+            raise PhysicalHostSetUnresolved("state")
+
+    retire_router = Adjudicator("runtime_subsystem_not_block_entity")
+    retired = close_owner_catalogue(
+        entities, owned, physical, "Grow a placed instance",
+        validate=always_unresolved, author=lambda context: [],
+        collision_safe_id=lambda node, rid, graph: node["entity_id"],
+        source_clause=lambda context: context["requirement"],
+        router=retire_router,
+    )
+    assert "state" not in retired and "unrelated" in retired
+    assert entities == before
+    assert retire_router.calls[0][0] == "adjudicate_unbound_block_entity_state"
+
+    fail_router = Adjudicator("missing_physical_block_host")
+    with pytest.raises(PhysicalHostSetUnresolved, match="state"):
+        close_owner_catalogue(
+            entities, owned, physical, "Grow a placed instance",
+            validate=always_unresolved, author=lambda context: [],
+            collision_safe_id=lambda node, rid, graph: node["entity_id"],
+            source_clause=lambda context: context["requirement"],
+            router=fail_router,
+        )

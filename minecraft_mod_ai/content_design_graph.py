@@ -1195,7 +1195,7 @@ def compile_content_graph(
         validate=lambda context: records("design/content_relation", context),
         author=lambda context: _author_content_entity_records(records, context),
         collision_safe_id=_collision_safe_entity_id,
-        source_clause=_authored_requirement_source_clause,
+        source_clause=_authored_requirement_source_clause, router=router,
     )
     # Recipe and resource producers see a closed physical catalogue. They are
     # never regenerated just because a missing block owner needs discovery.

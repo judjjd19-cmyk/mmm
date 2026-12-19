@@ -38,7 +38,7 @@ rules:
   - A dimension means a concrete Minecraft world/dimension, not a game mode, menu, UI screen, ship upgrade, or generic gameplay stage. A GUI means an actual user-interactive screen, not an invisible event or internal method.
   - Code registries, definition catalogs, lookup tables, manager classes, and other implementation-only structures are not Minecraft content entities. Exclude those structures individually; still identify the concrete primary items, blocks, screens, or other content required by the gameplay they support.
   - A mixed requirement containing an implementation-only structure is not an empty content requirement. Return no entities only when the entire supplied gameplay requirement needs no concrete content from the allowed vocabulary.
-  - Use block_entity only for runtime state physically attached to a placed block. Never use block_entity as a synonym for a code registry, data catalog, or general module registry.
+  - Use block_entity only for persistent runtime state physically attached to a mod-registered custom block. Never use block_entity for a server-side subsystem, mod_initialize handler, event listener, capability/hook on a built-in Minecraft block, code registry, data catalog, or general module registry.
   - Never emit registry_tag, crafting_recipe, or smelting_recipe from this template. Those identities are host-derived only after concrete target entities exist.
   - Describe the authored semantic role of this concrete content entity, not an implementation module or file.
   - Reuse a host-supplied entity_id and kind for the same registered object, including additional duties from another requirement. Use a distinct identifier for a genuinely different object.
