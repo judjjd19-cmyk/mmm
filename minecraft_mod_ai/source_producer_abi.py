@@ -17,12 +17,12 @@ _VALUE_TYPES = (
     "java.lang.Byte", "java.lang.Short", "java.lang.Character",
     "java.util.UUID",
 )
-_STORAGE = {
-    "list": ("java.util.List", "java.util.ArrayList", 1),
-    "set": ("java.util.Set", "java.util.LinkedHashSet", 1),
-    "map": ("java.util.Map", "java.util.LinkedHashMap", 2),
-}
-_NESTED = {"map_list": "list", "map_set": "set"}
+from ._source_storage_shapes import (
+    NESTED as _NESTED, STORAGE as _STORAGE, nested_allowed_indices, nested_entry_identity,
+    nested_population_statement, nested_reader_expression, nested_write_method,
+    parse_materialized_storage_type, rendered_storage_java_type, storage_arity,
+    storage_shape_descriptions,
+)
 _EFFECT_MODES = frozenset({"native_operation", "authored_operation"})
 _MODES = ("native_operation", "authored_operation", *_STORAGE, *_NESTED, "scalar", "source_required")
 _IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
@@ -52,12 +52,7 @@ def storage_identity(atom):
 
 def compile_storage(atom, mode, types, type_indices):
     """Compile a semantic slot selection into immutable field/getter ABI."""
-    if mode == "scalar":
-        interface, implementation, arity = None, None, 1
-    elif mode in _STORAGE or mode in _NESTED:
-        interface, implementation, arity = _STORAGE["map" if mode in _NESTED else mode]
-    else:
-        raise ValueError("SOURCE_STORAGE_KIND_INVALID")
+    arity = storage_arity(mode)
     if (not isinstance(type_indices, (list, tuple)) or len(type_indices) != arity
             or any(type(i) is not int or not 0 <= i < len(types)
                    for i in type_indices)):
@@ -75,10 +70,7 @@ def compile_storage(atom, mode, types, type_indices):
         return {"atomic_ref": atom["atomic_ref"], "method": atom["method"],
                 "field": field, "reader": reader, "kind": mode, "types": selected,
                 "java_type": selected[0], "initializer": "null"}
-    rendered = list(selected)
-    if mode in _NESTED:
-        rendered[1] = _STORAGE[_NESTED[mode]][0] + "<" + rendered[1] + ">"
-    java_type = interface + "<" + ", ".join(rendered) + ">"
+    java_type, implementation = rendered_storage_java_type(mode, selected)
     return {
         "atomic_ref": atom["atomic_ref"], "method": atom["method"],
         "field": field, "reader": reader, "kind": mode,
@@ -106,14 +98,7 @@ def reader_expression(plan):
     if plan["kind"] == "scalar":
         return "java.util.Objects.requireNonNull(" + plan["field"] + ")"
     if plan["kind"] in _NESTED:
-        inner = _NESTED[plan["kind"]]
-        implementation = _STORAGE[inner][1]
-        wrapper = "unmodifiableList" if inner == "list" else "unmodifiableSet"
-        return ("java.util.Collections.unmodifiableMap(" + plan["field"]
-                + ".entrySet().stream().collect(java.util.stream.Collectors.toMap("
-                + "entry -> entry.getKey(), entry -> java.util.Collections."
-                + wrapper + "(new " + implementation + "<>(entry.getValue())), "
-                + "(left, right) -> left, java.util.LinkedHashMap::new)))")
+        return nested_reader_expression(plan)
     interface, implementation, _arity = _STORAGE[plan["kind"]]
     wrapper = {"list": "unmodifiableList", "set": "unmodifiableSet",
                "map": "unmodifiableMap"}[plan["kind"]]
@@ -155,16 +140,13 @@ def compile_registered_population(plan, candidates, selections):
         rows = [candidates[pos][index] for pos, index in enumerate(selection)]
         if any(row["type"] != kind for row, kind in zip(rows, plan["types"], strict=True)):
             raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_TYPE_MISMATCH")
-        identity = tuple(row["ref"] for row in rows) if plan["kind"] in _NESTED else rows[0]["ref"]
+        identity = nested_entry_identity(plan["kind"], rows)
         if identity in seen:
             raise ValueError("SOURCE_STORAGE_REGISTERED_KEY_DUPLICATE")
         seen.add(identity)
         values = [row["owner"] + "." + row["name"] for row in rows]
         if plan["kind"] in _NESTED:
-            implementation = _STORAGE[_NESTED[plan["kind"]]][1]
-            statements.append(plan["field"] + ".computeIfAbsent(" + values[0]
-                              + ", key -> new " + implementation + "<>()).add("
-                              + values[1] + ");")
+            statements.append(nested_population_statement(plan, values))
         else:
             operation = "put" if plan["kind"] == "map" else "add"
             statements.append(plan["field"] + "." + operation + "(" + ", ".join(values) + ");")
@@ -260,20 +242,14 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
         raise ValueError("SOURCE_STORAGE_POPULATION_COUNT_INVALID")
     nested = plan["kind"] in _NESTED
     entries = [list(row) for row in initial]
-    used = {tuple(row) if nested else row[0] for row in entries}
+    used = {tuple(row[:2]) if nested else row[0] for row in entries}
     if len(used) != len(entries):
         raise ValueError("SOURCE_STORAGE_REGISTERED_KEY_DUPLICATE")
 
     def single_entry(*, recovery=None):
         selected = []
         for pos, page in enumerate(candidates):
-            if nested:
-                allowed = ([i for i in range(len(page))
-                            if any((i, j) not in used for j in range(len(candidates[1])))]
-                           if pos == 0 else
-                           [i for i in range(len(page)) if (selected[0], i) not in used])
-            else:
-                allowed = [i for i in range(len(page)) if pos != 0 or i not in used]
+            allowed = nested_allowed_indices(plan["kind"], pos, page, candidates, selected, used)
             # A closed enum removes duplicate choices from the decoder itself.
             # Unresolved remains a legitimate result, never force a different
             # but semantically unrelated registered value to fill the quota.
@@ -304,9 +280,9 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
     scalar_recovery = recovery
     while len(entries) < count:
         remaining = count - len(entries)
-        if remaining == 1 or scalar_recovery is not None:
+        if remaining == 1 or scalar_recovery is not None or len(candidates) > 2:
             row = single_entry(recovery=scalar_recovery)
-            used.add(tuple(row) if nested else row[0])
+            used.add(tuple(row[:2]) if nested else row[0])
             entries.append(row)
             continue
         size = min(4, remaining)
@@ -388,12 +364,10 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None, recove
         "type": "string", "enum": ["unresolved", *modes],
     }}, {"recovery_stage": "produce_missing_source",
          "rejected_storage": prior_plan, "registered_operands": fields,
-         "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
-                            **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>"
-                               for k, v in _NESTED.items()}}})["shape"]
+         "storage_shapes": storage_shape_descriptions()})["shape"]
     if shape == "unresolved":
         return None
-    arity = _STORAGE["map" if shape in _NESTED else shape][2]
+    arity = storage_arity(shape)
     chosen = []
     for slot in range(arity):
         allowed = [i for i, row in enumerate(options)
@@ -625,9 +599,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             "route_contracts": {
                 "authored_operation": "Create checked fields/helpers and executable code for this owned operation; no existing whole-feature method is needed.",
                 "source_required": "Create a real typed output used by another obligation; decide its representation and population later.",
-                "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
-                    **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>" for k, v in _NESTED.items()},
-                    "scalar": "one immutable value"},
+                "storage_shapes": storage_shape_descriptions(include_scalar=True),
                 "unresolved": "No offered work order represents the obligation, not just a missing implementation or undecided type.",
             },
             **catalogue,
@@ -919,9 +891,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                                                atom_api_catalogue=atom_api_catalogue)
         mode = route["mode"] if route is not None else choose(atom, "mode", {"mode": {"type": "string",
                       "enum": [mode for mode in _MODES if mode not in {"authored_operation", "scalar"}]}}, {
-                          "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
-                              **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>"
-                                 for k, v in _NESTED.items()}},
+                          "storage_shapes": storage_shape_descriptions(),
                           "available_types": list(enumerate(types)),
                           **catalogue,
                       })["mode"]
@@ -969,7 +939,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             mode = choose(atom, "checked_output_shape", {"shape": {
                 "type": "string", "enum": ["unresolved", *_STORAGE, *_NESTED, "scalar"],
             }}, {"source_work": "author_real_typed_producer_body",
-                 "output_contract": "Choose a collection or immutable scalar shape only when the original obligation and exact consumer require it. The producer body must create actual data from verified inputs; a selected shape is not a populated result.",
+                 "storage_shapes": storage_shape_descriptions(include_scalar=True),
+                 "output_contract": "Choose a collection (use map_map for keyed multi-field record tables) or immutable scalar shape when the original obligation and exact consumer require it. Use unresolved only when no listed shape and supplied types can represent the output. The producer body must create actual data from verified inputs; a selected shape is not a populated result.",
                  "available_types": list(enumerate(types)),
                  **catalogue})["shape"]
             if mode == "unresolved":
@@ -987,7 +958,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             count = 1
         else:
             selected_types = types
-            count = _STORAGE["map" if mode in _NESTED else mode][2]
+            count = storage_arity(mode)
         selected = []
         for index in range(count):
             selected.append(choose(atom, "type_" + str(index), {
@@ -1278,7 +1249,7 @@ def verify_storage_write(body, plan, owner):
         "list": {"add": (1, 2), "addAll": (1, 2)},
         "set": {"add": (1,), "addAll": (1,)},
         "map": {"put": (2,), "putAll": (1,), "putIfAbsent": (2,)},
-        "map_list": {}, "map_set": {},
+        "map_list": {}, "map_set": {}, "map_map": {},
     }[plan["kind"]]
     raw, tree = _parse("class MmmSourceStorage { void f() {\n" + body + "\n} }")
     method = tree.named_children[0].child_by_field_name("body").named_children[0]
@@ -1349,7 +1320,7 @@ def verify_storage_write(body, plan, owner):
                     outer_name = outer.child_by_field_name("name") if outer is not None else None
                     if (outer is None or outer.type != "method_invocation"
                             or outer.child_by_field_name("object") != parent
-                            or outer_name is None or _text(raw, outer_name) != "add"):
+                            or outer_name is None or _text(raw, outer_name) != nested_write_method(plan["kind"])[0]):
                         # A nested collection returned from computeIfAbsent
                         # must not escape into arbitrary mutable aliases.
                         # Standalone allocation is not a populated output.
@@ -1432,8 +1403,8 @@ def verify_storage_write(body, plan, owner):
         arguments = call.child_by_field_name("arguments")
         if (plan["kind"] in _NESTED and receiver is not None
                 and receiver.type == "method_invocation" and name is not None
-                and _text(raw, name) == "add" and arguments is not None
-                and len(arguments.named_children) == 1):
+                and arguments is not None
+                and (_text(raw, name), len(arguments.named_children)) == nested_write_method(plan["kind"])):
             base = receiver.child_by_field_name("object")
             called = receiver.child_by_field_name("name")
             args = receiver.child_by_field_name("arguments")
@@ -1533,18 +1504,10 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
     getter = readers[0]
     declared_type = _text(raw, declared.child_by_field_name("type"))
     normalized = _without_space(declared_type)
-    match = re.fullmatch(r"(java\.util\.(?:List|Set|Map))<([^<>]+)>", normalized)
-    nested_type_match = re.fullmatch(r"java\.util\.Map<([^<>,]+),java\.util\.(List|Set)<([^<>,]+)>>", normalized)
-    if nested_type_match is not None:
-        mode = "map_" + nested_type_match[2].lower()
-        kinds = (nested_type_match[1], nested_type_match[3])
-    elif match is not None:
-        mode = {value[0]: key for key, value in _STORAGE.items()}[match[1]]
-        kinds = tuple(match[2].split(","))
-    elif normalized in _VALUE_TYPES:
-        mode, kinds = "scalar", (normalized,)
-    else:
+    parsed = parse_materialized_storage_type(normalized, _VALUE_TYPES)
+    if parsed is None:
         raise ValueError("SOURCE_STORAGE_OUTPUT_TYPE_INVALID: " + field)
+    mode, kinds = parsed
     plan = compile_storage(atom, mode, kinds, tuple(range(len(kinds))))
     modifiers = next((c for c in declared.named_children if c.type == "modifiers"), None)
     flags = set(_text(raw, modifiers).split()) if modifiers is not None else set()
@@ -1820,10 +1783,10 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
                 allowed = {"list": {"add", "addAll"}, "set": {"add", "addAll"},
                            "map": {"put", "putAll", "putIfAbsent"},
                            "map_list": {"put", "putAll", "putIfAbsent"},
-                           "map_set": {"put", "putAll", "putIfAbsent"}}.get(kind, set())
+                           "map_set": {"put", "putAll", "putIfAbsent"}, "map_map": {"put", "putAll", "putIfAbsent"}}.get(kind, set())
                 if _without_space(_text(raw, receiver)) in targets and method in allowed:
                     return depends(args, aliases), True
-                if kind in _NESTED and method == "add" and receiver.type == "method_invocation":
+                if kind in _NESTED and method == nested_write_method(kind)[0] and receiver.type == "method_invocation":
                     nested_owner = receiver.child_by_field_name("object")
                     nested_name = receiver.child_by_field_name("name")
                     if (nested_owner is not None and nested_name is not None

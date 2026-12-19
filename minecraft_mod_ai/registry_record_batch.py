@@ -72,6 +72,69 @@ def _batch_entries(data, schema):
     return [{"key": key, "value": {"fields": data[key]}} for key in schema["properties"]]
 
 
+def _find_key_violations(fields, path=()):
+    seen, bad = set(), []
+    for field in fields:
+        key = field["key"]
+        label = ".".join((*path, key)) if path else key
+        if not key.strip():
+            bad.append("<blank>" if not path else ".".join((*path, "<blank>")))
+        elif key in seen:
+            bad.append(label)
+        else:
+            seen.add(key)
+        value = field["value"]
+        if isinstance(value, dict) and "fields" in value:
+            bad.extend(_find_key_violations(value["fields"], (*path, key)))
+        elif isinstance(value, list):
+            for idx, item in enumerate(value):
+                if isinstance(item, dict) and "fields" in item:
+                    bad.extend(_find_key_violations(item["fields"], (*path, f"{key}[{idx}]")))
+    return list(dict.fromkeys(bad))
+
+
+def _request_registry_entries(delegate, evidence, schema, instructions, data_name, repair_note=""):
+    system = (
+        "Produce the complete finite keyed registry for this source in ONE response. "
+        + instructions
+        + "Every key inside entries or any {fields:[...]} list MUST be non-empty and "
+        "unique at that level; to store multiple records under one category, use an "
+        "array of {fields:[...]} records under a single key or give each entry a distinct "
+        "lookup key. Use strings for identifiers, {numeric:\"2\"} for numbers, booleans, "
+        "arrays or {fields:[{key,value},...]} for records. Preserve ordered groups as arrays "
+        "of records, including all declared keys, quantities, field names, and relationships. "
+        "Keep every data entry concrete and usable. Do not add headings, wrappers, example "
+        "schemas, references, Java or serialized JSON. No pagination. Never invent live state."
+        + repair_note
+    )
+    return delegate.generate_structured_data(
+        "coder",
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
+        ],
+        data_name=data_name,
+        parameters=schema,
+    )
+
+
+def _collect_with_key_repair(delegate, evidence, schema, instructions, name, pointer, validate):
+    reply = _request_registry_entries(delegate, evidence, schema, instructions, name)
+    entries = _batch_entries(validate(reply, schema), schema)
+    bad = _find_key_violations(entries)
+    if bad:
+        note = (
+            " Previous response failed validation due to duplicate or blank keys: "
+            + ", ".join(bad[:12])
+            + ". Re-emit the complete registry with strictly unique, non-empty keys at every map level."
+        )
+        reply = _request_registry_entries(delegate, evidence, schema, instructions, name + "_repair", note)
+        entries = _batch_entries(validate(reply, schema), schema)
+    nodes = []
+    _emit_fields(nodes, (), entries, pointer)
+    return {"root_kind": "map", "root_text": "", "nodes": nodes}
+
+
 def collect_registry_entries(delegate, messages, identity, pointer, validate):
     name = "design_registry_entries_" + identity
     SourceDataProgress(name).before_call((), 0, 0)
@@ -80,17 +143,4 @@ def collect_registry_entries(delegate, messages, identity, pointer, validate):
     evidence = json.loads(messages[-1]["content"])
     evidence.pop("contract", None)
     schema, instructions = _batch_contract(evidence)
-    reply = delegate.generate_structured_data("coder", [
-        {"role": "system", "content": (
-            "Produce the complete finite keyed registry for this source in ONE response. "
-            + instructions + "Use strings for identifiers, {numeric:\"2\"} for numbers, booleans, arrays or {fields:[{key,value},...]} "
-            "for records. Preserve ordered groups as arrays of records, including all "
-            "declared keys, quantities, field names, and relationships. Keep every data "
-            "entry concrete and usable. Do not add headings, wrappers, example schemas, "
-            "references, Java or serialized JSON. No pagination. Never invent live state.")},
-        {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}],
-        data_name=name, parameters=schema)
-    entries = _batch_entries(validate(reply, schema), schema)
-    nodes = []
-    _emit_fields(nodes, (), entries, pointer)
-    return {"root_kind": "map", "root_text": "", "nodes": nodes}
+    return _collect_with_key_repair(delegate, evidence, schema, instructions, name, pointer, validate)

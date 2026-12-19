@@ -1609,3 +1609,71 @@ def test_live_resolved_output_still_requires_an_accepted_consumer():
 
     with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
         plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
+
+
+def test_map_map_storage_abi_compiles_verifies_and_supports_keyed_record_tables():
+    from minecraft_mod_ai._source_storage_shapes import (
+        parse_materialized_storage_type, storage_shape_descriptions,
+    )
+    from minecraft_mod_ai.source_producer_abi import _VALUE_TYPES
+
+    assert storage_shape_descriptions()["map_map"] == "java.util.Map<K,java.util.Map<F,V>>"
+    types = storage_types([])
+    plan = compile_storage(ATOM, "map_map", types, [0, 0, 0])
+    assert plan["java_type"] == "java.util.Map<java.lang.String, java.util.Map<java.lang.String, java.lang.String>>"
+    assert parse_materialized_storage_type(plan["java_type"].replace(" ", ""), _VALUE_TYPES) == (
+        "map_map", ("java.lang.String", "java.lang.String", "java.lang.String"),
+    )
+    assert "unmodifiableMap(new java.util.LinkedHashMap<>(entry.getValue()))" in reader_expression(plan)
+    field = plan["field"]
+    valid_body = field + '.computeIfAbsent("entry_a", key -> new java.util.LinkedHashMap<>()).put("tag", "alpha");'
+    verify_storage_write(valid_body, plan, "Producer")
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
+        verify_storage_write(
+            field + '.computeIfAbsent("entry_a", key -> new java.util.LinkedHashMap<>()).add("alpha");',
+            plan, "Producer",
+        )
+
+
+def test_registry_record_batch_repairs_duplicate_keys_once_and_fails_closed():
+    from minecraft_mod_ai.registry_record_batch import collect_registry_entries
+
+    duplicate_reply = {
+        "entries": [
+            {"key": "group_a", "value": {"fields": [{"key": "id", "value": "x"}]}},
+            {"key": "group_a", "value": {"fields": [{"key": "id", "value": "y"}]}},
+        ]
+    }
+    fixed_reply = {
+        "entries": [
+            {"key": "group_a", "value": [
+                {"fields": [{"key": "id", "value": "x"}]},
+                {"fields": [{"key": "id", "value": "y"}]},
+            ]},
+        ]
+    }
+
+    class RepairRouter:
+        def __init__(self, replies):
+            self.replies = iter(replies)
+            self.calls = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, messages))
+            return next(self.replies)
+
+    messages = [{"role": "user", "content": json.dumps({"source_records": [{"record": {"kind": "data"}}]})}]
+    pointer = lambda path: "/" + "/".join(path)
+    validate = lambda reply, _schema: reply
+
+    router = RepairRouter([duplicate_reply, fixed_reply])
+    result = collect_registry_entries(router, messages, "abc123", pointer, validate)
+    assert result["root_kind"] == "map"
+    assert len(router.calls) == 2
+    assert router.calls[1][0] == "design_registry_entries_abc123_repair"
+    assert "group_a" in router.calls[1][1][0]["content"]
+
+    failing = RepairRouter([duplicate_reply, duplicate_reply])
+    with pytest.raises(ValueError, match="REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY"):
+        collect_registry_entries(failing, messages, "abc123", pointer, validate)
+    assert len(failing.calls) == 2

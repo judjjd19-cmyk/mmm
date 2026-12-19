@@ -229,6 +229,60 @@ def _source_anchors(text):
             if word not in _ANCHOR_STOP for form in _forms(word)}
 
 
+def _unique_max_matching(score_rows, candidate_ids):
+    """Find a strictly unique maximum-weight positive bijection across native clauses."""
+    from itertools import permutations
+    if len(score_rows) != len(candidate_ids) or not candidate_ids or len(candidate_ids) > 7:
+        return None
+    best_weight, best_perm, ties = 0, None, 0
+    for perm in permutations(candidate_ids):
+        weights = [row.get(cid, 0) for row, cid in zip(score_rows, perm, strict=True)]
+        if any(w <= 0 for w in weights):
+            continue
+        total = sum(weights)
+        if total > best_weight:
+            best_weight, best_perm, ties = total, perm, 1
+        elif total == best_weight:
+            ties += 1
+    return best_perm if ties == 1 else None
+
+
+def _match_view_heading(label_anchors, effect, native_distinct, view_distinct, used):
+    if not view_distinct or _VIEW_MUTATION.search(effect):
+        return None
+    native_best = max((len(words & label_anchors) for words in native_distinct.values()), default=0)
+    scores = {i: len(words & label_anchors) for i, words in view_distinct.items() if i not in used}
+    best = max(scores.values(), default=0)
+    winners = [i for i, score in scores.items() if score == best and score > native_best]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _classify_labelled_headings(headings, intent, clauses, clocks, native_distinct, view_distinct):
+    used, assigned, native_slots = set(), {}, []
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(intent)
+        effect = intent[heading.start():end].strip()
+        activation = heading["header"].strip().rstrip(":").strip()
+        cadence = clock_unit(activation)
+        if cadence:
+            matching = [(i, clause) for i, clause in clocks if clock_unit(clause) == cadence]
+            if len(matching) > 1 or (matching and matching[0][0] in used):
+                return None
+            if matching:
+                used.add(matching[0][0])
+                activation = matching[0][1]
+            assigned[index] = (activation, effect, None)
+            continue
+        view_hit = _match_view_heading(_source_anchors(heading["label"]), effect, native_distinct, view_distinct, used)
+        if view_hit is not None:
+            used.add(view_hit)
+            assigned[index] = (clauses[view_hit], effect, view_hit)
+            continue
+        eff_anchors = _source_anchors(effect)
+        native_slots.append((index, effect, {i: len(words & eff_anchors) for i, words in native_distinct.items()}))
+    return used, assigned, native_slots
+
+
 def _labelled_stage_projection(row):
     # A semicolon-separated source list and a fully labelled effect list
     # are explicit coordinates, not permission to infer a new action.
@@ -252,44 +306,28 @@ def _labelled_stage_projection(row):
     feedback = str(row.get("client_feedback") or "")
     if any(not (_source_anchors(clause) & _source_anchors(feedback)) for _, clause in views):
         return None
-    anchors = {i: _source_anchors(clause) for i, clause in native}
-    distinct = {i: words - set().union(*(other for j, other in anchors.items() if j != i))
-                for i, words in anchors.items()}
-    used = set()
-    result = []
-    matched_order = []
-    for index, heading in enumerate(headings):
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(intent)
-        effect = intent[heading.start():end].strip()
-        activation = heading["header"].strip().rstrip(":").strip()
-        cadence = clock_unit(activation)
-        if cadence:
-            matching = [(i, clause) for i, clause in clocks if clock_unit(clause) == cadence]
-            if len(matching) > 1:
-                return None
-            if matching:
-                i, activation = matching[0]
-                if i in used:
-                    return None
-                used.add(i)
-        else:
-            effect_anchors = _source_anchors(effect)
-            scores = {i: len(words & effect_anchors) for i, words in distinct.items()}
-            best = max(scores.values(), default=0)
-            winners = [i for i, score in scores.items() if score == best and score > 0]
-            if len(winners) != 1 or winners[0] in used:
-                return None
-            i = winners[0]
-            activation = clauses[i]
-            used.add(i)
-            matched_order.append(i)
-        result.append(_project(row, activation, effect,
-                               feedback=feedback if not result else ""))
-    if used != {i for i, _ in (*native, *clocks)} or matched_order != sorted(matched_order):
+    native_anchors = {i: _source_anchors(clause) for i, clause in native}
+    native_distinct = {i: words - set().union(*(other for j, other in native_anchors.items() if j != i))
+                       for i, words in native_anchors.items()}
+    all_anchors = {**native_anchors, **{i: _source_anchors(clause) for i, clause in views}}
+    view_distinct = {i: all_anchors[i] - set().union(*(other for j, other in all_anchors.items() if j != i))
+                     for i, _ in views}
+    classified = _classify_labelled_headings(headings, intent, clauses, clocks, native_distinct, view_distinct)
+    if classified is None:
         return None
-    # Presentation clauses remain individually visible to the approved
-    # worksheet compiler. They do not receive a gameplay transaction.
-    result.extend(_project(row, clause, clause, feedback="") for _, clause in views)
+    used, assigned, native_slots = classified
+    perm = _unique_max_matching([row_scores for _, _, row_scores in native_slots], [i for i, _ in native])
+    if perm is None:
+        return None
+    for (index, effect, _), clause_id in zip(native_slots, perm, strict=True):
+        used.add(clause_id)
+        assigned[index] = (clauses[clause_id], effect, clause_id)
+    ordered = [assigned[i][2] for i in range(len(headings)) if assigned[i][2] is not None]
+    if not {i for i, _ in (*native, *clocks)} <= used or ordered != sorted(ordered):
+        return None
+    result = [_project(row, assigned[i][0], assigned[i][1], feedback=feedback if i == 0 else "")
+              for i in range(len(headings))]
+    result.extend(_project(row, clause, clause, feedback="") for i, clause in views if i not in used)
     return result
 
 

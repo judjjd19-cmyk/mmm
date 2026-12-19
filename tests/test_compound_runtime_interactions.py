@@ -226,3 +226,35 @@ def test_sampled_detection_is_not_a_later_player_operation():
     assert clock_unit(compound) is None
     assert _event_candidates_for_occurrence({"trigger": atomic}, [_world_tick()]) == [_world_tick()]
     assert _event_candidates_for_occurrence({"trigger": compound}, [_world_tick()]) == []
+
+
+def test_labelled_stage_projection_aligns_readonly_view_heading_and_rejects_mutating_view_heading():
+    row = {
+        "source_requirement_id": "device",
+        "trigger": "Player right-clicks a tilled tile while holding a tagged seed; "
+                   "player harvests a mature crop block; "
+                   "player opens the Seed Catalog (keybind GUI) to view available entries.",
+        "server_action": {
+            "intent": (
+                "On plant: validate held seed tag, consume one seed, and update tile state. "
+                "On harvest: resolve mature crop yield and reset tile state. "
+                "On seed catalog open: query registry for matching entries and serialize the list to the client."
+            ),
+            "inputs": [],
+        },
+        "client_feedback": "On seed catalog open: render Seed Catalog entries.",
+    }
+    projected = project_runtime_interaction(row)
+    assert len(projected) == 3
+    assert [runtime_occurrence_family(item) for item in projected] == ["block_use", "block_break", None]
+    assert "On plant:" in projected[0]["server_action"]["intent"]
+    assert "On harvest:" in projected[1]["server_action"]["intent"]
+    assert "On seed catalog open:" in projected[2]["server_action"]["intent"]
+    sections = {"resources_and_ui": {"specification": {"interactions": [row]}}}
+    assert native_interactions(sections) == projected[:2]
+
+    mutating = deepcopy(row)
+    mutating["server_action"]["intent"] = mutating["server_action"]["intent"].replace(
+        "serialize the list to the client.", "consume one item and grant reward."
+    )
+    assert project_runtime_interaction(mutating) == [mutating]
