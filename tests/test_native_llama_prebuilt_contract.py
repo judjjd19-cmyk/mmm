@@ -253,3 +253,80 @@ def test_colab_version_probe_requires_the_pinned_qwen4_commit(
     assert ok is accepted, detail
     if accepted:
         assert "pinned-commit:1579b02" in detail
+
+
+def test_linkage_recovers_only_pinned_cuda12_sonames(monkeypatch, tmp_path):
+    helper = _load_bundle_helper()
+    monkeypatch.setattr(helper.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(helper.platform, "machine", lambda: "x86_64")
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path / "torch-cu130"))
+    monkeypatch.setenv("MMM_LLAMA_PREBUILT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(helper.shutil, "which", lambda name: "/usr/bin/" + name)
+    installs = []
+
+    def run(command, **kwargs):
+        if command[0] == "/usr/bin/ldd":
+            search = kwargs["env"]["LD_LIBRARY_PATH"].split(helper.os.pathsep)
+            missing = [
+                soname
+                for soname in ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12")
+                if not any((Path(directory) / soname).is_file() for directory in search)
+            ]
+            return SimpleNamespace(
+                returncode=0, stdout="\n".join(s + " => not found" for s in missing)
+            )
+        target = Path(command[command.index("--target") + 1])
+        requirements = Path(command[command.index("-r") + 1]).read_text()
+        assert "--no-deps" in command and "--require-hashes" in command
+        if "nvidia-cuda-runtime-cu12==12.4.127" in requirements:
+            relative = "nvidia/cuda_runtime/lib"
+            files = ("libcudart.so.12",)
+        else:
+            assert "nvidia-cublas-cu12==12.4.5.8" in requirements
+            relative = "nvidia/cublas/lib"
+            files = ("libcublas.so.12", "libcublasLt.so.12")
+        (target / relative).mkdir(parents=True)
+        for name in files:
+            (target / relative / name).write_bytes(b"verified by ldd fixture")
+        installs.append(requirements)
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(helper.subprocess, "run", run)
+    helper._verify_linkage(tmp_path / "llama-server")
+    helper._verify_linkage(tmp_path / "llama-server")
+    assert len(installs) == 2
+    assert all("--hash=sha256:" in req for req in installs)
+    assert str(tmp_path / "torch-cu130") in helper.os.environ["LD_LIBRARY_PATH"]
+
+
+@pytest.mark.parametrize("ldd_error", ["libcuda.so.1", "libunknown.so.5"])
+def test_linkage_does_not_install_on_unhandled_soname(monkeypatch, tmp_path, ldd_error):
+    helper = _load_bundle_helper()
+    monkeypatch.setattr(helper.shutil, "which", lambda _name: "/usr/bin/ldd")
+
+    def run(command, **kwargs):
+        assert command[0] == "/usr/bin/ldd", "must not try pip for this failure"
+        return SimpleNamespace(
+            returncode=0, stdout=f"libcudart.so.12 => not found\n{ldd_error} => not found"
+        )
+
+    monkeypatch.setattr(helper.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match=ldd_error):
+        helper._verify_linkage(tmp_path / "llama-server")
+
+
+def test_verified_cached_bundle_host_linkage_error_is_not_a_cache_miss(monkeypatch, tmp_path):
+    helper = _load_bundle_helper()
+    binary = tmp_path / "bin" / "llama-server"
+    monkeypatch.setenv("LD_LIBRARY_PATH", "original")
+    monkeypatch.setattr(helper, "_validate_bundle", lambda *a, **kw: binary)
+
+    def fail(_binary):
+        raise helper.NativeLinkageError("host driver missing")
+
+    monkeypatch.setattr(helper, "_verify_linkage", fail)
+    with pytest.raises(helper.NativeLinkageError, match="host driver missing"):
+        helper._cached_bundle(
+            tmp_path, cuda_arch="75", source_ref="source",
+            expected_archive_sha=None, verify=lambda _: pytest.fail("must fail closed"),
+        )
