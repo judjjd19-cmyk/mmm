@@ -280,3 +280,56 @@ def test_run_v2_pipeline_end_to_end_with_stub_gradle(tmp_path):
 def test_javac_errors_accept_absolute_windows_and_posix_paths(source_path, tmp_path):
     diagnostics = parse_javac_errors(f"{source_path}:18: error: cannot find symbol", tmp_path)
     assert diagnostics == {"src/main/java/example/TestHook.java": ["line 18: cannot find symbol"]}
+
+
+def test_v2_authors_every_hook_with_one_worker(tmp_path):
+    spec = _sample_spec()
+    compiled = compile_mod_spec_v2(spec, tmp_path, package_name="com.example.farm")
+
+    class Router:
+        def __init__(self):
+            self.calls = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            body = (
+                "ModState.setSeasonDay(7);"
+                if data_name.endswith("advance_season_daily")
+                else "return InteractionResult.SUCCESS;"
+            )
+            return {"extra_imports": [], "body": body}
+
+    router = Router()
+    authored = author_all_hooks(router, spec, compiled, tmp_path, max_workers=1)
+    assert authored == compiled.hook_files
+    assert router.calls == ["v2_hook_" + hook["id"] for hook in spec["hooks"]]
+    assert "InteractionResult.SUCCESS" in (
+        tmp_path / authored["cook_seasonal_dish"]
+    ).read_text(encoding="utf-8")
+
+
+def test_v2_repairs_both_failing_hooks_with_their_own_diagnostics(tmp_path):
+    spec = _sample_spec()
+    compiled = compile_mod_spec_v2(spec, tmp_path, package_name="com.example.farm")
+    calls = {}
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            request = json.loads(messages[1]["content"])
+            hook = request["hook"]["id"]
+            calls[hook] = request["javac_errors"]
+            return {
+                "extra_imports": [],
+                "body": "return;" if hook == "advance_season_daily" else "return InteractionResult.PASS;",
+            }
+
+    diagnostics = "\n".join(
+        f"{tmp_path / path}:12: error: missing {hid}" for hid, path in compiled.hook_files.items()
+    )
+    runs = iter([CompileResult(False, diagnostics), CompileResult(True, "BUILD SUCCESSFUL")])
+    outcome = compile_and_repair_v2(
+        Router(), spec, compiled, tmp_path, compile_fn=lambda _: next(runs)
+    )
+    assert outcome.passed
+    assert outcome.repaired_hooks == tuple(sorted(compiled.hook_files))
+    assert all(f"missing {hid}" in calls[hid][0] for hid in compiled.hook_files)

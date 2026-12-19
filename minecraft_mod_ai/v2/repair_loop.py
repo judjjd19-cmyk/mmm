@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 import re
 from typing import Any
 
+from ..deadline_executor import iter_completed_with_deadlines
 from .behavior_author import author_single_hook
 from .compiler import CompiledModV2
 
@@ -82,36 +82,22 @@ def _repair_hook_batch(
 ) -> list[str]:
     hooks_by_id = {h["id"]: h for h in spec["hooks"]}
     ordered = sorted(hook_errors.items())
-    if len(ordered) == 1:
-        hid, errs = ordered[0]
-        author_single_hook(
+    if not ordered:
+        return []
+
+    def repair(item):
+        hid, errors = item
+        return author_single_hook(
             router, spec, hooks_by_id[hid], compiled, root,
-            role=role, compiler_errors=errs, attempt=attempt,
+            role=role, compiler_errors=errors, attempt=attempt,
         )
-        return [hid]
-    repaired: list[str] = []
-    with ThreadPoolExecutor(max_workers=min(4, len(ordered))) as pool:
-        futures = [
-            (
-                hid,
-                pool.submit(
-                    author_single_hook,
-                    router,
-                    spec,
-                    hooks_by_id[hid],
-                    compiled,
-                    root,
-                    role=role,
-                    compiler_errors=errs,
-                    attempt=attempt,
-                ),
-            )
-            for hid, errs in ordered
-        ]
-        for hid, fut in futures:
-            fut.result()
-            repaired.append(hid)
-    return repaired
+
+    repaired = {
+        hid for (hid, _errors), _path in iter_completed_with_deadlines(
+            ordered, repair, max_workers=min(4, len(ordered)), stage="v2 hook repair"
+        )
+    }
+    return [hid for hid, _errors in ordered if hid in repaired]
 
 
 def compile_and_repair_v2(

@@ -1663,8 +1663,11 @@ def test_registry_record_batch_repairs_duplicate_keys_once_and_fails_closed():
             return next(self.replies)
 
     messages = [{"role": "user", "content": json.dumps({"source_records": [{"record": {"kind": "data"}}]})}]
-    pointer = lambda path: "/" + "/".join(path)
-    validate = lambda reply, _schema: reply
+    def pointer(path):
+        return "/" + "/".join(path)
+
+    def validate(reply, _schema):
+        return reply
 
     router = RepairRouter([duplicate_reply, fixed_reply])
     result = collect_registry_entries(router, messages, "abc123", pointer, validate)
@@ -1677,3 +1680,30 @@ def test_registry_record_batch_repairs_duplicate_keys_once_and_fails_closed():
     with pytest.raises(ValueError, match="REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY"):
         collect_registry_entries(failing, messages, "abc123", pointer, validate)
     assert len(failing.calls) == 2
+
+
+def test_registry_record_batch_rejects_repeated_nested_rows_before_repair():
+    from minecraft_mod_ai.registry_record_batch import collect_registry_entries
+
+    payload = {
+        "entries": [{"key": "season", "value": [{"fields": [
+            {"key": "crop", "value": "apple"},
+            {"key": "crop", "value": "berry"},
+            {"key": "crop", "value": "apple"},
+        ]}]}]
+    }
+
+    class Router:
+        calls = []
+
+        def generate_structured_data(self, _role, _messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            return payload
+
+    router = Router()
+    with pytest.raises(ValueError, match="REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY"):
+        collect_registry_entries(
+            router, [{"content": json.dumps({"source_records": []})}], "nested",
+            lambda path: "/" + "/".join(path), lambda reply, _schema: reply,
+        )
+    assert router.calls == ["design_registry_entries_nested"]

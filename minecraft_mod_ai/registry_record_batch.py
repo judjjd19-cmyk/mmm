@@ -73,17 +73,23 @@ def _batch_entries(data, schema):
 
 
 def _find_key_violations(fields, path=()):
-    seen, bad = set(), []
+    seen, bad = {}, []
     for field in fields:
         key = field["key"]
+        value = field["value"]
         label = ".".join((*path, key)) if path else key
         if not key.strip():
             bad.append("<blank>" if not path else ".".join((*path, "<blank>")))
-        elif key in seen:
-            bad.append(label)
         else:
-            seen.add(key)
-        value = field["value"]
+            # A repeated row has no second identity to recover. Do not let an
+            # extra model call invent one or silently discard duplicate data.
+            signature = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+            values = seen.setdefault(key, set())
+            if signature in values:
+                raise ValueError("REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY")
+            if values:
+                bad.append(label)
+            values.add(signature)
         if isinstance(value, dict) and "fields" in value:
             bad.extend(_find_key_violations(value["fields"], (*path, key)))
         elif isinstance(value, list):
