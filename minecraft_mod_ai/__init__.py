@@ -21,7 +21,7 @@ __all__ = [
     "assess_technology_compatibility", "build_technology_radar",
     "compile_production_contract", "evaluate_quality_contract", "inspect_existing_project_archive",
     "mod_development_method_catalog", "quality_contract_summary", "quality_unresolved",
-    "resolve_mod_development_methods", "supported_minecraft_versions", "technology_research_routes",
+    "resolve_mod_development_methods", "run_v2_pipeline", "supported_minecraft_versions", "technology_research_routes",
 ]
 
 
@@ -66,6 +66,7 @@ _PUBLIC_MODULES = {
     "quality_contract_summary": ".production_contract",
     "quality_unresolved": ".production_contract",
     "resolve_mod_development_methods": ".mod_development_methods",
+    "run_v2_pipeline": ".v2.runner",
     "ScalableFabricProjectGenerator": ".scalable_generator",
     "ScalePolicy": ".scale_policy",
     "ScalePolicyError": ".scale_policy",

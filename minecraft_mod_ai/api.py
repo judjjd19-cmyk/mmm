@@ -921,18 +921,14 @@ class CompleteModAISession:
         prepared_snapshot.unlink(missing_ok=True)
         _validate_internal_engine_preflight()
 
-        if isinstance(candidate, CompleteChatReply):
-            proposal = candidate.complete_proposal
-        elif isinstance(candidate, (CompleteProposal, AuthoredPlan)):
-            proposal = candidate
-        elif candidate is None:
-            proposal = self.complete_proposal
-        else:
-            raise TypeError(
-                "candidate must be CompleteChatReply, CompleteProposal or None."
+        proposal = _resolve_build_candidate(self, candidate)
+        if os.environ.get("MMM_PIPELINE", "").strip().casefold() == "v2":
+            return self.build_v2(
+                _proposal_prompt_text(proposal),
+                run_name=run_name,
+                source_only=source_only or bool(getattr(options, "source_only", False)),
+                run_gametest=bool(getattr(options, "run_gametest", False)),
             )
-        if proposal is None:
-            raise SpecValidationError("Create a complete plan before building.")
 
         # Save the exact approved input before production-only planning.
         # Failure in content authoring must still leave a replayable proposal,
@@ -1004,6 +1000,65 @@ class CompleteModAISession:
             existing_input=self.existing_input,
         )
         return self._persist_result_artifacts(result, run_name=run_name)
+
+    def build_v2(
+        self,
+        prompt: str | None = None,
+        *,
+        run_name: str = "complete-run",
+        source_only: bool = False,
+        run_gametest: bool = False,
+        max_repair_rounds: int = 3,
+        spec_override: dict[str, Any] | None = None,
+    ) -> CompletePipelineResult:
+        """Build directly via the 4-stage MMM v2 Direct-Spec Compiler."""
+        from .v2.runner import run_session_v2
+
+        resolved_prompt = (prompt or _proposal_prompt_text(self.complete_proposal)).strip()
+        if not resolved_prompt and spec_override is None:
+            raise SpecValidationError("Provide a prompt or plan before calling build_v2().")
+        return run_session_v2(
+            self,
+            resolved_prompt,
+            run_name=run_name,
+            source_only=source_only,
+            run_gametest=run_gametest,
+            max_repair_rounds=max_repair_rounds,
+            spec_override=spec_override,
+        )
+
+
+def _resolve_build_candidate(session: "CompleteModAISession", candidate: Any) -> Any:
+    from .complete_spec import CompleteProposal
+
+    if isinstance(candidate, CompleteChatReply):
+        proposal = candidate.complete_proposal
+    elif isinstance(candidate, (CompleteProposal, AuthoredPlan)):
+        proposal = candidate
+    elif candidate is None:
+        proposal = session.complete_proposal
+    else:
+        raise TypeError("candidate must be CompleteChatReply, CompleteProposal or None.")
+    if proposal is None:
+        raise SpecValidationError("Create a complete plan before building.")
+    return proposal
+
+
+def _proposal_prompt_text(proposal: Any) -> str:
+    if proposal is None:
+        return ""
+    for attr in ("requested_prompt", "prompt", "title"):
+        value = getattr(proposal, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    base = getattr(proposal, "base_proposal", None)
+    if base is not None:
+        spec = getattr(base, "spec", None)
+        for attr in ("description", "mod_name"):
+            value = getattr(spec, attr, None)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
 
 
 __all__ = [
