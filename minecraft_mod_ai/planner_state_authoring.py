@@ -293,21 +293,12 @@ def author_state_semantic_page(
                 if concern == "variables" and "name" in active_fields
                 else set()
             )
-            name_instruction = ""
-            if concern == "variables" and "name" in active_fields:
-                name_instruction = (
-                    "For variables.name, choose a concrete identifier for the distinct mutable "
-                    "concept described by the already-fixed fields for this row. Do not use "
-                    "container/meta labels such as "
-                    + ", ".join(sorted(_STATE_VARIABLE_META_NAMES))
-                    + "."
-                )
-                if used_names:
-                    name_instruction += (
-                        " Already-used variable names that must not be repeated: "
-                        + ", ".join(sorted(used_names))
-                        + "."
-                    )
+            from ._state_authoring_guidance import state_row_field_guidance
+            from .structured_state_runtime import model_callback_state_owner_schema
+            field_instruction = state_row_field_guidance(
+                concern, active_fields, used_names, _STATE_VARIABLE_META_NAMES,
+                model_callback_state_owner_schema({})["description"],
+            )
             messages = _state_atomic_messages(
                 prompt,
                 concern=concern,
@@ -318,7 +309,7 @@ def author_state_semantic_page(
                 extra_instruction=(
                     "Return exactly one JSON object containing only the requested fields for "
                     "this row. Do not emit any sibling field, concern array, or wrapper."
-                    + (" " + name_instruction if name_instruction else "")
+                    + (" " + field_instruction if field_instruction else "")
                     + (
                         " This is one final scalar retry: emit a short JSON value "
                         "satisfying the exact field meaning, with no explanation."
@@ -1396,20 +1387,9 @@ def _author_state_mutation(
     from .structured_output import StructuredOutputValidationError
     from jsonschema.exceptions import ValidationError
 
-    instruction = (
-        "Author the complete ordered list of state assignments for this "
-        "exact action, including target, operator and value together. "
-        "Include only writes required by the action. Preserve dependent write "
-        "order. Return an empty list only when no declared state is written. "
-        "Use context_ref only for a real runtime input and state_ref for a "
-        "declared stored value. For a finite string cycle, use enum_cycle: "
-        "state is the current declared state_ref and values is the complete "
-        "ordered list of its declared string IDs in the required cycle order. "
-        "This advances one step and wraps on every activation. Do not encode a "
-        "finite enum cycle as string addition, a fabricated runtime reference, "
-        "or multiple unconditional writes. Use arithmetic for numeric calculations "
-        "and literal for constants. Do not invent writes."
-    )
+    from ._state_authoring_guidance import state_mutation_instruction
+
+    instruction = state_mutation_instruction(symbols.variables.values(), finite_state_values)
     feedback = ""
     for attempt in range(2):
         try:

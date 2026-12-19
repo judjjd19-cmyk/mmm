@@ -457,3 +457,39 @@ def test_complete_mutation_schema_enforces_finite_domain_without_forbidding_cont
     assert not validator.is_valid({"assignments": [_assignment("mode", _literal("unrelated"))]})
     assert not validator.is_valid({"assignments": [_assignment("mode", _ref("mode"))]})
     assert validator.is_valid({"assignments": [_assignment("mode", {"kind": "context_ref", "name": "event.mode"})]})
+
+
+def test_variable_owner_guidance_distinguishes_storage_scope_from_trigger_actor():
+    from minecraft_mod_ai._state_authoring_guidance import state_row_field_guidance
+    from minecraft_mod_ai.structured_state_runtime import model_callback_state_owner_schema
+
+    guidance = state_row_field_guidance(
+        "variables", ("type", "owner", "unit"), (), ("state",),
+        model_callback_state_owner_schema({})["description"],
+    )
+    assert "entry_conditions.owner" in guidance
+    assert "Persistent owner ID scope" in guidance
+    assert "independently per-player" in guidance
+
+
+def test_mutation_instruction_scopes_enum_cycle_and_enforces_readonly_empty():
+    from minecraft_mod_ai._state_authoring_guidance import state_mutation_instruction
+    from minecraft_mod_ai.structured_state_runtime import finite_state_values
+
+    numeric_only = state_mutation_instruction(_symbols().variables.values(), finite_state_values)
+    assert "enum_cycle" not in numeric_only
+    assert "MUST return an empty assignments list []" in numeric_only
+
+    finite_symbols = StateSymbolTable([
+        {
+            "name": "mode",
+            "owner": "world",
+            "type": "string",
+            "unit": "unitless",
+            "default": "alpha",
+            "domain": "alpha | beta",
+        }
+    ])
+    finite_text = state_mutation_instruction(finite_symbols.variables.values(), finite_state_values)
+    assert "enum_cycle" in finite_text
+    assert "Never invent writes or cycle a variable on a read-only consumer action." in finite_text

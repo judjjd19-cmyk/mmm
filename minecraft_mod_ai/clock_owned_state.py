@@ -352,9 +352,20 @@ def alias_is_valid(reference, binding, variables):
             }}}, original) is not None)
 
 
+def _propagate_clock_policy_to_scope_aliases(bindings, name, policy):
+    original_owner = policy.get("original_variable", {}).get("owner")
+    for binding in bindings.values():
+        if (isinstance(binding, dict) and binding.get("binding") == "canonical_state"
+                and binding.get("state_name") == name
+                and isinstance(binding.get("cross_scope_owner_decision"), dict)
+                and binding["cross_scope_owner_decision"].get("destination_owner") == original_owner):
+            binding["clock_owner_policy"] = deepcopy(policy)
+
+
 def _restore_aliases(scope, policies):
     bindings = scope.setdefault("behavior_state_bindings", {})
     for name, policy in policies.items():
+        _propagate_clock_policy_to_scope_aliases(bindings, name, policy)
         references = _policy_aliases(policy) - {name, "server." + name, "server:" + name}
         for reference in sorted(references):
             old = bindings.get(reference)
@@ -503,6 +514,34 @@ def bind_clock_behavior_consumers(plan):
     return replace(plan, request_scope=scope) if scope != plan.request_scope else plan
 
 
+def _skip_reviewed_source_candidate(
+    reviews, variable, source_candidate, sections, scope, resolve_missing_producers=False
+):
+    """Skip an already-reviewed candidate unless post-behavior evidence shows zero writers."""
+    if source_candidate is None:
+        return False
+    from .source_phase_authority import review_identity
+
+    if reviews.get(variable["name"]) != review_identity(variable, source_candidate, sections):
+        return False
+    if not resolve_missing_producers or variable.get("owner") not in {"server", "world"}:
+        return True
+    aliases = _aliases(variable)
+    grounded = [
+        row for row in scope.get("behavior_requirements", ())
+        if row.get("source_status", "grounded") == "grounded"
+    ]
+    has_reader = any(
+        aliases.intersection((*row.get("state_reads", ()), *row.get("runtime_state_reads", ())))
+        for row in grounded
+    )
+    has_writer = any(
+        aliases.intersection((*row.get("state_writes", ()), *row.get("runtime_state_writes", ())))
+        for row in grounded
+    )
+    return not (has_reader and not has_writer)
+
+
 def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=False,
                            resolve_source_candidates=False):
     """Reconcile the owner and retire contradictory drafts transactionally."""
@@ -531,7 +570,7 @@ def bind_clock_owned_state(router, plan, version, *, resolve_missing_producers=F
             continue
         values = _finite_values(variable)
         source_candidate = candidate_evidence(sections, variable) if values else None
-        if source_candidate is not None and reviews.get(name) == review_identity(variable, source_candidate, sections):
+        if _skip_reviewed_source_candidate(reviews, variable, source_candidate, sections, scope, resolve_missing_producers):
             continue
         evidence = source_candidate if resolve_source_candidates else None
         if evidence is None:

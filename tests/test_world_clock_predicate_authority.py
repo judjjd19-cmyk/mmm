@@ -142,3 +142,35 @@ def test_server_producer_aliases_are_exact_and_do_not_create_player_state():
               "evidence": {"kind": KIND}}
     assert clock._policy_aliases(policy) == {
         "phase", "server.phase", "server:phase", "world.phase", "world:phase"}
+
+
+def test_post_behavior_missing_producer_rechecks_pre_behavior_keep_existing_only_without_writers():
+    from minecraft_mod_ai.source_phase_authority import candidate_evidence, review_identity
+
+    variable = {"name": "phase", "owner": "world", "type": "string",
+                "unit": "unitless", "default": "a", "domain": "a | b"}
+    sections = {"state_model": {"specification": {"variables": [variable]}},
+                "persistence": {"specification": {"stored_state": [
+                    {"state": "one shared phase", "source_requirement_id": "r"}]}}}
+    evidence = candidate_evidence(sections, variable)
+    reviews = {"phase": review_identity(variable, evidence, sections)}
+    read_only_scope = {"behavior_requirements": [{
+        "behavior_id": "consumer", "source_status": "grounded",
+        "state_reads": ["phase"], "state_writes": [],
+    }]}
+    assert clock._skip_reviewed_source_candidate(
+        reviews, variable, evidence, sections, read_only_scope,
+        resolve_missing_producers=False,
+    ) is True
+    assert clock._skip_reviewed_source_candidate(
+        reviews, variable, evidence, sections, read_only_scope,
+        resolve_missing_producers=True,
+    ) is False
+    written_scope = {"behavior_requirements": [{
+        "behavior_id": "writer", "source_status": "grounded",
+        "state_reads": ["phase"], "state_writes": ["phase"],
+    }]}
+    assert clock._skip_reviewed_source_candidate(
+        reviews, variable, evidence, sections, written_scope,
+        resolve_missing_producers=True,
+    ) is True

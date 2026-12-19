@@ -181,6 +181,27 @@ def _validate_new_scalar_binding(reference, binding):
             raise ValueError("BEHAVIOR_STATE_PLACEHOLDER_OWNER_DRIFT: " + reference)
 
 
+def _validate_canonical_state_binding(reference, binding, variables):
+    if binding.get("block_state_identity_receipt") is not None:
+        from .block_state_identity import alias_binding_valid
+        if not alias_binding_valid(reference, binding, variables):
+            raise ValueError("BLOCK_STATE_ALIAS_AUTHORITY_DRIFT: " + reference)
+        return
+    if binding.get("cross_scope_owner_decision") is not None:
+        from .construction_scope_join import alias_is_valid
+        if not alias_is_valid(reference, binding, variables):
+            raise ValueError("CROSS_SCOPE_ALIAS_AUTHORITY_DRIFT: " + reference)
+        return
+    if binding.get("clock_owner_policy") is not None:
+        from .clock_owned_state import alias_is_valid
+        if not alias_is_valid(reference, binding, variables):
+            raise ValueError("CLOCK_STATE_ALIAS_AUTHORITY_DRIFT: " + reference)
+        return
+    targets = _canonical_targets(reference, variables)
+    if len(targets) != 1 or binding.get("state_name") != targets[0]:
+        raise ValueError("BEHAVIOR_STATE_CANONICAL_MEANING_UNPROVEN: " + reference)
+
+
 def _validate_replayed_binding(reference, binding, variables):
     """Revalidate saved LLM choices against the current state authority."""
     if not isinstance(binding, dict) or binding.get("original_name") != reference:
@@ -189,19 +210,7 @@ def _validate_replayed_binding(reference, binding, variables):
     if _runtime_owned_state_reference(reference, variables) and kind != "world_state":
         raise ValueError("BEHAVIOR_STATE_NATIVE_RUNTIME_OWNER_NOT_SCALAR: " + reference)
     if kind == "canonical_state":
-        if binding.get("block_state_identity_receipt") is not None:
-            from .block_state_identity import alias_binding_valid
-            if not alias_binding_valid(reference, binding, variables):
-                raise ValueError("BLOCK_STATE_ALIAS_AUTHORITY_DRIFT: " + reference)
-            return
-        if binding.get("clock_owner_policy") is not None:
-            from .clock_owned_state import alias_is_valid
-            if not alias_is_valid(reference, binding, variables):
-                raise ValueError("CLOCK_STATE_ALIAS_AUTHORITY_DRIFT: " + reference)
-            return
-        targets = _canonical_targets(reference, variables)
-        if len(targets) != 1 or binding.get("state_name") != targets[0]:
-            raise ValueError("BEHAVIOR_STATE_CANONICAL_MEANING_UNPROVEN: " + reference)
+        _validate_canonical_state_binding(reference, binding, variables)
     elif kind == "world_state":
         observation = binding.get("observation")
         if not isinstance(observation, str) or not observation.strip():

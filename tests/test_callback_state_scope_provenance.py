@@ -788,3 +788,110 @@ def test_team_owner_requires_real_nullable_scoreboard_membership_abi():
     lines, context = render_callback_state_context(frame)
     assert any("== null) return false;" in line for line in lines)
     assert any('Map.entry("team", ' in line and ".getName()" in line for line in lines)
+
+
+def test_autonomous_block_write_reconciles_shared_state_with_readonly_pinned_reader(monkeypatch):
+    """An autonomous block tick reading a mislabeled player state reconciles even with read-only pinned readers."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+    import minecraft_mod_ai.construction_behavior_state as state_module
+    import minecraft_mod_ai.construction_scope_join as join_module
+    monkeypatch.setattr(
+        state_module, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir,
+    )
+    monkeypatch.setattr(
+        join_module, "_pinned_readers_share_scope", lambda *args, **kwargs: True,
+    )
+
+    class ResolutionRouter:
+        def __init__(self, resolution):
+            self.resolution = resolution
+            self.calls = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, messages))
+            assert data_name == "resolve_cross_scope_dataflow"
+            return {"resolution": self.resolution}
+
+    plan = _plan([_variable("global_phase", "player"), _variable("instance_stage", "block")])
+    scope = copy.deepcopy(plan.request_scope)
+    tick_row = scope["behavior_requirements"][0]
+    tick_row["trigger"] = "Server tick (recurring lifecycle step)"
+    tick_row["state_reads"] = ["global_phase"]
+    tick_row["state_writes"] = ["instance_stage"]
+    ui_reader = {
+        **copy.deepcopy(tick_row),
+        "behavior_id": "ui_readonly_consumer",
+        "trigger": "Player confirms a screen action",
+        "state_reads": ["global_phase"],
+        "state_writes": [],
+        "event_binding": "net.fabricmc.fabric.api.event.player.UseBlockCallback#EVENT",
+    }
+    scope["behavior_requirements"] = [tick_row, ui_reader]
+    scope["behavior_state_bindings"] = {
+        "player.global_phase": {
+            "binding": "canonical_state",
+            "state_name": "global_phase",
+            "original_name": "player.global_phase",
+        }
+    }
+    source = replace(plan, request_scope=scope)
+
+    router = ResolutionRouter("same_shared_scope")
+    aligned = reconcile_cross_scope_state_dependencies(router, source)
+    assert {
+        r["name"]: r["owner"]
+        for r in aligned.structured_sections["state_model"]["specification"]["variables"]
+    } == {"global_phase": "world", "instance_stage": "block"}
+    assert aligned.request_scope["cross_scope_dataflow_owners"] == {"global_phase": "world"}
+    assert aligned.request_scope["behavior_state_bindings"]["player.global_phase"][
+        "cross_scope_owner_decision"
+    ]["resolution"] == "same_shared_scope"
+    assert len(router.calls) == 1
+
+
+def test_player_action_block_write_does_not_trigger_autonomous_scope_join(monkeypatch):
+    """A direct player block interaction has a live player receiver and must not force a shared scope."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("live player block interaction needs no cross-scope join")
+
+    plan = _plan([_variable("player_skill", "player"), _variable("instance_stage", "block")])
+    scope = copy.deepcopy(plan.request_scope)
+    row = scope["behavior_requirements"][0]
+    row["trigger"] = "Player right-clicks a block"
+    row["state_reads"] = ["player_skill"]
+    row["state_writes"] = ["instance_stage"]
+    original = replace(plan, request_scope=scope)
+    assert reconcile_cross_scope_state_dependencies(NoModel(), original) is original
+
+
+def test_autonomous_block_write_preserves_independent_player_state(monkeypatch):
+    """True per-player state stays player-owned so placed_actor_identity can adjudicate creator reads."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+
+    class KeepPlayerRouter:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "resolve_cross_scope_dataflow"
+            return {"resolution": "independent_player_scope"}
+
+    plan = _plan([_variable("creator_tier", "player"), _variable("instance_stage", "block")])
+    scope = copy.deepcopy(plan.request_scope)
+    row = scope["behavior_requirements"][0]
+    row["trigger"] = "Server evaluates every placed instance"
+    row["state_reads"] = ["creator_tier"]
+    row["state_writes"] = ["instance_stage"]
+    original = replace(plan, request_scope=scope)
+    result = reconcile_cross_scope_state_dependencies(KeepPlayerRouter(), original)
+    assert result.structured_sections == original.structured_sections
+    assert "cross_scope_dataflow_owners" not in result.request_scope

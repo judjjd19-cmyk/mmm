@@ -13,6 +13,69 @@ from dataclasses import replace
 from .structured_state_runtime import CALLBACK_STATE_REACHABLE_SCOPES
 
 
+def _is_autonomous_block_behavior(behavior):
+    """True for a recurring/autonomous block write lacking a live player receiver."""
+    from .host_action_occurrence import select_original_player_action
+    from .source_occurrence_integrity import occurrence_family
+
+    return (
+        not behavior.get("source_site_ref")
+        and occurrence_family(behavior) is None
+        and select_original_player_action(behavior) is None
+    )
+
+
+def _shared_write_destination(behavior, owner):
+    if owner in {"world", "dimension"}:
+        return owner
+    if owner == "block" and _is_autonomous_block_behavior(behavior):
+        return "world"
+    return None
+
+
+def _has_pinned_writer(pinned):
+    return any(use["write"] for use in pinned)
+
+
+def alias_is_valid(reference, binding, variables):
+    """Validate an owner-qualified alias migrated by a verified cross-scope join."""
+    decision = binding.get("cross_scope_owner_decision")
+    name = binding.get("state_name")
+    if (not isinstance(decision, dict) or not isinstance(name, str) or not name
+            or decision.get("source_name") != name
+            or decision.get("original_owner") != "player"
+            or decision.get("resolution") != "same_shared_scope"
+            or reference not in {"player." + name, "player:" + name}):
+        return False
+    matches = [row for row in variables if isinstance(row, dict) and row.get("name") == name]
+    if len(matches) != 1:
+        return False
+    policy = binding.get("clock_owner_policy")
+    if policy is not None:
+        from .clock_owned_state import _policy_shape
+        try:
+            original = _policy_shape(policy, matches[0])
+        except ValueError:
+            return False
+        return original.get("owner") == decision.get("destination_owner")
+    return matches[0].get("owner") == decision.get("destination_owner")
+
+
+def _migrate_saved_bindings(scope, changed, existing):
+    bindings = scope.get("behavior_state_bindings") or {}
+    for reference, binding in bindings.items():
+        if not isinstance(binding, dict):
+            continue
+        state_name = binding.get("state_name")
+        if state_name not in changed:
+            continue
+        if binding.get("binding") == "new_scalar_state" and isinstance(binding.get("variable"), dict):
+            binding["variable"]["owner"] = changed[state_name]
+        elif (binding.get("binding") == "canonical_state"
+                and reference in {"player." + state_name, "player:" + state_name}):
+            binding["cross_scope_owner_decision"] = deepcopy(existing[state_name])
+
+
 def _incompatible_edges(behaviors, variables):
     owners = {row["name"]: row["owner"] for row in variables
               if isinstance(row, dict) and row.get("name")}
@@ -20,12 +83,12 @@ def _incompatible_edges(behaviors, variables):
     for behavior in behaviors:
         if not isinstance(behavior, dict):
             continue
-        writes = [name for name in behavior.get("state_writes") or ()
-                  if owners.get(name) in {"world", "dimension"}]
+        writes = [(name, dest) for name in behavior.get("state_writes") or ()
+                  if (dest := _shared_write_destination(behavior, owners.get(name))) is not None]
         reads = [name for name in behavior.get("state_reads") or ()
                  if owners.get(name) == "player"]
         for source in reads:
-            for target in writes:
+            for target, destination in writes:
                 if source == target:
                     continue
                 edges.setdefault(source, []).append({
@@ -33,7 +96,7 @@ def _incompatible_edges(behaviors, variables):
                     "reader": source,
                     "reader_owner": "player",
                     "writer": target,
-                    "writer_owner": owners[target],
+                    "writer_owner": destination,
                     "trigger": behavior.get("trigger", ""),
                     "effects": behavior.get("effects", ""),
                     "source_quote": behavior.get("source_quote", ""),
@@ -279,7 +342,7 @@ def reconcile_cross_scope_state_dependencies(router, plan):
             _verified_shared_world_writers(router, source, behaviors, inventory, ui_events)
             if destination == "world" else {}
         )
-        if pinned and not writer_hooks:
+        if _has_pinned_writer(pinned) and not writer_hooks:
             continue
         decision = existing.get(source)
         if writer_hooks:
@@ -368,12 +431,7 @@ def reconcile_cross_scope_state_dependencies(router, plan):
         ]
     for name, destination in changed.items():
         variable_by_name[name]["owner"] = destination
-    for binding in (scope.get("behavior_state_bindings") or {}).values():
-        if (isinstance(binding, dict)
-                and binding.get("binding") == "new_scalar_state"
-                and binding.get("state_name") in changed
-                and isinstance(binding.get("variable"), dict)):
-            binding["variable"]["owner"] = changed[binding["state_name"]]
+    _migrate_saved_bindings(scope, changed, existing)
     validate_structured_state_section(state)
     _audit_saved_bindings(scope, variables)
     scope["cross_scope_dataflow_decisions"] = existing
