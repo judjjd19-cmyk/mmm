@@ -1,7 +1,6 @@
 """Stage 3: Bounded per-hook Java method body authoring."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from collections.abc import Mapping
@@ -10,6 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from ..deadline_executor import iter_completed_with_deadlines
 from .compiler import CompiledModV2, render_hook_java
 from .fabric_events import FABRIC_26_2_EVENTS, OFFICIAL_26_2_API_CHEATSHEET
 
@@ -128,15 +128,13 @@ def author_all_hooks(
     if not hooks:
         return {}
     workers = max(1, min(int(max_workers), len(hooks)))
-    if workers == 1:
-        only = hooks[0]
-        return {only["id"]: author_single_hook(router, spec, only, compiled, root, role=role)}
-    written: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            hook["id"]: pool.submit(author_single_hook, router, spec, hook, compiled, root, role=role)
-            for hook in hooks
-        }
-        for hid, fut in futures.items():
-            written[hid] = fut.result()
-    return written
+    def author(hook):
+        return author_single_hook(router, spec, hook, compiled, root, role=role)
+
+    written = {
+        hook["id"]: path
+        for hook, path in iter_completed_with_deadlines(
+            hooks, author, max_workers=workers, stage="v2 hook authoring"
+        )
+    }
+    return {hook["id"]: written[hook["id"]] for hook in hooks}

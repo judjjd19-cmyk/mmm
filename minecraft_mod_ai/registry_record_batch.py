@@ -72,18 +72,26 @@ def _batch_entries(data, schema):
     return [{"key": key, "value": {"fields": data[key]}} for key in schema["properties"]]
 
 
+def _remember_registry_row(signatures, value):
+    """Reject exact repeats; report distinct values sharing a key for repair."""
+    signature = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    if signature in signatures:
+        raise ValueError("REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY")
+    has_conflict = bool(signatures)
+    signatures.add(signature)
+    return has_conflict
+
+
 def _find_key_violations(fields, path=()):
-    seen, bad = set(), []
+    seen, bad = {}, []
     for field in fields:
         key = field["key"]
+        value = field["value"]
         label = ".".join((*path, key)) if path else key
         if not key.strip():
             bad.append("<blank>" if not path else ".".join((*path, "<blank>")))
-        elif key in seen:
+        elif _remember_registry_row(seen.setdefault(key, set()), value):
             bad.append(label)
-        else:
-            seen.add(key)
-        value = field["value"]
         if isinstance(value, dict) and "fields" in value:
             bad.extend(_find_key_violations(value["fields"], (*path, key)))
         elif isinstance(value, list):
