@@ -92,12 +92,11 @@ def _repair_hook_batch(
             role=role, compiler_errors=errors, attempt=attempt,
         )
 
-    repaired = {
+    return sorted(
         hid for (hid, _errors), _path in iter_completed_with_deadlines(
             ordered, repair, max_workers=min(4, len(ordered)), stage="v2 hook repair"
         )
-    }
-    return [hid for hid, _errors in ordered if hid in repaired]
+    )
 
 
 def compile_and_repair_v2(

@@ -72,6 +72,16 @@ def _batch_entries(data, schema):
     return [{"key": key, "value": {"fields": data[key]}} for key in schema["properties"]]
 
 
+def _remember_registry_row(signatures, value):
+    """Reject exact repeats; report distinct values sharing a key for repair."""
+    signature = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    if signature in signatures:
+        raise ValueError("REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY")
+    has_conflict = bool(signatures)
+    signatures.add(signature)
+    return has_conflict
+
+
 def _find_key_violations(fields, path=()):
     seen, bad = {}, []
     for field in fields:
@@ -80,16 +90,8 @@ def _find_key_violations(fields, path=()):
         label = ".".join((*path, key)) if path else key
         if not key.strip():
             bad.append("<blank>" if not path else ".".join((*path, "<blank>")))
-        else:
-            # A repeated row has no second identity to recover. Do not let an
-            # extra model call invent one or silently discard duplicate data.
-            signature = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
-            values = seen.setdefault(key, set())
-            if signature in values:
-                raise ValueError("REGISTRY_RECORD_INVALID_OR_DUPLICATE_KEY")
-            if values:
-                bad.append(label)
-            values.add(signature)
+        elif _remember_registry_row(seen.setdefault(key, set()), value):
+            bad.append(label)
         if isinstance(value, dict) and "fields" in value:
             bad.extend(_find_key_violations(value["fields"], (*path, key)))
         elif isinstance(value, list):
