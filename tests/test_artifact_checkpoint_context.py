@@ -182,3 +182,23 @@ def test_generator_resume_revalidates_classpath_and_binds_compiler_companions(tm
     with pytest.raises(ValueError, match="ARTIFACT_PREREQUISITE_REFRESH_UNVERIFIED"):
         run()
     assert author_calls == [job.job_id]
+
+
+def test_reused_host_rendered_java_resolves_qualified_companions_on_classpath_refresh(tmp_path):
+    """Deferred deterministic host Java checkpoints discover qualified companions during validation refresh."""
+    from minecraft_mod_ai.artifact_job_checkpoint import _reused_java_source_context
+
+    mod_blocks = tmp_path / "src/main/java/org/demo/registry/ModBlocks.java"
+    mod_blocks.parent.mkdir(parents=True)
+    mod_blocks.write_text("package org.demo.registry; public final class ModBlocks { public static void initialize() {} }\n", encoding="utf-8")
+    source = (
+        "package org.demo.generated;\n"
+        "public final class DeviceRegistry {\n"
+        "    public void onInitialize() { org.demo.registry.ModBlocks.initialize(); }\n"
+        "}\n"
+    )
+    target = "src/main/java/org/demo/generated/DeviceRegistry.java"
+    host_context = _reused_java_source_context(source, {"target_path": target, "slots": []}, tmp_path, {})
+    assert [row["path"] for row in host_context] == ["src/main/java/org/demo/registry/ModBlocks.java"]
+    model_context = _reused_java_source_context(source, {"target_path": target, "slots": [{"name": "body"}]}, tmp_path, {})
+    assert model_context == ()

@@ -316,8 +316,8 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             validate_java_syntax(source, java_version=str(target["java_version"]),
                 filename=spec.get("java_filename", Path(spec["target_path"]).name),
                 prefix=prefix, suffix=suffix)
-            captured = source_capture.source_context(prefix + source + suffix,
-                project_root=base_dir, target_path=spec["target_path"], source_context=source_context)
+            captured = source_capture.source_context(prefix + source + suffix, project_root=base_dir,
+                target_path=spec["target_path"], source_context=source_context, include_qualified_sources=not spec.get("slots"))
             validate_side(prefix + source + suffix, leaf_id=job.canonical_leaf,
                 side=spec["side"], classpath=context["java_classpath"],
                 java_version=str(target["java_version"]), classpath_sides=context.get("classpath_sides"),
@@ -347,7 +347,7 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
     if base_dir is not None and spec["language"] == "java":
         source_context = source_capture.source_context(
             spec.get("java_prefix", "") + source + spec.get("java_suffix", ""),
-            project_root=base_dir, target_path=spec["target_path"], source_context=source_context,
+            project_root=base_dir, target_path=spec["target_path"], source_context=source_context, include_qualified_sources=not spec.get("slots"),
         )
     validations = []
     if replayed:

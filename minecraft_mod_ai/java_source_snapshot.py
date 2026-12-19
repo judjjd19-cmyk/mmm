@@ -29,7 +29,8 @@ class JavaSourceCapture:
     def record(self, source, *, target_path, sources):
         self._compiled[target_path, _source_digest(source)] = _source_records(sources)
 
-    def source_context(self, source, *, project_root, target_path, source_context=()):
+    def source_context(self, source, *, project_root, target_path, source_context=(),
+                       include_qualified_sources=False):
         verified_java_companions(project_root=project_root, source_context=source_context)
         key = target_path, _source_digest(source)
         if self._compiled and key not in self._compiled:
@@ -40,8 +41,10 @@ class JavaSourceCapture:
             if previous and previous["sha256"] != row["sha256"]:
                 raise ValueError("JAVA_COMPANION_SOURCE_CHANGED")
             merged[row["path"]] = row
-        return materialized_java_source_context(source, project_root=project_root,
-            target_path=target_path, source_context=tuple(merged.values()))
+        return materialized_java_source_context(
+            source, project_root=project_root, target_path=target_path,
+            source_context=tuple(merged.values()),
+            include_qualified_sources=include_qualified_sources)
 
 
 def record_compiled_sources(context, *, source, target_path, sources):
@@ -115,13 +118,16 @@ def materialized_java_sources(source, *, project_root, target_path, source_conte
     return result
 
 
-def materialized_java_source_context(source, *, project_root, target_path, source_context=()):
+def materialized_java_source_context(source, *, project_root, target_path, source_context=(),
+                                     include_qualified_sources=False):
     """Snapshot post-generation sources without refreshing away initial receipts.
 
     New producer identities come from the compiler's explicit source capture,
     never from interpreting an arbitrary dotted expression as a package name.
     """
     verified_java_companions(project_root=project_root, source_context=source_context)
-    sources = materialized_java_sources(source, project_root=project_root,
-        target_path=target_path, source_context=source_context)
+    sources = materialized_java_sources(
+        source, project_root=project_root, target_path=target_path,
+        source_context=source_context,
+        include_qualified_sources=include_qualified_sources)
     return _source_records(sources)

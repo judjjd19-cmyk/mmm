@@ -216,3 +216,44 @@ public class Helper { public static void run(){ new api.Client(); } }
         validate_side("public class Entry { void run(){demo.Helper.run();} }",
                       leaf_id="minecraft/event/callback", side="COMMON", classpath=[], java_version="17",
                       project_root=tmp_path, source_context=records)
+
+
+def test_host_rendered_java_qualified_companion_closure_preserves_model_isolation(tmp_path):
+    """Deterministic host Java templates resolve cross-package FQCN companions; model-authored code stays explicit."""
+    from minecraft_mod_ai.java_source_snapshot import JavaSourceCapture
+
+    mod_ids = tmp_path / "src/main/java/demo/registry/ModBlockIds.java"
+    mod_blocks = tmp_path / "src/main/java/demo/registry/ModBlocks.java"
+    mod_ids.parent.mkdir(parents=True)
+    mod_ids.write_text("package demo.registry; public final class ModBlockIds { public static final String ID = \"a\"; }\n", encoding="utf-8")
+    mod_blocks.write_text(
+        "package demo.registry;\n"
+        "public final class ModBlocks {\n"
+        "    public static final String KEY = ModBlockIds.ID;\n"
+        "    public static final Object BLOCK = demo.generated.EntityRegistry.createBoundBlock();\n"
+        "    public static void initialize() {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    host_source = (
+        "package demo.generated;\n"
+        "public final class EntityRegistry {\n"
+        "    public static Object createBoundBlock() { return new Object(); }\n"
+        "    public void onInitialize() { demo.registry.ModBlocks.initialize(); }\n"
+        "}\n"
+    )
+    target = "src/main/java/demo/generated/EntityRegistry.java"
+    capture = JavaSourceCapture()
+    # Model-authored (slots non-empty -> include_qualified_sources=False) does not pull arbitrary dotted names.
+    assert capture.source_context(
+        host_source, project_root=tmp_path, target_path=target, include_qualified_sources=False,
+    ) == ()
+    # Host-rendered deterministic artifact (slots empty -> include_qualified_sources=True) resolves ModBlocks & transitive ModBlockIds.
+    companions = capture.source_context(
+        host_source, project_root=tmp_path, target_path=target, include_qualified_sources=True,
+    )
+    assert {row["path"] for row in companions} == {
+        "src/main/java/demo/registry/ModBlocks.java",
+        "src/main/java/demo/registry/ModBlockIds.java",
+    }
+    assert all(row["authority"] == "materialized_prerequisite_source" for row in companions)

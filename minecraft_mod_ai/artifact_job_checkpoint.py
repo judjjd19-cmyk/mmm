@@ -171,6 +171,20 @@ def _input_record(approved_binding, dependencies, source_hashes, target_inputs):
     }
 
 
+def _reused_java_source_context(source, spec, root, source_hashes):
+    base = tuple(
+        {'path': path, 'sha256': value, 'authority': 'materialized_prerequisite_source'}
+        for path, value in source_hashes.items() if value is not None
+    )
+    if spec.get('slots'):
+        return base
+    from .java_source_snapshot import materialized_java_source_context
+    return materialized_java_source_context(
+        source, project_root=root, target_path=spec['target_path'],
+        source_context=base, include_qualified_sources=True,
+    )
+
+
 def _validate_reused_java(receipt, job, spec, resolved, context, root, source_hashes):
     from .integrity_validators import validate_side
 
@@ -181,10 +195,7 @@ def _validate_reused_java(receipt, job, spec, resolved, context, root, source_ha
     validation = validate_side(
         source, leaf_id=job.canonical_leaf, side=spec['side'], classpath=classpath,
         java_version=str(resolved.java), classpath_sides=context.get('classpath_sides'),
-        project_root=root, source_context=tuple(
-            {'path': path, 'sha256': value, 'authority': 'materialized_prerequisite_source'}
-            for path, value in source_hashes.items() if value is not None
-        ),
+        project_root=root, source_context=_reused_java_source_context(source, spec, root, source_hashes),
     )
     return {**receipt, 'validations': [
         row for row in receipt['validations'] if row.get('validator') != 'client_side_only'
