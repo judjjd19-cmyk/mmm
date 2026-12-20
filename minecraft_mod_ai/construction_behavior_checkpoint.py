@@ -55,6 +55,8 @@ def _worksheet_cache_identity(scope):
         # rejecting a valid same-owner worksheet quotation. Do not replay
         # that obsolete interpretation as a completed requirement.
         authority["worksheet_source_anchor_version"] = 4
+    if authority.get("approved_state_access_contract", {}).get("resources"):
+        authority["worksheet_resource_scope_version"] = 1
     return authority
 
 

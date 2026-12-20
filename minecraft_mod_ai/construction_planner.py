@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from .construction_task import BehaviorRequirement, ConstructionTask, validate_task_graph
 from .fixed_template_generation import _validate_native_arguments
@@ -168,6 +169,28 @@ WORKSHEET_OCCURRENCES = "approved_worksheet_occurrences"
 WORKSHEET_STATE_AUTHORITY = "approved_state_access_contract"
 
 
+_WORKSHEET_RESOURCE_REF = re.compile(r"resources_and_ui\.data_resources\[\d+\]")
+
+
+def _owner_state_access_catalog(authority, owner):
+    # A worksheet address is positional, not a globally importable program
+    # value. Cross-feature reads use bound producer ports, not raw addresses.
+    return {key: ([row for row in value if row.get("source_requirement_id") == owner]
+                  if key in ("resources", "registered_item_indexes") else value)
+            for key, value in authority.items()}
+
+
+def _validate_owned_resource_reads(reads, authority, owner):
+    catalog = _owner_state_access_catalog(authority, owner)
+    visible = {row["record_ref"] for row in catalog.get("resources", ())}
+    foreign_ports = {row["source_name"] for row in authority.get("registered_item_indexes", ())
+                     if row.get("source_requirement_id") != owner}
+    for name in reads:
+        if (_WORKSHEET_RESOURCE_REF.fullmatch(name) and name not in visible
+                or name in foreign_ports):
+            raise ValueError("WORKSHEET_RESOURCE_READ_NOT_OWNED: " + name)
+
+
 def _worksheet_state_authority(plan):
     """Project existing declared sources into a closed state-access vocabulary.
 
@@ -262,6 +285,15 @@ def bind_worksheet_occurrence_contracts(plan):
             contracts.setdefault(owner, []).append(_worksheet_entry(section, concern, selected, row, actions))
     authority = _worksheet_state_authority(plan)
     occurrence_changed = scope.get(WORKSHEET_OCCURRENCES, {}) != contracts
+    if not occurrence_changed:
+        for behavior in scope.get("behavior_requirements", ()):
+            try:
+                _validate_owned_resource_reads(
+                    [*behavior.get("state_reads", ()), *behavior.get("runtime_state_reads", ())],
+                    authority, behavior["requirement_id"])
+            except ValueError:
+                occurrence_changed = True
+                break
     if not occurrence_changed and scope.get(WORKSHEET_STATE_AUTHORITY) == authority:
         return plan
     if occurrence_changed:
@@ -347,7 +379,8 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
             "source_text": source_text,
             "source_recovery": bool(requirement.get("source_recovery")),
             "approved_worksheet_occurrences": scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, []),
-            "approved_state_access_contract": scope.get(WORKSHEET_STATE_AUTHORITY, {}),
+            "approved_state_access_contract": _owner_state_access_catalog(
+                scope.get(WORKSHEET_STATE_AUTHORITY, {}), parent),
             "remaining_source_text": [item[2] for item in remaining],
             # The host keeps the entire accepted requirement ledger.
             # Dropping entries after 16 made later decisions forget
@@ -374,7 +407,7 @@ def _worksheet_behaviors(scope, parent, source, router):
         if "action_id" not in entry:
             continue
         record = entry["record"]
-        access = _action_access(router, record, authority, entry["stage"])
+        access = _action_access(router, record, authority, entry["stage"], owner=parent)
         yield BehaviorRequirement(
             worksheet_behavior_id(entry["action_id"]), parent, record["server_action"],
             source, record["trigger"], record["server_action"],
@@ -393,27 +426,42 @@ def _write_target(authority):
          "required": ["owner", "field"], "additionalProperties": False}]}
 
 
-def _action_access(router, record, authority, stage):
+def _action_access(router, record, authority, stage, *, owner):
+    catalog = _owner_state_access_catalog(authority, owner)
     fields = {"state_reads": _BEHAVIOR_ROW["properties"]["state_reads"]}
     if stage != "open":
         fields["state_writes"] = token_budgeted_array(_write_target(authority))
     schema = {"type": "object", "properties": fields, "required": list(fields),
               "additionalProperties": False}
-    answer = router.generate_structured_data("planner", [
+    messages = [
         {"role": "system", "content": (
             "The operation, trigger and server effects are fixed. Bind only external state "
             "read or changed by this operation. Use exact variable names and resource record_ref "
-            "values from the catalog. Qualify new persistent mod fields as owner.field using "
+            "values from this requirement's catalog. A positional resource record is not a "
+            "live observation. Use a named runtime value for changing state or a declared "
+            "producer port for an inter-feature read, not a resource index from another owner. "
+            "Qualify new persistent mod fields as owner.field using "
             "the supported scopes. For new writes supply owner and field separately. "
             "Never write a host clock. Callback operands, selected UI "
             "inputs, temporary results and inventory transfers belong to their own execution "
             "ports. Do not create duplicate storage for them. For a physical block placement, "
             "replacement or removal include block.state as its mutation target. "
             "Use empty arrays for operations with no external state.")},
-        {"role": "user", "content": json.dumps({"operation": record, "stage": stage, "catalog": authority},
-                                                ensure_ascii=False)}],
-        data_name="worksheet_action_access", parameters=schema)
-    access = _validate_native_arguments(answer, schema)
+        {"role": "user", "content": json.dumps({"operation": record, "stage": stage, "catalog": catalog},
+                                                ensure_ascii=False)}]
+    def validate(answer):
+        value = _validate_native_arguments(answer, schema)
+        _validate_owned_resource_reads(value["state_reads"], authority, owner)
+        return value
+
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        access = router.generate_validated_structured_data(
+            "planner", messages, data_name="worksheet_action_access",
+            parameters=schema, validate=validate)
+    else:
+        access = validate(router.generate_structured_data(
+            "planner", messages, data_name="worksheet_action_access", parameters=schema))
     access["state_writes"] = [v if isinstance(v, str) else v["owner"] + "." + v["field"]
                               for v in access.get("state_writes", ())]
     return access
@@ -538,6 +586,8 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                 row = _behavior_page(candidate)
                 if row["status"] == "complete":
                     return row
+                _validate_owned_resource_reads(
+                    row["state_reads"], scope.get(WORKSHEET_STATE_AUTHORITY, {}), parent)
                 row = _bind_approved_source_quote(
                     scope, requirement, source_text, row, anchored)
                 intent, quote = row["intent"].strip(), row["source_quote"]

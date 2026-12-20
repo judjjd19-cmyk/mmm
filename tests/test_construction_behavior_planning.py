@@ -782,3 +782,55 @@ def test_delegated_source_is_restored_if_owner_coverage_disappears():
     restored = reconcile_source_remainders(scope, changed, None)
     assert any(row.to_dict() == rows[1].to_dict() for row in restored)
     assert "behavior_source_remainders" not in scope
+
+
+def test_worksheet_read_catalog_excludes_foreign_records_without_renumbering():
+    from minecraft_mod_ai.construction_planner import _owner_state_access_catalog
+
+    authority = {
+        "supported_owner_scopes": ["server"],
+        "resources": [
+            {"record_ref": "resources_and_ui.data_resources[0]", "source_requirement_id": "first"},
+            {"record_ref": "resources_and_ui.data_resources[1]", "source_requirement_id": "second"},
+        ],
+    }
+    assert _owner_state_access_catalog(authority, "second")["resources"] == authority["resources"][1:]
+    assert len(authority["resources"]) == 2
+
+
+def test_foreign_worksheet_pointer_is_not_a_world_read():
+    import pytest
+    from minecraft_mod_ai.construction_planner import _validate_owned_resource_reads
+
+    own = "resources_and_ui.data_resources[1]"
+    foreign = "resources_and_ui.data_resources[0]"
+    authority = {"resources": [{"source_requirement_id": "resource-owner", "record_ref": own}]}
+    _validate_owned_resource_reads([own, "world.weather"], authority, "resource-owner")
+    with pytest.raises(ValueError, match="WORKSHEET_RESOURCE_READ_NOT_OWNED"):
+        _validate_owned_resource_reads([foreign], authority, "resource-owner")
+
+
+def test_behavior_admission_keeps_typed_live_reads_and_exact_owned_data():
+    own = "resources_and_ui.data_resources[1]"
+    other = "resources_and_ui.data_resources[0]"
+    scope = _scope("Open the gate when the world clock permits.")
+    scope["approved_state_access_contract"] = {
+        "resources": [
+            {"source_requirement_id": "req-other", "record_ref": other},
+            {"source_requirement_id": "req-one", "record_ref": own},
+        ],
+    }
+
+    class Router(PageRouter):
+        def generate_structured_data(self, role, messages, **kwargs):
+            context = json.loads(messages[-1]["content"])
+            catalog = context["approved_state_access_contract"]
+            assert [row["record_ref"] for row in catalog["resources"]] == [own]
+            return super().generate_structured_data(role, messages, **kwargs)
+
+    page = _page(intent="Read the live clock and gate configuration",
+                 quote=scope["requested_prompt"])
+    router = Router([{**page, "state_reads": ["world.game_time", own]}, _page(status="complete")])
+    assert author_behavior_requirements(scope, router)[0].state_reads == ("world.game_time", own)
+    with pytest.raises(ValueError, match="WORKSHEET_RESOURCE_READ_NOT_OWNED"):
+        author_behavior_requirements(scope, Router([{**page, "state_reads": [other]}]))

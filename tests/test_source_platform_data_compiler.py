@@ -438,32 +438,21 @@ def test_tree_repair_and_invalid_pages_share_admission_budget(monkeypatch):
     assert model.calls == ["tree_attempt_0_page_0", "tree_attempt_1_page_0"]
 
 
-def test_failed_sibling_stops_new_pages_across_worker_contexts_only():
+def test_terminal_page_budget_does_not_cancel_another_source_transaction(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from contextvars import copy_context
-    from minecraft_mod_ai.source_data_progress import GenerationPageScope, SourceDataStopped
+    from minecraft_mod_ai.source_data_progress import SourceDataProgress, SourceDataStopped
 
-    scope = GenerationPageScope()
-    scope.note_failure({"job_id": "recoverable-source"})
-
-    def generate(n):
-        scope.note_failure(None)
-        return _page("list", [_node("", "integer", "1")], n == 1)
-
-    model = _ScriptedData(generate)
-
-    def collect():
-        return _collect_source_data_pages(model, [], "tree", fixed_root_kind="list")
-
+    monkeypatch.setattr(SourceDataProgress, "max_calls", 1)
+    broken = _ScriptedData(lambda _: _page("list", [_node("", "integer", "3")], True))
+    independent = _ScriptedData(lambda _: _page("list", [_node("", "integer", "7")], False))
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = scope.run(lambda: pool.submit(copy_context().run, collect))
-        with pytest.raises(SourceDataStopped, match="terminal_generation_failure"):
-            future.result(timeout=10)
-        with pytest.raises(SourceDataStopped, match="terminal_generation_failure"):
-            scope.run(collect)
-        assert len(model.calls) == 1
-        assert _source_data_from_nodes(pool.submit(collect).result(timeout=10)) == [1]
-        assert _source_data_from_nodes(GenerationPageScope().run(collect)) == [1]
+        failed = pool.submit(_collect_source_data_pages, broken, [], "broken", fixed_root_kind="list")
+        with pytest.raises(SourceDataStopped, match="request_budget"):
+            failed.result(timeout=10)
+        healthy = pool.submit(_collect_source_data_pages, independent, [], "good", fixed_root_kind="list")
+        assert len(independent.calls) <= 1
+        assert _source_data_from_nodes(healthy.result(timeout=10)) == [7]
+        assert len(independent.calls) == 1
 
 
 def test_finite_tree_may_close_at_last_call_with_equal_values():
