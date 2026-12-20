@@ -33,6 +33,18 @@ def named_command(behavior):
     return literal, {"intent": str(behavior.get("intent") or trigger), "label": literal, "inputs": inputs}
 
 
+def command_activation(behavior):
+    from .player_action_modality import assess_player_action_modality
+    from .source_occurrence_error import SourceHookUnavailable
+
+    quote = behavior["trigger"].strip()
+    try:
+        scope = assess_player_action_modality(behavior, quote)
+    except SourceHookUnavailable:
+        return None
+    return {"request_field": "trigger", "request_quote": quote, "activation_scope": scope}
+
+
 def render_registration(literal, action):
     # Internal GUI commands use encoded tokens. Public commands accept a raw
     # identifier, including the namespace separator excluded by word().

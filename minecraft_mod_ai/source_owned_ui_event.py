@@ -163,22 +163,31 @@ def _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, a
     return recipe
 
 
+def _action_inputs(router, behavior):
+    from .typed_action_authoring import author_action_metadata
+
+    command = named_command(behavior)
+    if command:
+        from .named_command_occurrence import command_activation
+        from .player_action_evidence import _behavior_hash
+
+        selected = command_activation(behavior)
+        if not selected:
+            raise SourceHookUnavailable(behavior["behavior_id"],
+                                        reason="command_activation_not_manual", inspected=0)
+        return {"schema": "mmm/player-action-evidence-v1",
+                "behavior_sha256": _behavior_hash(behavior), **selected}, command[1]
+    evidence = _activation_evidence(router, behavior)
+    metadata = author_action_metadata(router, _action_record(behavior, evidence),
+                                      requested_prompt=str(behavior.get("source_quote") or ""))
+    return evidence, metadata
+
+
 def author_typed_ui_occurrence(router, behavior, *, symbols, package, mod_id,
                                minecraft_version):
     """Plan an original player action and preserve its complete conditions."""
     _require_target(behavior, symbols, minecraft_version)
-    from .typed_action_authoring import author_action_metadata
-
-    if named_command(behavior):
-        from .host_action_occurrence import author_host_owned_player_occurrence
-        produced = author_host_owned_player_occurrence(
-            router, behavior, symbols=symbols, package=package, mod_id=mod_id,
-            minecraft_version=minecraft_version)
-        if produced is not None:
-            return produced
-    evidence = _activation_evidence(router, behavior)
-    metadata = author_action_metadata(router, _action_record(behavior, evidence),
-                                     requested_prompt=str(behavior.get("source_quote") or ""))
+    evidence, metadata = _action_inputs(router, behavior)
     return plan_typed_ui_occurrence(
         behavior=behavior, action_metadata=metadata, activation_evidence=evidence,
         package=package, mod_id=mod_id, minecraft_version=minecraft_version, symbols=symbols,
@@ -218,6 +227,20 @@ def _event_parameters(action, ports):
     return types, names, values
 
 
+def _transport(behavior, symbols, metadata, activation_evidence, schema):
+    command = named_command(behavior) if schema in (None, _COMMAND_SCHEMA) else None
+    if command or schema == _COMMAND_SCHEMA:
+        if not command or metadata != command[1] or not activation_evidence:
+            raise ValueError("NAMED_COMMAND_CONTRACT_MISMATCH")
+        schema = _COMMAND_SCHEMA
+    physical = _command_operands(behavior, symbols, schema)
+    if schema is None:
+        schema = _SUPPORT_SCHEMA if physical else _SCHEMA
+    if schema not in _SUPPORTED_SCHEMAS or (schema == _SUPPORT_SCHEMA and not physical):
+        raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
+    return schema, command, physical
+
+
 def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
                              minecraft_version, symbols, activation_evidence=None,
                              schema=None):
@@ -236,16 +259,7 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
             or not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", mod_id)):
         raise ValueError("UI_OCCURRENCE_IDENTITY_INVALID")
     metadata = validate_action_metadata(action_metadata)
-    command = named_command(behavior) if schema in (None, _COMMAND_SCHEMA) else None
-    if command or schema == _COMMAND_SCHEMA:
-        if not command or metadata != command[1] or not activation_evidence:
-            raise ValueError("NAMED_COMMAND_CONTRACT_MISMATCH")
-        schema = _COMMAND_SCHEMA
-    physical = _command_operands(behavior, symbols, schema)
-    if schema is None:
-        schema = _SUPPORT_SCHEMA if physical else _SCHEMA
-    if schema not in _SUPPORTED_SCHEMAS or (schema == _SUPPORT_SCHEMA and not physical):
-        raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
+    schema, command, physical = _transport(behavior, symbols, metadata, activation_evidence, schema)
     recipe = _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence, schema)
     identity_recipe = ({**recipe, "schema": _LEGACY_SCHEMA}
                        if schema == _UPGRADED_LEGACY_SCHEMA else recipe)
@@ -431,6 +445,21 @@ def _obsolete_producers(root, planned, symbols):
     return obsolete
 
 
+def _replace_entrypoints(metadata, planned, obsolete):
+    for side in ("main", "client"):
+        owner = planned["entrypoints"].get(side)
+        entries = metadata["entrypoints"][side]
+        superseded = {previous["entrypoints"][side] for _, previous in obsolete
+                      if side in previous["entrypoints"]}
+        entries[:] = [entry for entry in entries if (
+            entry if isinstance(entry, str) else entry.get("value")
+            if isinstance(entry, dict) else None) not in superseded]
+        existing = {entry if isinstance(entry, str) else entry.get("value")
+                    for entry in entries if isinstance(entry, (str, dict))}
+        if owner and owner not in existing:
+            entries.append(owner)
+
+
 def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
     """Install only host-rendered files and record the exact ownership recipe."""
     from .checkpoint_transaction import checkpoint_file_lock
@@ -484,18 +513,7 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                 path = _path(root, relative)
                 obsolete_files.append((path, path.read_bytes().decode("utf-8")))
             obsolete_files.append((old_receipt, old_receipt.read_bytes().decode("utf-8")))
-        for side in ("main", "client"):
-            owner = planned["entrypoints"].get(side)
-            entries = metadata["entrypoints"][side]
-            superseded = {previous["entrypoints"][side] for _, previous in obsolete
-                          if side in previous["entrypoints"]}
-            entries[:] = [entry for entry in entries if (
-                entry if isinstance(entry, str) else entry.get("value")
-                if isinstance(entry, dict) else None) not in superseded]
-            existing = {entry if isinstance(entry, str) else entry.get("value")
-                        for entry in entries if isinstance(entry, (str, dict))}
-            if owner and owner not in existing:
-                entries.append(owner)
+        _replace_entrypoints(metadata, planned, obsolete)
         updated_manifest = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
         receipt_preexisting = receipt.exists()
         try:
