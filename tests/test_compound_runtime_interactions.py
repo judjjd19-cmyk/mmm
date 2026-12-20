@@ -290,3 +290,15 @@ def test_independent_transactions_keep_their_authored_owner_through_dispatch():
 
     record["server_action"]["intent"] = "Check the balance; grant the result."
     assert project_runtime_interaction(record) == [record]
+
+
+def test_transaction_slices_preserve_multistep_work_and_internal_conditionals():
+    _, row = _fixture()
+    row.update(trigger="Player interacts with a charging block with a battery; player interacts with a relay block to discharge",
+               client_feedback="")
+    first = "Check battery charge. If unavailable, stop. Remove the battery and update the indicator."
+    second = "Relay.discharge() checks stored energy; on success, transfer the output. Reset the indicator."
+    row["server_action"]["intent"] = first + " " + second
+    parts = project_runtime_interaction(row)
+    assert [part["server_action"]["intent"] for part in parts] == [first, second]
+    assert [occurrence_family(part) for part in parts] == ["block_use", "block_use"]

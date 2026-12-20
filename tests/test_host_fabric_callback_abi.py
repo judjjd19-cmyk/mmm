@@ -70,20 +70,19 @@ class EventRouter:
                     else self.selected + "#EVENT"}
         if data_name.startswith("select_callback_result_"):
             value = "net.minecraft.world.InteractionResult.PASS"
-            if set(parameters["properties"]) == {"implementation"}:
-                return {"implementation": "return " + value + ";"}
             assert set(parameters["properties"]) == {"expression"}
             return {"expression": value}
-        if data_name.endswith(("_typed_condition_scoped_value_body", "_scoped_effect_body")):
-            assert set(parameters["properties"]) == {"implementation"}
+        if data_name.endswith(("_typed_condition_expression_try_0", "_scoped_effect_body")):
+            field = "expression" if data_name.endswith("_expression_try_0") else "implementation"
+            assert set(parameters["properties"]) == {field}
             member = next(payload for row in messages if row["role"] == "user"
                           and row["content"].startswith("{")
                           if "verified_event_callback" in (payload := json.loads(row["content"])))
             self.source_tasks.append(member)
             assert "Player player" in member["immutable_signature"]["prefix"]
             assert "Level level" in member["immutable_signature"]["prefix"]
-            if data_name.endswith("_typed_condition_scoped_value_body"):
-                return {"implementation": "return player != null;"}
+            if data_name.endswith("_typed_condition_expression_try_0"):
+                return {"expression": "player != null"}
             return {"implementation": "player.assembleShipModules();"}
         raise AssertionError(data_name)
 
@@ -114,10 +113,10 @@ def test_host_registers_callback_with_method_reference_and_exact_abi():
     assert "private boolean applyBehavior" in source
     assert router.calls == [
         "select_verified_fabric_event",
-        "submit_java_implementation_1_typed_condition_scoped_value_body",
+        "submit_java_implementation_1_typed_condition_expression_try_0",
         "submit_java_implementation_2_scoped_effect_body",
-        "select_callback_result_graph_unhandled_scoped_value_body",
-        "select_callback_result_graph_handled_scoped_value_body",
+        "select_callback_result_graph_unhandled_expression_try_0",
+        "select_callback_result_graph_handled_expression_try_0",
     ]
     assert router.source_tasks[0]["verified_event_callback"]["event_interface"] == OWNER
 

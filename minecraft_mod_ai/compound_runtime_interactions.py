@@ -178,26 +178,41 @@ def _label_identity(label):
     return " ".join(re.split(r"[\s_-]+", label.casefold().strip()))
 
 
-def _parallel_transactions(row, parts, intent):
-    """Pair independent native alternatives with disjoint original effect clauses.
+def _transaction_spans(parts, intent):
+    """Find where each activation introduces its own vocabulary in the source.
 
-    Shared words (such as the common event verb) cannot identify a branch.
-    Every activation and every transaction must have its own witness. Keep
-    the complete source when the correspondence is ambiguous.
+    A transaction can contain any number of sentences, guards and rollback
+    steps. Keep their original text together until the next activation.
+    Repeated references to an already introduced subject are not boundaries.
     """
-    effects = [item.strip() for item in re.split(r";|(?<=[.!?])\s+", intent.strip()) if item.strip()]
-    if len(effects) != len(parts) or not all(occurrence_family(part) for part in parts):
+    groups = [_source_anchors(part) for part in parts]
+    distinct = [group - set().union(*groups[:i], *groups[i + 1:]) for i, group in enumerate(groups)]
+    cuts = [0]
+    seen = set()
+    starts = [0, *(match.end() for match in re.finditer(r";\s*|(?<=[.!?])\s+", intent))]
+    for start, end in zip(starts, [*starts[1:], len(intent)], strict=True):
+        words = _source_anchors(intent[start:end])
+        introduced = words - seen
+        seen.update(words)
+        owners = [i for i, anchors in enumerate(distinct) if introduced & anchors]
+        if start == 0:
+            if 0 not in owners:
+                return None
+        elif len(owners) == 1 and owners[0] >= len(cuts):
+            if owners[0] != len(cuts):
+                return None
+            cuts.append(start)
+    if len(cuts) != len(parts):
         return None
+    return [intent[start:end].rstrip(" ;\r\n\t")
+            for start, end in zip(cuts, [*cuts[1:], len(intent)], strict=True)]
 
-    def distinct(items):
-        words = [_source_anchors(item) for item in items]
-        return [group - set().union(*words[:i], *words[i + 1:]) for i, group in enumerate(words)]
 
-    triggers = distinct(parts)
-    scores = [{i: len(words & group) for i, group in enumerate(triggers)}
-              for words in distinct(effects)]
-    owners = _unique_max_matching(scores, range(len(parts)))
-    if owners is None or tuple(owners) != tuple(range(len(parts))):
+def _parallel_transactions(row, parts, intent):
+    if not all(occurrence_family(part) for part in parts):
+        return None
+    effects = _transaction_spans(parts, intent.strip())
+    if effects is None:
         return None
     return [_project(row, trigger, effect, feedback=row.get("client_feedback", "") if i == 0 else "")
             for i, (trigger, effect) in enumerate(zip(parts, effects, strict=True))]

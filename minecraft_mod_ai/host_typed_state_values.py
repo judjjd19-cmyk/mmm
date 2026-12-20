@@ -150,3 +150,46 @@ def lower_typed_java_value(row: dict, java_type: str) -> str:
     if kind == "float" and abs(number) > 3.4028235e38:
         raise ValueError("CALLBACK_REQUIRED_STATE_VALUE_OUT_OF_RANGE")
     return repr(number) + ("f" if kind == "float" else "d")
+
+
+
+def state_update_reader(frame, slot, name, context):
+    """Bind read/modify/write to the very same receiver, type and owner context."""
+    from .host_typed_state_access import verified_state_accessor_symbols
+    if slot["value_type"] not in {"int", "long", "float", "double"}:
+        return None
+    args = ["java.util.Map"] if slot["contextual"] else []
+    for member in verified_state_accessor_symbols(frame.get("host_state_access", ())).values():
+        if (member["owner"] == slot["owner"] and member["name"] == "readState_" + name
+                and member.get("parameters") == args and member.get("return_type") == slot["value_type"]):
+            return member["owner"] + "." + member["name"] + "(" + (context if args else "") + ")"
+    return None
+
+
+def state_value_choices(sources, slot, reader, *, computed):
+    from .structured_json_schema import closed_object_schema
+    options = []
+    if sources:
+        options.append(closed_object_schema({"source_id": {"type": "string", "enum": list(sources)}}))
+    if slot["value_type"] in _TYPES:
+        literal = typed_value_schema(slot["value_type"])
+        options.append(literal)
+        if reader:
+            options.append(closed_object_schema({"delta": literal["properties"]["value"]}))
+    if computed:
+        options.append(closed_object_schema({"compute": {"type": "string", "enum": ["expression"]}}))
+    if not options:
+        raise ValueError("CALLBACK_REQUIRED_STATE_TYPED_VALUE_UNSUPPORTED: " + slot["value_type"])
+    return options[0] if len(options) == 1 else {"oneOf": options}
+
+
+def state_value_expression(row, sources, slot, reader):
+    """The scalar transport carries data, never Java syntax or accessor names."""
+    if "compute" in row:
+        return None
+    if "source_id" in row:
+        return sources[row["source_id"]]
+    if "delta" in row:
+        delta = lower_typed_java_value({"value": row["delta"]}, slot["value_type"])
+        return reader + " + (" + delta + ")"
+    return lower_typed_java_value(row, slot["value_type"])

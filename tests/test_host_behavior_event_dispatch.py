@@ -52,8 +52,9 @@ class ConditionRouter:
             if data_name == "select_verified_fabric_event_owner":
                 return {"event_owner": TICKS}
             return {"event_binding": TICKS + "#END_SERVER_TICK"}
-        if data_name.endswith(("_typed_condition_scoped_value_body", "_scoped_effect_body")):
-            assert set(parameters["properties"]) == {"implementation"}
+        if data_name.endswith(("_typed_condition_expression_try_0", "_scoped_effect_body")):
+            field = "expression" if data_name.endswith("_expression_try_0") else "implementation"
+            assert set(parameters["properties"]) == {field}
             for message in messages:
                 if not message["content"].lstrip().startswith("{"):
                     continue
@@ -63,8 +64,8 @@ class ConditionRouter:
                     break
             else:
                 raise AssertionError("Missing callback member contract")
-            if data_name.endswith("_typed_condition_scoped_value_body"):
-                return {"implementation": "return minecraftServer.active;"}
+            if data_name.endswith("_typed_condition_expression_try_0"):
+                return {"expression": "minecraftServer.active"}
             return {"implementation": "minecraftServer.effects += 1;"}
         raise AssertionError(data_name)
 

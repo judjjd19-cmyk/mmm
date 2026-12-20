@@ -17,17 +17,17 @@ class SingleValueRouter:
         pytest.fail("Raw compilation units may not be requested for callback values")
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
-        assert "_scoped_value_body" in data_name
-        assert set(parameters["properties"]) == {"implementation"}
-        assert parameters["required"] == ["implementation"]
+        assert "_expression_try_" in data_name
+        assert set(parameters["properties"]) == {"expression"}
+        assert parameters["required"] == ["expression"]
         assert parameters["additionalProperties"] is False
         self.requests.append((data_name, messages))
-        return {"implementation": next(self.bodies)}
+        return {"expression": next(self.bodies)}
 
 
 def test_callback_return_is_rendered_and_validated():
     symbols = {"java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1}}
-    router = SingleValueRouter(["return 7;"] * 3)
+    router = SingleValueRouter(["7"] * 3)
     assert compile_standalone_value(router, [], symbols=symbols,
         parameters=[], java_type="int", data_name="test", purpose="Supply typed result") == "7"
     assert select_callback_results(router, {"return_type": "int", "parameters": []}, symbols) == {
@@ -41,14 +41,14 @@ def test_callback_value_graph_cannot_smuggle_statement():
 
 
 def test_callback_value_rejects_multiple_statements_then_uses_only_the_bound_input():
-    router = SingleValueRouter(["int next = current + 1; return next;", "return current;"])
+    router = SingleValueRouter(["int next = current + 1; return next;", "current"])
     symbols = {"java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1}}
     result = compile_standalone_value(router, [], symbols=symbols, java_type="int",
         parameters=[{"name": "current", "type": "int"}], data_name="actual_value",
         purpose="Read the exact current value")
     assert result == "current"
     assert len(router.requests) == 2
-    assert "CALLBACK_TYPED_SINGLE_VALUE_REQUIRED" in str(router.requests[1][1])
+    assert "int next = current + 1" in str(router.requests[1][1])
 
 
 def test_numeric_promotion_and_invalid_primitive_conversion():

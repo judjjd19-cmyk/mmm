@@ -37,9 +37,9 @@ def test_nonvoid_callback_executes_effect_only_between_predicate_and_success(tmp
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name == "select_verified_fabric_event":
                 return {"event_binding": hook + "#EVENT"}
-            if data_name.endswith("_typed_condition_scoped_value_body"):
-                assert set(parameters["properties"]) == {"implementation"}
-                return {"implementation": "return target.active;"}
+            if data_name.endswith("_typed_condition_expression_try_0"):
+                assert set(parameters["properties"]) == {"expression"}
+                return {"expression": "target.active"}
             if data_name.endswith("_scoped_effect_body"):
                 assert set(parameters["properties"]) == {"implementation"}
                 return {"implementation": (

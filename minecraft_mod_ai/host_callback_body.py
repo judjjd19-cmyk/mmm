@@ -329,30 +329,18 @@ def _complete_required_state_effects(
             semantic_statements.append(statement)
             continue
         from .host_typed_state_values import (
-            callback_value_sources, lower_typed_java_value, typed_value_schema,
+            callback_value_sources, state_update_reader, state_value_choices, state_value_expression,
         )
         sources = callback_value_sources(scoped, frame, slot["value_type"],
                                          state_context=state_context)
         sources = {key: value for key, value in sources.items()
                    if not value.startswith(owner + ".readState_" + name + "(")}
-        options = []
-        if sources:
-            options.append(_object({"source_id": {"type": "string", "enum": list(sources)}}))
-        try:
-            options.append(typed_value_schema(slot["value_type"]))
-        except ValueError:
-            if typed_backend is None and not options:
-                raise
-        if typed_backend is not None:
-            options.append(_object({"compute": {"type": "string", "enum": ["typed_graph"]}}))
-        schema = options[0] if len(options) == 1 else {"oneOf": options}
+        reader = state_update_reader(frame, slot, name, state_context)
+        schema = state_value_choices(sources, slot, reader, computed=typed_backend is not None)
 
         def lower(row):
-            if row.get("compute") == "typed_graph":
-                return None
-            expression = (sources[row["source_id"]] if "source_id" in row
-                          else lower_typed_java_value(row, slot["value_type"]))
-            return lower_expression(expression)
+            expression = state_value_expression(row, sources, slot, reader)
+            return lower_expression(expression) if expression is not None else None
 
         statement = _ask(
             router, _checked_value_messages(scoped),
@@ -362,7 +350,8 @@ def _complete_required_state_effects(
                 "instruction": (
                     "Choose the verified source_id for an existing runtime value. "
                     "Use a JSON literal only for a constant required by the original behavior. "
-                    "Choose compute=typed_graph when an actual calculation or transformation is needed."
+                    "For a relative increase or decrease use the signed numeric delta when available. "
+                    "Choose compute=expression only for other calculations."
                 ),
                 "state_name": name, "verified_writer": slot["signature"],
                 "verified_writer_owner": owner, "required_java_value_type": slot["value_type"],
@@ -372,16 +361,13 @@ def _complete_required_state_effects(
             }, lower=lower,
         )
         if statement is None:
-            if typed_backend is None:
-                raise ValueError("CALLBACK_TYPED_BACKEND_REQUIRED")
             extra = [(state_context, "java.util.Map<java.lang.String, java.lang.Object>")] if context_code else []
-            expression = typed_backend.value(
-                router, scoped, data_name=data_name + "_required_state_graph_" + name,
+            statement = typed_backend.value(
+                router, scoped, data_name=data_name + "_required_state_value_" + name,
                 frame=frame, java_type=slot["value_type"], extra=extra,
-                validate=lower_expression,
+                lower_value=lower_expression,
                 purpose="Compute the new value for the exact canonical state " + name + ": "
                         + str((frame.get("host_behavior_contract") or {}).get("effects") or ""))
-            statement = lower_expression(expression)
         writes.append(statement)
         semantic_statements.append(statement)
     # Validate the exact host-lowered writes before the host encloses them
