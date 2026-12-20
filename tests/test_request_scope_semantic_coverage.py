@@ -135,6 +135,7 @@ def test_late_unresolved_source_feedback_cannot_be_replayed_as_new_work():
 
 def test_behavior_checkpoint_contract_changes_with_approved_activation():
     from minecraft_mod_ai.construction_planner import bind_worksheet_occurrence_contracts, WORKSHEET_OCCURRENCES
+    from minecraft_mod_ai.source_ui_actions import action_record_identity
     scope = scope_fixture()
     scope["behavior_requirements"] = [{"behavior_id": "wrong-auto"}]
     owner = scope["requirements"][1]["requirement_id"]
@@ -146,7 +147,8 @@ def test_behavior_checkpoint_contract_changes_with_approved_activation():
     assert "behavior_requirements" not in bound.request_scope
     assert bound.request_scope[WORKSHEET_OCCURRENCES][owner] == [
         {"concern": "resources_and_ui.interactions", "record": {
-            "trigger": record["trigger"], "server_action": record["server_action"]["intent"]}}]
+            "trigger": record["trigger"], "server_action": record["server_action"]["intent"]},
+         "action_id": action_record_identity(record), "stage": "action"}]
     assert bind_worksheet_occurrence_contracts(bound) is bound
     assert plan.request_scope["behavior_requirements"] == [{"behavior_id": "wrong-auto"}]
 

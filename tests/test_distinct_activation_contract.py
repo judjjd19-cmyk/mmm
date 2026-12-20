@@ -43,6 +43,12 @@ def test_submit_packet_can_refer_to_previously_opened_surface():
     assert result is not None
     assert "consumes" not in result["opening_effect"]
     assert result["submission_effect"].endswith("On failure return the ticket.")
-    assert effect_partition({**record, "server_action":
-        record["server_action"].replace(" (submit_route_packet)", "")},
-        occurrence_family) is None
+    # Confirmation of a named selection is its own source witness, even
+    # when the author does not spell out the client transport.
+    no_packet = record["server_action"].replace(" (submit_route_packet)", "")
+    result = effect_partition({**record, "server_action": no_packet}, occurrence_family)
+    assert result["selection_operand"] == "selected_route_id"
+    assert "consumes" not in result["opening_effect"]
+    assert result["submission_effect"].endswith("On failure return the ticket.")
+    unclear = no_packet.replace("confirms a route selection", "confirms")
+    assert effect_partition({**record, "server_action": unclear}, occurrence_family) is None

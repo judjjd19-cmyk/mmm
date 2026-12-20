@@ -170,7 +170,7 @@ def test_native_mutator_with_float_argument_is_not_lost_by_callback_binding():
     router = Router([
         {"action": "complete"},
         {"verified_call_id": "m0"},
-        {"implementation": "return 6.0f;"},
+        {"expression": "6.0f"},
     ])
     source = author_callback_body(
         router, message, data_name="native_float",
@@ -183,7 +183,7 @@ def test_native_mutator_with_float_argument_is_not_lost_by_callback_binding():
     assert selection["inspected_calls"][0]["signature"] == "example.Target#setHealth(float)"
     scalar_name, scalar, scalar_schema = router.calls[2]
     assert "_native_value_" in scalar_name
-    assert set(scalar_schema["properties"]) == {"implementation"}
+    assert set(scalar_schema["properties"]) == {"expression"}
     assert "float" in json.dumps(scalar)
 
 
