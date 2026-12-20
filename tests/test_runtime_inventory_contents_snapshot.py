@@ -121,12 +121,14 @@ def _transaction_fixture(name):
     return behavior, binding, feature, contracts
 
 
-def test_checked_inventory_snapshot_has_one_observer_and_one_physical_writer():
+@pytest.mark.parametrize("name", [
+    "player_inventory_snapshot", "player.inventory_items", "playerInventoryStacks", "player_inventory_items",
+])
+def test_checked_inventory_snapshot_has_one_observer_and_one_physical_writer(name):
     from minecraft_mod_ai.native_inventory_plan import resolve_inventory_bindings
     from minecraft_mod_ai.conversion_player_effects import _writes
     from minecraft_mod_ai.source_runtime_values import plan_runtime_value
 
-    name = "player_inventory_snapshot"
     b, binding, feature, contracts = _transaction_fixture(name)
     plan = resolve_inventory_bindings(feature, [b], contracts)["submit"]
     assert plan["inventory_write_aliases"] == [name]

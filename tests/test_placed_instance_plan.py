@@ -103,6 +103,36 @@ def test_same_engine_independent_owner_graphs(prefix, position):
     assert not placed_fields(bind_placed_instance_state(router, replace(plan, structured_sections=sections)))
 
 
+def test_shared_input_and_late_instance_fields_use_one_access_decision():
+    plan, requirement, fields, blocks = fixture("relay")
+    scope = plan.request_scope
+    rows = scope["behavior_requirements"]
+    rows[1].update(state_reads=["phase"], state_writes=[],
+                   effects="Increment the counter without player interaction.")
+    rows.append(dict(rows[1], behavior_id="viewer", requirement_id="other",
+                     trigger="Player right-clicks a block"))
+    variables = plan.structured_sections["state_model"]["specification"]["variables"]
+    variables.append(dict(variables[0], name="phase"))
+    scope["approved_state_access_contract"] = {"variables": [variables[-1]]}
+
+    class Access(Choose):
+        def generate_structured_data(self, *args, data_name, parameters):
+            answer = super().generate_structured_data(*args, data_name=data_name, parameters=parameters)
+            if "writes" in parameters.get("properties", {}):
+                assert set(parameters["properties"]["writes"]["properties"]) == set(fields)
+                answer["writes"] = dict(answer["reads"])
+            return answer
+
+    router = Access("relay", "callback_block", fields, blocks)
+    bound = bind_placed_instance_state(router, bind_sampling_plan(router, plan, "26.2"))
+    assert placed_fields(bound) == fields
+    tick = bound.request_scope["behavior_requirements"][1]
+    assert tick["state_reads"] == ["phase", fields[0]]
+    assert tick["state_writes"] == [fields[0]]
+    assert bind_placed_instance_state(router, bound) is bound
+    assert router.calls.count("select_placed_sampled_reads_relay_advance") == 1
+
+
 class ActorChoice(Choose):
     def __init__(self, fields, blocks, choice):
         super().__init__("relay", "above_callback_block", fields, blocks)

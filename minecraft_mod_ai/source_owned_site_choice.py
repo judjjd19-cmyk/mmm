@@ -149,13 +149,11 @@ def choose_verified_sampled_tick_site(
     This is not a fallback for player actions or physical native occurrences.
     Never create an event from a guessed owner or method signature.
     """
-    from .source_occurrence_integrity import occurrence_family
-    from .host_action_occurrence import select_original_player_action
+    from .host_action_occurrence import activation_family
 
     if (str(side).upper() != "COMMON"
             or behavior.get("event_binding")
-            or occurrence_family(behavior) is not None
-            or select_original_player_action(behavior) is not None):
+            or activation_family(behavior) is not None):
         return None
 
     tick_owners = {
