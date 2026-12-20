@@ -218,3 +218,103 @@ def test_close_owner_catalogue_retires_misclassified_runtime_subsystem_and_fails
             source_clause=lambda context: context["requirement"],
             router=fail_router,
         )
+
+
+@pytest.mark.parametrize("new_candidate", [False, True])
+@pytest.mark.parametrize("runtime", [False, True])
+def test_gameplay_storage_uses_parent_lifetime_and_rolls_back_rejected_blocks(new_candidate, runtime):
+    import json
+    from minecraft_mod_ai.physical_owner_recovery import close_owner_catalogue
+
+    entities, owned, physical = _source()
+    owned.append({"requirement_id": "entry", "requirement": "Update a tile",
+                  "design_context": {"source_section": "integration",
+                                     "gameplay_record": {"source_requirement_id": "r"}}})
+    entities["state"]["requirement_refs"] = ["entry"]
+    entities["machine"] = {"entity_id": "machine", "kind": "block", "role": "Placed machine",
+                           "requirement_refs": ["r"], "implementation_obligations": ["Placed machine"],
+                           "source_clauses": ["Grow a placed instance"]}
+    lifetime = physical["physical_instance_obligations"]["r"]["source_records"][0]["record"]
+    lifetime["scope"] = "world records keyed by dimension and tile"
+    physical["resource_execution_behaviors"] = [
+        {"requirement_id": "other", "record": {"scope": "unrelated"}}]
+    before = deepcopy((entities, owned, physical))
+    attempted = []
+    discoveries = []
+    decisions = []
+
+    def select(context):
+        states = [n for n in context["entities"] if n["kind"] == "block_entity"]
+        if states:
+            assert states[0]["requirement_refs"] == ["entry", "r"]
+            assert lifetime in context["requirements"][0]["source_records"]
+            attempted.append(set(context["entity_ids"]))
+            raise PhysicalHostSetUnresolved("state")
+
+    def discover(context):
+        discoveries.append(context["requirement_id"])
+        rows = [{"entity_id": "machine", "kind": "block", "role": "Reworded description"}]
+        if new_candidate:
+            rows.append({"entity_id": "unused", "kind": "block", "role": "Rejected candidate"})
+        return rows
+
+    class Classifier:
+        def generate_structured_data(self, role, messages, **kwargs):
+            payload = json.loads(messages[-1]["content"])
+            assert lifetime in payload["behavior_records"]
+            assert {"scope": "unrelated"} not in payload["behavior_records"]
+            decisions.append(kwargs["data_name"])
+            return {"classification": ("runtime_subsystem_not_block_entity" if runtime
+                                       else "missing_physical_block_host")}
+
+    def close():
+        return close_owner_catalogue(
+            entities, owned, physical, "Update a tile", validate=select, author=discover,
+            collision_safe_id=lambda node, rid, graph: node["entity_id"],
+            source_clause=lambda ctx: ctx["requirement"], router=Classifier())
+
+    if runtime:
+        assert close() == {k: v for k, v in entities.items() if k != "state"}
+    else:
+        with pytest.raises(PhysicalHostSetUnresolved, match="state"):
+            close()
+    assert attempted == [set(entities)] + ([set(entities) | {"unused"}] if new_candidate else [])
+    assert discoveries == ["r"]
+    assert decisions == ["adjudicate_unbound_block_entity_state"]
+    assert (entities, owned, physical) == before
+
+
+def test_parent_storage_witness_can_bind_a_real_block_without_recovery(monkeypatch):
+    from minecraft_mod_ai import design_record_runtime as runtime
+    from minecraft_mod_ai.content_relation_adjudication import resolve_physical_relation_phase
+    from minecraft_mod_ai.physical_owner_recovery import close_owner_catalogue, relation_context
+
+    entities, owned, physical = _source()
+    owned.append({"requirement_id": "entry", "requirement": "Use the machine",
+                  "design_context": {"gameplay_record": {"source_requirement_id": "r"}}})
+    entities["state"]["requirement_refs"] = ["entry"]
+    entities["machine"] = {"entity_id": "machine", "kind": "block", "role": "Placed machine",
+                           "requirement_refs": ["r"], "implementation_obligations": ["Placed machine"]}
+    storage = physical["physical_instance_obligations"]["r"]["source_records"][0]["record"]
+    storage["scope"] = "The placed machine stores growth in its block entity."
+
+    def choose(*args, **kwargs):
+        witnesses = kwargs["selector_context"]["physical_host_selection"]["witnesses"]
+        assert all(w["requirement_id"] != "other" for w in witnesses.values())
+        witness = next(k for k, w in witnesses.items() if w["text"] == storage["scope"])
+        return {"blocks": {"machine": True, "unrelated": False}, "witness": witness}
+
+    def select(context):
+        graph = {node["entity_id"]: node for node in context["entities"]}
+        edges, contracts = resolve_physical_relation_phase(
+            object(), {}, context, graph, progress=None, checkpoint=None)
+        assert contracts["state"]["blocks"] == ["machine"]
+        assert edges[0]["relation_evidence"]["requirement_id"] == "r"
+
+    monkeypatch.setattr(runtime, "_relation_selector", choose)
+    result = close_owner_catalogue(
+        entities, owned, physical, "Grow", validate=select, author=lambda ctx: pytest.fail(),
+        collision_safe_id=None, source_clause=lambda ctx: ctx["requirement"])
+    assert result["state"]["requirement_refs"] == ["entry", "r"]
+    assert entities["state"]["requirement_refs"] == ["entry"]
+    select(relation_context("Grow", result, owned, physical, explicit=True))

@@ -101,6 +101,34 @@ def _recovery_anchors(source, failure, by_id):
     return list(dict.fromkeys(parents or refs))
 
 
+def _link_lifetime_sources(entities, owned, host_constraints, source_clause):
+    """Keep a gameplay state's direct provenance and its exact physical parent.
+
+    The selector, saved graph and lowered proofs must all see the same IDs.
+    Sharing a feature supplies evidence only, never a block attachment.
+    """
+    physical = host_constraints.get("physical_instance_obligations", {})
+    by_id = {ctx["requirement_id"]: ctx for ctx in owned}
+    result = dict(entities)
+    for eid, node in entities.items():
+        if node.get("kind") != "block_entity":
+            continue
+        refs = list(node.get("requirement_refs", ()))
+        clauses = list(node.get("source_clauses", ()))
+        for rid in node.get("requirement_refs", ()):
+            design = by_id.get(rid, {}).get("design_context", {})
+            parent = design.get("gameplay_record", {}).get("source_requirement_id")
+            if parent not in physical or parent not in by_id or parent in refs:
+                continue
+            refs.append(parent)
+            clause = source_clause(by_id[parent])
+            if clause not in clauses:
+                clauses.append(clause)
+        if refs != list(node.get("requirement_refs", ())):
+            result[eid] = {**node, "requirement_refs": refs, "source_clauses": clauses}
+    return result
+
+
 def _behavior_records_for_requirement(host_constraints, rid):
     rows = []
     for item in host_constraints.get("resource_execution_behaviors", ()):
@@ -180,9 +208,29 @@ def recover_owner_catalogue(entities, failure, owned, host_constraints, *,
         context = _recovery_context(source, original, physical, result, host_constraints)
         for node in author(context):
             _merge_recovered_node(result, node, original, collision_safe_id, source_clause)
-    if result == entities:
+    # Recovery can only add blocks. Rewording existing roles does not add
+    # a receiver and must not commit speculative changes to the catalogue.
+    if result.keys() == entities.keys():
         raise failure
     return result
+
+
+def _ownership_evidence(source, owned, host_constraints):
+    by_id = {ctx["requirement_id"]: ctx for ctx in owned}
+    physical = host_constraints.get("physical_instance_obligations", {})
+    requirements, records = [], []
+    for rid in dict.fromkeys(source.get("requirement_refs", ())):
+        if rid not in by_id:
+            continue
+        ctx = by_id[rid]
+        requirements.append({"requirement_id": rid, "requirement": ctx["requirement"],
+                             "design_context": ctx.get("design_context", {})})
+        rows = _recovery_source_records(ctx, physical, host_constraints, rid)
+        rows.extend(_behavior_records_for_requirement(host_constraints, rid))
+        for row in rows:
+            if row not in records:
+                records.append(row)
+    return {"source_requirements": requirements, "behavior_records": records}
 
 
 def _adjudicate_non_block_entity(router, source, owned, host_constraints):
@@ -191,8 +239,6 @@ def _adjudicate_non_block_entity(router, source, owned, host_constraints):
         return False
     import json
     from jsonschema import Draft202012Validator
-    by_id = {ctx["requirement_id"]: ctx for ctx in owned}
-    refs = [by_id[rid] for rid in source.get("requirement_refs", ()) if rid in by_id]
     schema = {
         "type": "object",
         "properties": {"classification": {"type": "string", "enum": [
@@ -204,28 +250,22 @@ def _adjudicate_non_block_entity(router, source, owned, host_constraints):
     payload = {
         "unbound_entity": {k: deepcopy(source[k]) for k in
             ("entity_id", "kind", "role", "implementation_obligations", "requirement_refs") if k in source},
-        "source_requirements": [
-            {"requirement_id": ctx["requirement_id"], "requirement": ctx["requirement"],
-             "design_context": ctx.get("design_context", {})}
-            for ctx in refs
-        ],
-        "behavior_records": [
-            row for rid in {ctx["requirement_id"] for ctx in refs}
-            for row in _behavior_records_for_requirement(host_constraints, rid)
-        ],
+        **_ownership_evidence(source, owned, host_constraints),
     }
     answer = router.generate_structured_data(
         "planner",
         [
             {"role": "system", "content": (
-                "Classify this unbound block_entity after block recovery returned no new custom block. "
+                "Identify where the original source stores this state. The proposed type and role "
+                "are fallible. Prefer explicit storage, save and load records over an inferred name. "
                 "In Minecraft/Fabric, a BlockEntity can ONLY belong to a mod's own registered Block, "
                 "never to a built-in/vanilla block, a mod_initialize handler, an event listener, or "
                 "a server-side subsystem/manager. Choose runtime_subsystem_not_block_entity ONLY when "
-                "the entity's role and original source describe a runtime subsystem, event handler, "
+                "the source describes world-managed data (including records keyed by dimension and "
+                "position), a runtime subsystem, event handler, "
                 "manager, or hook on vanilla blocks rather than persistent state on a custom mod block. "
                 "Choose missing_physical_block_host if the source genuinely requires a custom mod block "
-                "to host this BlockEntity. No code or invented identifiers."
+                "to host this BlockEntity or the evidence is ambiguous. No code or invented identifiers."
             )},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ],
@@ -236,42 +276,68 @@ def _adjudicate_non_block_entity(router, source, owned, host_constraints):
     return answer["classification"] == "runtime_subsystem_not_block_entity"
 
 
-def _recover_or_retire_unbound_owner(entities, failure, owned, host_constraints, *,
-                                     author, collision_safe_id, source_clause, router):
-    try:
-        updated = recover_owner_catalogue(
-            entities, failure, owned, host_constraints, author=author,
-            collision_safe_id=collision_safe_id, source_clause=source_clause)
-        print("CONTENT_PHYSICAL_OWNER_CATALOGUE_REBUILT: " + failure.source_id, flush=True)
-        return updated
-    except PhysicalHostSetUnresolved:
-        if _adjudicate_non_block_entity(router, entities.get(failure.source_id), owned, host_constraints):
-            print("CONTENT_PHYSICAL_NON_BLOCK_ENTITY_RETIRED: " + failure.source_id, flush=True)
-            return {eid: deepcopy(node) for eid, node in entities.items() if eid != failure.source_id}
-        raise
+def _retire_runtime_identity(entities, failure, owned, host_constraints, router):
+    """Remove only the incorrect registry identity, leaving runtime obligations intact."""
+    source = entities.get(failure.source_id)
+    if not _adjudicate_non_block_entity(router, source, owned, host_constraints):
+        raise failure
+    print("CONTENT_PHYSICAL_NON_BLOCK_ENTITY_RETIRED: " + failure.source_id, flush=True)
+    return {eid: node for eid, node in entities.items() if eid != failure.source_id}
+
+
+def _resolve_owner_failures(entities, validate, recover, retire):
+    """Each state gets one speculative block discovery, followed by a real host decision."""
+    attempted = set()
+    pending_source = None
+    committed = entities
+    while _has_block_entity(entities):
+        try:
+            validate(entities)
+            return entities
+        except PhysicalHostSetUnresolved as failure:
+            source = failure.source_id
+            if source == pending_source:
+                # The new blocks did not bind this state. Restore the complete
+                # previous catalogue, including descriptions of reused blocks.
+                entities = retire(committed, failure)
+                pending_source = None
+                continue
+            if source in attempted:
+                raise
+            attempted.add(source)
+            committed = entities
+            try:
+                entities = recover(committed, failure)
+            except PhysicalHostSetUnresolved as unresolved:
+                if unresolved is not failure:
+                    raise
+                entities = retire(committed, failure)
+                pending_source = None
+            else:
+                pending_source = source
+    return entities
 
 
 def close_owner_catalogue(entities, owned, host_constraints, prompt, *,
                           validate, author, collision_safe_id, source_clause, router=None):
-    """Close receivers before dependent recipe/resource work; one retry per type."""
+    """Resolve physical ownership before producing any dependent resource."""
     if not source_owned_production(owned) or not _has_block_entity(entities):
         return entities
-    attempted = set()
-    while _has_block_entity(entities):
-        context = relation_context(prompt, entities, owned, host_constraints,
-                                   explicit=True, physical_only=True)
-        try:
-            validate(context)
-        except PhysicalHostSetUnresolved as failure:
-            if failure.source_id in attempted:
-                raise
-            attempted.add(failure.source_id)
-            entities = _recover_or_retire_unbound_owner(
-                entities, failure, owned, host_constraints, author=author,
-                collision_safe_id=collision_safe_id, source_clause=source_clause, router=router)
-            continue
-        return entities
-    return entities
+
+    def select(graph):
+        validate(relation_context(prompt, graph, owned, host_constraints,
+                                  explicit=True, physical_only=True))
+
+    def recover(graph, failure):
+        return recover_owner_catalogue(
+            graph, failure, owned, host_constraints, author=author,
+            collision_safe_id=collision_safe_id, source_clause=source_clause)
+
+    def retire(graph, failure):
+        return _retire_runtime_identity(graph, failure, owned, host_constraints, router)
+
+    linked = _link_lifetime_sources(entities, owned, host_constraints, source_clause)
+    return _resolve_owner_failures(linked, select, recover, retire)
 
 
 def _attachment_proofs(design, entities, types):
