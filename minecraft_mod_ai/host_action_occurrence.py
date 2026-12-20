@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from collections.abc import Mapping
 
+from .named_command_occurrence import named_command
 from .player_action_modality import assess_player_action_modality
 from .source_occurrence_integrity import occurrence_family
 from .source_occurrence_error import SourceHookUnavailable
@@ -56,6 +57,13 @@ def select_original_player_action(behavior: Mapping) -> dict | None:
     # into an invented button or server command.
     if occurrence_family(behavior):
         return None
+    if named_command(behavior):
+        quote = behavior["trigger"].strip()
+        try:
+            scope = assess_player_action_modality(behavior, quote)
+        except SourceHookUnavailable:
+            return None
+        return {"request_field": "trigger", "request_quote": quote, "activation_scope": scope}
     for field in ("trigger", "effects"):
         for clause in _clauses(str(behavior.get(field) or "")):
             for actor in _ACTOR.finditer(clause):
@@ -106,7 +114,8 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
     record = {"trigger": str(behavior.get("trigger") or ""),
               "server_action": str(behavior.get("intent") or ""),
               "original_behavior": dict(behavior), "activation_evidence": evidence}
-    metadata = author_action_metadata(
+    command = named_command(behavior)
+    metadata = command[1] if command else author_action_metadata(
         router, record, requested_prompt=str(behavior.get("source_quote") or ""))
     return plan_typed_ui_occurrence(
         behavior=behavior, action_metadata=metadata, activation_evidence=evidence,

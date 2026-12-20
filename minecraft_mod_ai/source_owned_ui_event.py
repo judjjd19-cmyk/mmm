@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 
+from .named_command_occurrence import SCHEMA as _COMMAND_SCHEMA, named_command, render_registration
 from .physical_command_inputs import SCHEMA as _SUPPORT_SCHEMA, command_operands
 from .source_owned_hook import SourceHookUnavailable
 
@@ -26,7 +27,7 @@ _LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1"
 _SCHEMA = "mmm/typed-ui-occurrence-v2"
 # v1 ABI is retained in place, including action IDs, commands and class names.
 _UPGRADED_LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1-success"
-_SUPPORTED_SCHEMAS = {_LEGACY_SCHEMA, _SCHEMA, _UPGRADED_LEGACY_SCHEMA, _SUPPORT_SCHEMA}
+_SUPPORTED_SCHEMAS = {_LEGACY_SCHEMA, _SCHEMA, _UPGRADED_LEGACY_SCHEMA, _SUPPORT_SCHEMA, _COMMAND_SCHEMA}
 _PLAYER = re.compile(r"\b(?:player|user)\b|플레이어|사용자", re.IGNORECASE)
 
 
@@ -168,6 +169,13 @@ def author_typed_ui_occurrence(router, behavior, *, symbols, package, mod_id,
     _require_target(behavior, symbols, minecraft_version)
     from .typed_action_authoring import author_action_metadata
 
+    if named_command(behavior):
+        from .host_action_occurrence import author_host_owned_player_occurrence
+        produced = author_host_owned_player_occurrence(
+            router, behavior, symbols=symbols, package=package, mod_id=mod_id,
+            minecraft_version=minecraft_version)
+        if produced is not None:
+            return produced
     evidence = _activation_evidence(router, behavior)
     metadata = author_action_metadata(router, _action_record(behavior, evidence),
                                      requested_prompt=str(behavior.get("source_quote") or ""))
@@ -228,6 +236,11 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
             or not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", mod_id)):
         raise ValueError("UI_OCCURRENCE_IDENTITY_INVALID")
     metadata = validate_action_metadata(action_metadata)
+    command = named_command(behavior) if schema in (None, _COMMAND_SCHEMA) else None
+    if command or schema == _COMMAND_SCHEMA:
+        if not command or metadata != command[1] or not activation_evidence:
+            raise ValueError("NAMED_COMMAND_CONTRACT_MISMATCH")
+        schema = _COMMAND_SCHEMA
     physical = _command_operands(behavior, symbols, schema)
     if schema is None:
         schema = _SUPPORT_SCHEMA if physical else _SCHEMA
@@ -247,7 +260,7 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
     ]}
     alias, guards, ports = physical or (None, "", ())
     binding = {"event": "command", "function": function["id"], "config": {
-        "literal": "mmm_occurrence_" + digest, "permission_level": 0, "action": action}}
+        "literal": command[0] if command else "mmm_occurrence_" + digest, "permission_level": 0, "action": action}}
     plan = {"functions": [function], "event_bindings": [binding]}
     types, names, values = _event_parameters(action, ports)
     declarations = ", ".join(typ + " " + name for typ, name in zip(types, names, strict=True))
@@ -291,8 +304,11 @@ public final class AuthoredProgram {{
     }}
 }}
 '''
-    registration = "\n".join(render_action_command_registration(
-        binding, minecraft_version=str(minecraft_version), alias=alias))
+    if command:
+        registration = render_registration(command[0], action)
+    else:
+        registration = "\n".join(render_action_command_registration(
+            binding, minecraft_version=str(minecraft_version), alias=alias))
     initializer = f'''package {namespace};
 
 public final class OccurrenceInitializer implements net.fabricmc.api.ModInitializer {{
@@ -305,14 +321,16 @@ public final class OccurrenceInitializer implements net.fabricmc.api.ModInitiali
     files = {common_path + "Occurrence.java": event,
              common_path + "AuthoredProgram.java": program,
              common_path + "AuthoredActions.java": render_action_dispatch_java(plan, package=namespace),
-             common_path + "OccurrenceInitializer.java": initializer,
-             "src/client/java/" + namespace.replace(".", "/") + "/AuthoredActionsClient.java":
-                 render_action_client_java(plan, package=namespace,
-                     mod_id=mod_id + "_" + digest, minecraft_version=str(minecraft_version))}
+             common_path + "OccurrenceInitializer.java": initializer}
+    entrypoints = {"main": namespace + ".OccurrenceInitializer"}
+    if not command:
+        client_path = "src/client/java/" + namespace.replace(".", "/") + "/AuthoredActionsClient.java"
+        files[client_path] = render_action_client_java(
+            plan, package=namespace, mod_id=mod_id + "_" + digest, minecraft_version=str(minecraft_version))
+        entrypoints["client"] = namespace + ".AuthoredActionsClient"
     return {"schema": schema, "behavior_id": behavior["behavior_id"], "recipe": recipe,
             "digest": digest, "action": action, "files": files,
-            "entrypoints": {"main": namespace + ".OccurrenceInitializer",
-                            "client": namespace + ".AuthoredActionsClient"},
+            "entrypoints": entrypoints,
             "callback": {"event_id": namespace + ".Occurrence#EVENT",
                 "behavior_id": behavior["behavior_id"],
                 "event_owner": namespace + ".Occurrence", "event_field": "EVENT",
@@ -466,15 +484,17 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                 path = _path(root, relative)
                 obsolete_files.append((path, path.read_bytes().decode("utf-8")))
             obsolete_files.append((old_receipt, old_receipt.read_bytes().decode("utf-8")))
-        for side, owner in planned["entrypoints"].items():
+        for side in ("main", "client"):
+            owner = planned["entrypoints"].get(side)
             entries = metadata["entrypoints"][side]
-            superseded = {previous["entrypoints"][side] for _, previous in obsolete}
+            superseded = {previous["entrypoints"][side] for _, previous in obsolete
+                          if side in previous["entrypoints"]}
             entries[:] = [entry for entry in entries if (
                 entry if isinstance(entry, str) else entry.get("value")
                 if isinstance(entry, dict) else None) not in superseded]
             existing = {entry if isinstance(entry, str) else entry.get("value")
                         for entry in entries if isinstance(entry, (str, dict))}
-            if owner not in existing:
+            if owner and owner not in existing:
                 entries.append(owner)
         updated_manifest = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
         receipt_preexisting = receipt.exists()
