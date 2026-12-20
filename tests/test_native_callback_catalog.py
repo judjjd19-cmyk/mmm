@@ -70,12 +70,12 @@ class SelectingRouter:
         page = json.loads(messages[-1]["content"])
         if data_name == "select_verified_fabric_event":
             return {"event_binding": "net.fabricmc.fabric.api.event.player.TestHook#EVENT"}
-        if "_scoped_value_body" in data_name:
-            assert set(parameters["properties"]) == {"implementation"}
+        if "_expression_try_0" in data_name:
+            assert set(parameters["properties"]) == {"expression"}
             if "_typed_condition_" in data_name:
-                return {"implementation": "return target.isReady();"}
+                return {"expression": "target.isReady()"}
             assert "_native_value_" in data_name
-            return {"implementation": "return 6.0f;"}
+            return {"expression": "6.0f"}
         if "_predicate_" in data_name:
             return {"verified_call_id": parameters["properties"]["verified_call_id"]["enum"][0]}
         if "_operation_" in data_name:

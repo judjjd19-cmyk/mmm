@@ -324,3 +324,20 @@ def test_writer_contract_is_checked_before_small_model_body_generation():
         require_callback_state_write_accessors(
             event, behavior, {"global_counter": "player"}, api,
             [scoped_writer])
+
+
+def test_relative_update_uses_current_value_for_exact_player_and_type():
+    frame = effect_frame()
+    frame["host_behavior_contract"]["state_reads"] = []
+    frame["host_callback_state_owners"] = {"credits": "player"}
+    frame["host_callback_state_contexts"] = {"player": ("target", "getUUID()")}
+    frame["host_state_access"][0]["methods"] = [
+        {"name": "readState_credits", "signature":
+         "public static long readState_credits(java.util.Map<String, Object> context) { }"},
+        {"name": "writeState_credits", "signature":
+         "public static void writeState_credits(long value, java.util.Map<String, Object> context) { }"},
+    ]
+    router = Router([{"delta": -7}])
+    source = author_callback_body(router, [], data_name="purchase", frame=frame, effect_receipt=True)
+    assert "writeState_credits(example.AuthoredStateModel.readState_credits(__mmmStateContext) + (-7L), __mmmStateContext);" in source
+    assert len(router.calls) == 1

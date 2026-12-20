@@ -1,6 +1,5 @@
 id: feature/resources_and_ui/interactions
-task: Resolve exactly one interactions record for the supplied feature and acceptance
-  criterion.
+task: Describe one independently triggered action and its complete server transaction.
 input_fields:
 - requirement
 - criterion
@@ -24,6 +23,12 @@ record_schema:
   - client_feedback
   additionalProperties: false
 rules:
+- Count a separate row for each independently initiated action, even when actions share
+  an event or a target. Keep alternative targets with different effects in distinct rows.
+- Give each row its own trigger, server action and feedback. Keep all guards, success
+  effects, failure paths and rollback for that trigger together in the same row.
+- For a screen with a later submission, describe the physical opening and the
+  subsequent confirmation in order. Name the screen and selected input explicitly.
 - Return only the next record for this concern; do not plan neighboring concerns.
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Return done only after all records for this concern are supplied.

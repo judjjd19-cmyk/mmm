@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 
+from .construction_operation_choices import OPERATION_SCOPES
 from .host_typed_member_author import _contract_from_declaration
 from .java_region_parser import _parse, _class_body, _text
-from .construction_operation_choices import OPERATION_SCOPES
 from .construction_source_repair import validate_generated_java_source
 
 
@@ -20,17 +20,6 @@ def _body(source):
     if len(members) != 1 or members[0].type != "method_declaration":
         raise ValueError("CALLBACK_TYPED_MEMBER_REQUIRED")
     return raw, members[0].child_by_field_name("body")
-
-
-def _single_return(source):
-    raw, body = _body(source)
-    statements = [n for n in body.named_children if n.type not in {"line_comment", "block_comment"}]
-    if len(statements) != 1 or statements[0].type != "return_statement":
-        raise ValueError("CALLBACK_TYPED_SINGLE_VALUE_REQUIRED")
-    values = statements[0].named_children
-    if len(values) != 1:
-        raise ValueError("CALLBACK_TYPED_SINGLE_VALUE_REQUIRED")
-    return _text(raw, values[0])
 
 
 def _single_value_graph(nodes):
@@ -161,28 +150,35 @@ class CallbackTypedBackend:
         result.update(kind="method", prefix=header + " {\n", suffix="\n}")
         return result
 
-    def value(self, router, messages, *, data_name, frame, java_type, purpose, extra=(), validate=None):
+    def value(self, router, messages, *, data_name, frame, java_type, purpose, extra=(), validate=None, lower_value=str):
+        """Compile an expression port directly. The caller owns its enclosing statement."""
+        from .construction_java_context import scoped_java_member_messages
+        from .host_callback_body import _ask, parse_expression
+        from .host_java_member_escalation import validate_complete_source_member
+        from .source_consumer_inputs import verified_source_input_prelude
+        from .structured_json_schema import closed_object_schema
+        from .token_budgeted_text import token_budgeted_text
+
         view = self._view(frame, java_type, extra=extra)
-        from .host_callback_body import parse_expression
-        from .host_java_member_escalation import author_scoped_source_body
-        def checked(source):
-            expr = parse_expression(_single_return(source), predicate=java_type == "boolean")
+        prelude = verified_source_input_prelude(view)
+        scoped = [m for m in scoped_java_member_messages(messages, view) if m["role"] != "system"]
+
+        def lower(row):
+            expression = parse_expression(row["expression"], predicate=True)
+            body = prelude + "return " + expression + ";"
+            validate_complete_source_member({"implementation": body}, view, require_effect=False)
             if validate is not None:
-                validate(expr)
-        # The host still owns the signature and enforces a single expression.
-        # Compose the whole expression once rather than generating each
-        # receiver, operator and argument in a separate model turn.
-        # This backend authors one Java return statement, not the old
-        # operation-choice JSON. Preserve the authoritative user payloads.
-        scoped = [*(row for row in messages if row.get("role") != "system"),
-                  {"role": "user", "content": json.dumps({
-            "current_unit_purpose": purpose,
-            "declared_member_api": self.declarations,
-            "host_scoped_body_directive": "Return exactly one Java return statement with the requested typed value. Do not mutate state or dispatch events.",
-        }, ensure_ascii=False, default=str)}]
-        source = author_scoped_source_body(router, scoped, data_name=data_name + "_scoped_value",
-            frame=view, require_effect=False, source_validator=checked)
-        return _single_return(source)
+                validate(expression)
+            return lower_value(expression)
+
+        return _ask(router, scoped, name=data_name + "_expression",
+                    schema=closed_object_schema({"expression": token_budgeted_text()}),
+                    context={"purpose": purpose, "result_type": java_type,
+                             "parameter_scope": view["prefix"] + prelude, "declared_member_api": self.declarations,
+                             "instruction": "Supply only the Java expression for this value using the "
+                                            "given parameters and callable API. The host supplies all "
+                                            "declarations, control flow, return and write operations."},
+                    lower=lower)
 
     def predicate(self, router, messages, *, data_name, frame, rejected=None):
         from .host_callback_body import _validate_state, _same_compiled_member, validate_runtime_observation_predicate
@@ -206,11 +202,10 @@ class CallbackTypedBackend:
             _validate_state(source, frame)
             verify_callback_trigger_value_uses(behavior, frame.get("host_runtime_value_inputs") or (), source)
             return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
-        expr = self.value(router, messages, data_name=data_name + "_typed_condition",
+        return self.value(router, messages, data_name=data_name + "_typed_condition",
                           frame=frame, java_type="boolean", extra=extra,
                           purpose=str(behavior.get("trigger") or behavior.get("intent") or "Evaluate the original callback condition"),
-                          validate=lower)
-        return lower(expr)
+                          lower_value=lower)
 
     def effect(self, router, messages, *, data_name, frame, receipt, rejected=None):
         from .host_callback_body import _same_compiled_member

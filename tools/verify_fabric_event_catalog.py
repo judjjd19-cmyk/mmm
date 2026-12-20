@@ -136,9 +136,9 @@ class _CompilerProbeBodies:
         if role == "planner" and data_name.startswith("source_sampled_activation_"):
             return _probe_sampled_activation(messages, parameters)
         assert role == "coder"
-        if data_name.endswith("_typed_condition_scoped_value_body"):
-            assert set(parameters["properties"]) == {"implementation"}
-            return {"implementation": "return true;"}
+        if data_name.endswith("_typed_condition_expression_try_0"):
+            assert set(parameters["properties"]) == {"expression"}
+            return {"expression": "true"}
         if data_name.startswith("select_callback_result_"):
             return _probe_callback_result(messages, parameters, data_name)
         decision = _compiler_probe_decision(data_name, parameters)

@@ -39,6 +39,10 @@ def _bodies(*sources):
     return OperationRouter([{"implementation": source} for source in sources])
 
 
+def _expressions(*values):
+    return OperationRouter([{"expression": value} for value in values])
+
+
 def _last_payload(router, index=-1):
     return json.loads(router.calls[index][2][-1]["content"])
 
@@ -54,7 +58,7 @@ def test_expression_slot_cannot_contain_statements_or_hidden_members(bad):
 
 
 def test_predicate_return_and_effect_statement_delimiters_are_host_owned():
-    predicate = _bodies("return target.active;")
+    predicate = _expressions("target.active")
     assert "return target.active;" in scoped_callback(
         predicate, [], data_name="predicate", frame=frame("boolean"), predicate=True)
     router = _bodies('target.mutate(1, "a");')
@@ -113,8 +117,7 @@ def test_invalid_call_argument_is_corrected_with_rejected_payload_present():
 
 
 def test_predicate_cannot_mutate_canonical_state():
-    router = _bodies("return State.writeState_value(1) == null;",
-                     "return State.writeState_value(2) == null;")
+    router = _expressions("State.writeState_value(1) == null", "State.writeState_value(2) == null")
     with pytest.raises(ValueError, match="PREDICATE_STATE_WRITE"):
         scoped_callback(router, [], data_name="predicate", frame=frame("boolean"), predicate=True)
 
@@ -183,18 +186,18 @@ def test_event_callback_registry_cannot_be_invoked_by_condition():
 
 
 def test_event_registry_mistake_is_rejected_and_an_actual_condition_is_selected():
-    bad = "return example.UseItemCallback.EVENT.interact(player, level, hand) == PASS;"
-    router = _bodies(bad, "return target.active;")
+    bad = "example.UseItemCallback.EVENT.interact(player, level, hand) == PASS"
+    router = _expressions(bad, "target.active")
     result = scoped_callback(router, [], data_name="event_condition", frame=frame("boolean"),
                              predicate=True)
     assert "return target.active;" in result
     assert "EVENT" not in result
-    assert "CALLBACK_PREDICATE_EVENT_DISPATCH" in _last_payload(router)["diagnostic"]
+    assert "CALLBACK_PREDICATE_EVENT_DISPATCH" in _last_payload(router)["last_error"]
 
 
 def test_compiler_failed_predicate_cannot_be_reaccepted_unchanged():
     original = frame("boolean")["prefix"] + "return target.active;" + frame()["suffix"]
-    router = _bodies("return target.active;", "return target.ready;")
+    router = _expressions("target.active", "target.ready")
     revised = scoped_callback(
         router, [], data_name="repair_predicate", frame=frame("boolean"),
         predicate=True, rejected_compiler_member=original,
@@ -202,7 +205,7 @@ def test_compiler_failed_predicate_cannot_be_reaccepted_unchanged():
     )
     assert "target.ready" in revised
     assert revised != original
-    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in _last_payload(router)["diagnostic"]
+    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in _last_payload(router)["last_error"]
     assert "cannot find symbol" in json.dumps(router.calls[0][2])
     assert "target.active" in json.dumps(router.calls[0][2])
 
@@ -218,13 +221,13 @@ def test_compiler_failed_effect_cannot_be_reaccepted_unchanged():
 
 def test_compiler_rejected_predicate_with_whitespace_changes_is_still_rejected():
     old = frame("boolean")["prefix"] + "return target.active;" + frame()["suffix"]
-    router = _bodies("return target . active;", "return target.ready;")
+    router = _expressions("target . active", "target.ready")
     result = scoped_callback(router, [], data_name="repair_tokens", frame=frame("boolean"),
                              predicate=True, rejected_compiler_member=old,
                              compiler_diagnostic="Demo.java:1: error: cannot find symbol active")
     assert "target.ready" in result
     assert len(router.calls) == 2
-    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in _last_payload(router)["diagnostic"]
+    assert "CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED" in _last_payload(router)["last_error"]
 
 
 def _verified_messages():

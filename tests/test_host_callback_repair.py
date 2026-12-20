@@ -21,8 +21,8 @@ class RepairRouter:
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((data_name, messages))
-        if data_name.endswith("_scoped_value_body"):
-            return {"implementation": "return target.active;"}
+        if data_name.endswith("_expression_try_0"):
+            return {"expression": "target.active"}
         if data_name.endswith("_scoped_effect_body"):
             return {"implementation": "target.effects += 1;"}
         raise AssertionError(data_name)
