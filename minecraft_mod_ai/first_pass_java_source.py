@@ -1605,6 +1605,8 @@ def compose_first_pass_java(
                     source_inputs=planned_source_inputs,
                     original_requirement=task["requirement"],
                     recovery=(construction_context or {}).get("source_generation_recovery"))
+                from .source_table_binding import bind_table_fields
+                parts = bind_table_fields(parts, authored_atoms, planned_source_inputs)
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1930,14 +1932,8 @@ def compose_first_pass_java(
             frame["host_source_producer_owner"] = owner
             frame["host_presentation_recipient_units"] = producer_atom.get("presentation_recipients", [])
             owner_parts = next(parts for unit, parts in declarations if unit["name"] == owner)
-            frame["host_source_owner_fields"] = [
-                child["name"] for child in owner_parts["fields"] if child.get("static")]
-            frame["host_completed_owner_fields"] = [
-                child["source"] for child in owner_parts["fields"] if "source" in child]
-            frame["host_completed_owner_auxiliaries"] = [
-                child["source"] for child in owner_parts["methods"]
-                if child.get("host_source_auxiliary") and not child.get("host_source_sync_callback")
-                and "source" in child]
+            from .source_table_binding import install_owner_context
+            install_owner_context(frame, owner_parts)
             from .source_platform_member_units import source_sync_read_contracts
             scoped_reads = source_sync_read_contracts(
                 producer_atom["record"], producer_atom["record_ref"],

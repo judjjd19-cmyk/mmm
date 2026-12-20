@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from collections.abc import Mapping
 
+from .named_command_occurrence import named_command
 from .player_action_modality import assess_player_action_modality
 from .source_occurrence_integrity import occurrence_family
 from .source_occurrence_error import SourceHookUnavailable
@@ -56,6 +57,13 @@ def select_original_player_action(behavior: Mapping) -> dict | None:
     # into an invented button or server command.
     if occurrence_family(behavior):
         return None
+    if named_command(behavior):
+        from .named_command_occurrence import command_activation
+        return command_activation(behavior)
+    return _find_actor_clause(behavior)
+
+
+def _find_actor_clause(behavior):
     for field in ("trigger", "effects"):
         for clause in _clauses(str(behavior.get(field) or "")):
             for actor in _ACTOR.finditer(clause):
@@ -89,6 +97,17 @@ def select_original_player_action(behavior: Mapping) -> dict | None:
     return None
 
 
+def _action_inputs(router, behavior, evidence):
+    from .typed_action_authoring import author_action_metadata
+
+    record = {"trigger": str(behavior.get("trigger") or ""),
+              "server_action": str(behavior.get("intent") or ""),
+              "original_behavior": dict(behavior), "activation_evidence": evidence}
+    command = named_command(behavior)
+    return command[1] if command else author_action_metadata(
+        router, record, requested_prompt=str(behavior.get("source_quote") or ""))
+
+
 def author_host_owned_player_occurrence(router, behavior, *, symbols,
                                         package, mod_id, minecraft_version):
     """Emit the host's typed event; MiMo may define bounded INPUTS, not its owner."""
@@ -97,17 +116,12 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
         return None
     from .player_action_evidence import _behavior_hash
     from .source_owned_ui_event import plan_typed_ui_occurrence
-    from .typed_action_authoring import author_action_metadata
     from .source_owned_ui_event import _require_target
     _require_target(behavior, symbols, minecraft_version)
 
     evidence = {"schema": "mmm/player-action-evidence-v1",
                 "behavior_sha256": _behavior_hash(behavior), **selected}
-    record = {"trigger": str(behavior.get("trigger") or ""),
-              "server_action": str(behavior.get("intent") or ""),
-              "original_behavior": dict(behavior), "activation_evidence": evidence}
-    metadata = author_action_metadata(
-        router, record, requested_prompt=str(behavior.get("source_quote") or ""))
+    metadata = _action_inputs(router, behavior, evidence)
     return plan_typed_ui_occurrence(
         behavior=behavior, action_metadata=metadata, activation_evidence=evidence,
         package=package, mod_id=mod_id, minecraft_version=minecraft_version,

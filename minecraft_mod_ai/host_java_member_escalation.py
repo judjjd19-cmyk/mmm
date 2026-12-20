@@ -453,6 +453,37 @@ def _recover_local_auxiliary_field_call(source, error, frame, declarations):
     return (encoded[:start] + owner.encode("utf-8") + encoded[end:]).decode("utf-8")
 
 
+def _source_input_context(frame, prelude):
+    input_context = []
+    if prelude:
+        input_context.append({"role": "user", "content": json.dumps({
+            "fixed_source_input_locals": frame["host_source_input_bindings"],
+            "instruction": "Use these existing local variables. The host emits their declarations; do not declare them again.",
+        }, ensure_ascii=False)})
+    if layout := frame.get("host_table_binding"):
+        input_context.append({"role": "user", "content": json.dumps({
+            "destination": layout["field"], "table_type": layout["table_type"],
+            "row_type": layout["row_type"], "text_columns": layout["text"],
+            "instruction": (
+                "Build rows with the exact inner row type. Keep text in the parallel text table "
+                "when present. Preserve other spans. Publish the local table to the declared "
+                "destination. Do not invent replacement defaults for verified non-null readers."
+            ),
+        })})
+    return input_context
+
+
+def _bind_member_inputs(raw, frame, prelude):
+    if prelude or frame.get("host_table_binding"):
+        raw = _unwrap_exact_source_member(raw, frame)
+        body = raw["implementation"].removeprefix(prelude)
+        if frame.get("host_table_binding"):
+            from .source_table_binding import lower_table_body
+            body = lower_table_body(body, frame)
+        raw = {**raw, "implementation": prelude + body}
+    return raw
+
+
 def author_scoped_source_body(router, messages, *, data_name, frame, require_effect=True,
                               source_validator=None):
     """Author one real Java body inside an immutable host-owned source member.
@@ -511,12 +542,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     }
     from .source_consumer_inputs import verified_source_input_prelude
     prelude = verified_source_input_prelude(frame)
-    input_context = []
-    if prelude:
-        input_context.append({"role": "user", "content": json.dumps({
-            "fixed_source_input_locals": frame["host_source_input_bindings"],
-            "instruction": "Use these existing local variables. The host emits their declarations; do not declare them again.",
-        }, ensure_ascii=False)})
+    input_context = _source_input_context(frame, prelude)
     # The previous typed path projected the current owner and actual callable
     # prerequisites. Preserve that view instead of dumping every declaration
     # and unrelated retrieval hit into a 9B decoder.
@@ -550,10 +576,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                 return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
         # Materialize the exact upstream reader ABI in the host, rather than
         # asking the model to reproduce mandatory source declarations.
-        if prelude:
-            raw = _unwrap_exact_source_member(raw, frame)
-            body = raw["implementation"]
-            raw = {**raw, "implementation": body if body.startswith(prelude) else prelude + body}
+        raw = _bind_member_inputs(raw, frame, prelude)
         response = validate_complete_source_member(raw, frame, require_effect)
         source = frame["prefix"] + response["implementation"] + frame["suffix"]
         if source_validator is not None:

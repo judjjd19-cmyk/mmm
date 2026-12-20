@@ -206,3 +206,24 @@ def test_production_trade_uses_host_action_before_mimo_source_site_or_callback(t
     assert "registerBehavior" in source
     assert "applyBehavior" in source
     assert "matchesBehavior" in source
+
+
+def test_named_command_reaches_listener_without_an_existing_mixin(tmp_path, monkeypatch):
+    from minecraft_mod_ai.source_owned_ui_event import read_verified_typed_ui_events
+
+    router, behavior, spec, context, manifest = _fixture(tmp_path, monkeypatch)
+    behavior.update(trigger="Command invocation of command:open_plot with a valid plotId argument.",
+                    intent="Provide a player command for selecting a plot.", runtime_state_reads=[])
+    spec["bindings"]["construction_behaviors_json"] = json.dumps([behavior])
+    context["source_owned_work_graph"] = build_source_work_graph(
+        [behavior], producer_obligations=[], inspected_hooks=[])
+    source = compose_first_pass_java(router, spec, [], construction_context=context, behaviors=[behavior])
+    events = read_verified_typed_ui_events(project_root=tmp_path, symbols=context["symbols"],
+                                          behaviors=[behavior], package="example")
+    validate_registered_event_sources(source, [behavior], [], materialized_events=events)
+    assert events[0]["parameter_names"] == ["source", "plotId"]
+    assert "source, plotId" in source
+    assert not json.loads(manifest.read_text())["entrypoints"]["client"]
+    java = next(tmp_path.rglob("OccurrenceInitializer.java")).read_text()
+    assert 'literal("open_plot")' in java and 'argument("plotId"' in java
+    assert "getPlayerOrException()" in java and "submitEncoded" not in java
