@@ -97,3 +97,15 @@ def test_cold_start_does_not_ignore_pending_dependencies():
     assert select_first_native_feature([native], states) is None
     states["generate-prerequisite"] = "succeeded"
     assert select_first_native_feature([native], states) == "generate-native"
+
+
+def test_generation_dependency_graph_is_the_only_sibling_cancellation_scope():
+    from pathlib import Path
+
+    import minecraft_mod_ai.complete_orchestrator as runner
+
+    source = Path(runner.__file__).read_text()
+    assert 'page_scope.note_failure' not in source, (
+        "A content node's error must not stop unrelated registry pages."
+    )
+    assert 'ledger.raise_if_cancelled()' in source, "An explicit run cancellation must still be honored."

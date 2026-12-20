@@ -1,36 +1,11 @@
 """Bound model work across a complete source data tree, not just one answer."""
 from __future__ import annotations
 
-from contextvars import ContextVar
-from threading import Event
 from time import monotonic
 
 
 class SourceDataStopped(RuntimeError):
     """Terminal for this transaction. Never retry as a malformed model page."""
-
-
-_stopped = ContextVar("source_data_generation_stopped", default=None)
-
-
-class GenerationPageScope:
-    """Share a stop signal across workers of one scheduler invocation only."""
-
-    def __init__(self):
-        self.stop = Event()
-
-    def note_failure(self, recovery_record):
-        # Decoder retries have already been scheduled separately. The source
-        # recovery pass still needs to run approved dependency producers.
-        if recovery_record is None:
-            self.stop.set()
-
-    def run(self, function, *args):
-        token = _stopped.set(self.stop)
-        try:
-            return function(*args)
-        finally:
-            _stopped.reset(token)
 
 
 class SourceDataProgress:
@@ -56,9 +31,6 @@ class SourceDataProgress:
 
     def before_call(self, parent, pending, accepted):
         self.depth, self.pending, self.accepted = len(parent), pending, accepted
-        stop = _stopped.get()
-        if stop is not None and stop.is_set():
-            self._stop("terminal_generation_failure")
         if self.depth > self.max_depth:
             self._stop("container_depth")
         if monotonic() - self.start >= self.max_seconds:
