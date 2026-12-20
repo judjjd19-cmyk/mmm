@@ -1,6 +1,7 @@
 """Cardinality is independent of wording, numerals and total source length."""
 import pytest
 from jsonschema import Draft202012Validator
+from minecraft_mod_ai.model_output_atomicity_contract import effective_model_transport_schema
 from minecraft_mod_ai.source_cardinality_authority import (
     source_record_count_schema, validate_source_record_total,
 )
@@ -15,8 +16,15 @@ from minecraft_mod_ai.source_cardinality_authority import (
 def test_semantic_counts_are_not_capped_by_source_length(text, count):
     assert validate_source_record_total(text, count, existing_count=1) == count
     schema = source_record_count_schema()
-    assert "maxLength" not in schema
-    Draft202012Validator(schema).validate(str(count))
+    Draft202012Validator(schema).validate(count)
+    wire = effective_model_transport_schema(schema)
+    Draft202012Validator(wire).validate(str(count))
+
+
+def test_record_count_uses_the_integer_codec_instead_of_open_text():
+    wire = effective_model_transport_schema(source_record_count_schema())
+    assert "x-mmm-token-budgeted-text" not in wire
+    assert not Draft202012Validator(wire).is_valid("1234" * 1024)
 
 
 @pytest.mark.parametrize("count", [-1, True, 1.5, "5"])

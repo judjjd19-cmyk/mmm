@@ -150,3 +150,18 @@ def test_short_source_preserves_large_counts_without_extra_model_review(monkeypa
     assert design._batched_concern_additional_record_totals(
         request, initial, ["steps", "branches"]) == {"steps": 15, "branches": 60}
     assert len(calls) == 1
+
+
+def test_scoped_batch_only_selects_concerns_that_need_a_source_action():
+    class Router:
+        def generate_text(self, role, messages, *, response_schema, **kwargs):
+            assert response_schema["properties"] == {
+                "steps": {"type": "boolean"}, "branches": {"type": "boolean"}}
+            return json.dumps({"steps": True, "branches": False})
+
+    feature = {"statement": "Implement the action", "source_span": {"text": "Perform the action"}}
+    request = _request(model=Router(), section="algorithm", feature=feature)
+    initial = {name: ([{"value": name}], []) for name in ("steps", "branches")}
+    select = design._batched_concern_additional_record_totals
+    assert select(request, initial, ["steps", "branches"]) == {"steps": None, "branches": 0}
+    assert select(request, initial, ["steps"]) == {"steps": None}

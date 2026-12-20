@@ -1,21 +1,15 @@
 """Record cardinality is semantic, not a function of source text length.
 
-The model chooses a finite total. The caller pages that total, tracks accepted
-row identities, and applies its actual execution budget. Neither the length
+Exact counts use the same numeric transport as other planner integers.
+Source-scoped work progresses by uncovered obligations. Neither the length
 of the original request nor an unrelated number in it is a work ceiling.
 """
 from __future__ import annotations
 
-from .token_budgeted_text import token_budgeted_text
-
 
 def source_record_count_schema() -> dict:
-    # Decimal transport, with no fixed digit limit. The request token budget
-    # bounds the wire representation, not the feature's semantic cardinality.
-    return token_budgeted_text(
-        {"type": "string", "pattern": r"^(0|[1-9][0-9]*)$"},
-        allow_pattern=True,
-    )
+    """Use the shared integer codec for worksheets with exact page counts."""
+    return {"type": "integer", "minimum": 0}
 
 
 def validate_source_record_total(

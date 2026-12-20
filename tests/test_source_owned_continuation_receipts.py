@@ -48,8 +48,11 @@ def fake_transport(monkeypatch, count):
     return calls
 
 
-def test_logged_astronomical_count_cannot_schedule_unreviewed_rows(monkeypatch):
-    calls = fake_transport(monkeypatch, 100237684984584704)
+def test_scoped_feature_goes_directly_to_its_next_source_action(monkeypatch):
+    calls = fake_transport(monkeypatch, 0)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("A scoped feature must not ask for a count")
+    monkeypatch.setattr(design, "_generate_concern_additional_record_total", forbidden)
     request, pages = request_for()
     reviews = []
 
