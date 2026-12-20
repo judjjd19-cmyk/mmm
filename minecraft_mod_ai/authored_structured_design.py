@@ -485,14 +485,7 @@ def _generate_concern_additional_record_total(
     original_source_text: str | None = None,
     feature: Mapping[str, Any] | None = None,
 ) -> int:
-    """Freeze a finite semantic total after the first bounded transport page.
-
-    The previous 'while model says more' protocol had no termination proof:
-    a small model could keep requesting another 1..4 records forever while
-    never seeing older pages. One host-frozen total means all subsequent pages
-    are generated with deterministic row indices, with no dynamic loop count.
-    The decimal string avoids an artificial four-record ceiling.
-    """
+    """Freeze the page count for worksheets without an active feature scope."""
     from .fixed_template_generation import generate_fixed_template_value
     from .planning_section_dependencies import SECTION_DEPENDENCIES
     from .task_template_catalog import load_record_template
@@ -572,7 +565,6 @@ def _generate_concern_additional_record_total(
         enable_tools=False,
         description=f"Freeze finite source-owned cardinality for {section}.{concern}.",
     )
-    Draft202012Validator(schema).validate(answer)
     return validate_source_record_total(
         source_request, int(answer["additional_records"]),
         existing_count=len(first_rows))
@@ -1471,6 +1463,69 @@ def _review_request_gap(request, concern, accepted, rejected, remaining, base_co
     )
 
 
+def _worksheet_estimate(request, concern, accepted, state_symbols, base_context, additional_total_override):
+    # One semantic total is checkpointed along with the exact accepted
+    # first page so a restarted run does not change its remaining count.
+    total_stage = request.section + "::" + concern + "::additional-total"
+    total_inputs = {
+        "semantic_contract_revision": "source_gap_receipts_v17",
+        "prompt": request.prompt,
+        "completed": request.completed,
+        "first_rows": deepcopy(accepted),
+        "base_context": base_context,
+        "state_symbols": (
+            state_symbols.prompt_text()
+            if hasattr(state_symbols, "prompt_text")
+            else str(state_symbols) if state_symbols is not None else ""
+        ),
+    }
+    cached_total = (
+        request.checkpoint.load_request_design_stage(
+            request.feature, request.shared_state_variables,
+            total_stage, total_inputs,
+        )
+        if request.checkpoint is not None and request.feature is not None
+        else None
+    )
+    if additional_total_override is not None:
+        if type(additional_total_override) is not int or additional_total_override < 0:
+            raise ValueError("AUTHORED_STRUCTURED_BATCHED_TOTAL_INVALID")
+        # A subsequent semantic gap reviewer may prove the batched
+        # estimate was too large. Preserve that checked correction on
+        # restart rather than replaying its known duplicate page.
+        additional_total = (
+            min(additional_total_override, cached_total)
+            if type(cached_total) is int and cached_total >= 0
+            else additional_total_override
+        )
+    elif type(cached_total) is int and cached_total >= 0:
+        additional_total = cached_total
+    else:
+        if request.budget is not None:
+            request.budget.consume(
+                f"structured.{request.section}.continuation_total"
+            )
+        additional_total = _generate_concern_additional_record_total(
+            request.router, request.prompt,
+            section=request.section,
+            concern=concern,
+            completed=request.completed,
+            first_rows=accepted,
+            state_symbols=state_symbols,
+            section_context=base_context,
+            original_source_text=_feature_original_source_text(
+                request.feature
+            ),
+            feature=request.feature,
+        )
+        if request.checkpoint is not None and request.feature is not None:
+            request.checkpoint.save_request_design_stage(
+                request.feature, request.shared_state_variables,
+                total_stage, total_inputs, additional_total,
+            )
+    return additional_total, total_stage, total_inputs
+
+
 def _generate_concern_pages(
     request: _PlannerSectionRequest,
     concern: str,
@@ -1642,11 +1697,8 @@ def _generate_concern_pages(
     if initial_only:
         return authored_rows, results
     # The first fixed count is one transport page, not the semantic total.
-    # Continue on a zero-cardinality signal, with every page admitted to the
-    # complete host ledger. Do not send all prior rows back on every call:
-    # they are kept in canonical host state and individually deduplicated;
-    # model pages only receive the latest rows, absolute cursor and digest.
-    # The original full source request remains in every planner call.
+    # Continue from the source or a frozen page count. Each page joins the
+    # complete host ledger. Only send the latest rows for page construction:
     if fixed_count and (
         not request.fixed_state_trigger or concern not in {"updates", "transitions"}
     ):
@@ -1668,97 +1720,21 @@ def _generate_concern_pages(
             ledger_hash.update(identity.encode("utf-8"))
             ledger_hash.update(b"\\0")
         merged_pages = {index: deepcopy(value) for index, value in results}
-        # One semantic total is checkpointed along with the exact accepted
-        # first page so a restarted run does not change its remaining count.
-        total_stage = request.section + "::" + concern + "::additional-total"
-        total_inputs = {
-            "semantic_contract_revision": "source_gap_receipts_v17",
-            "prompt": request.prompt,
-            "completed": request.completed,
-            "first_rows": deepcopy(accepted),
-            "base_context": base_context,
-            "state_symbols": (
-                state_symbols.prompt_text()
-                if hasattr(state_symbols, "prompt_text")
-                else str(state_symbols) if state_symbols is not None else ""
-            ),
-        }
-        cached_total = (
-            request.checkpoint.load_request_design_stage(
-                request.feature, request.shared_state_variables,
-                total_stage, total_inputs,
-            )
-            if request.checkpoint is not None and request.feature is not None
-            else None
-        )
-        if additional_total_override is not None:
-            if type(additional_total_override) is not int or additional_total_override < 0:
-                raise ValueError("AUTHORED_STRUCTURED_BATCHED_TOTAL_INVALID")
-            # A subsequent semantic gap reviewer may prove the batched
-            # estimate was too large. Preserve that checked correction on
-            # restart rather than replaying its known duplicate page.
-            additional_total = (
-                min(additional_total_override, cached_total)
-                if type(cached_total) is int and cached_total >= 0
-                else additional_total_override
-            )
-        elif type(cached_total) is int and cached_total >= 0:
-            additional_total = cached_total
-        else:
-            if request.budget is not None:
-                request.budget.consume(
-                    f"structured.{request.section}.continuation_total"
-                )
-            additional_total = _generate_concern_additional_record_total(
-                request.router, request.prompt,
-                section=request.section,
-                concern=concern,
-                completed=request.completed,
-                first_rows=accepted,
-                state_symbols=state_symbols,
-                section_context=base_context,
-                original_source_text=_feature_original_source_text(
-                    request.feature
-                ),
-                feature=request.feature,
-            )
-            if request.checkpoint is not None and request.feature is not None:
-                request.checkpoint.save_request_design_stage(
-                    request.feature, request.shared_state_variables,
-                    total_stage, total_inputs, additional_total,
-                )
+        # A scoped operation already has a source-backed continuation cursor.
+        # Its next missing action is the work item. Do not predict a count
+        # before asking for that same action or replay an old numeric guess.
+        scoped = bool(_feature_scope_context(request.feature))
+        remaining = 0
+        if not scoped:
+            remaining, total_stage, total_inputs = _worksheet_estimate(
+                request, concern, accepted, state_symbols, base_context, additional_total_override)
         if request.section == "state_model" and concern == "updates":
             prior_transitions = len((base_context or {}).get("transitions", ()))
-            additional_total = max(
-                additional_total,
-                request.minimum_action_count
-                - prior_transitions - len(accepted),
-            )
-        # Count admission checks only the type and source presence, not a
-        # guessed semantic limit. Transport capacity applies to each page.
-        if additional_total_override is None:
-            from .source_cardinality_authority import validate_source_record_total
-            validate_source_record_total(
-                _feature_original_source_text(request.feature) or request.prompt,
-                additional_total, existing_count=len(accepted),
-            )
-        remaining = additional_total
-        # A model count is an estimate, not authority to schedule arbitrary
-        # work. Real source-owned features and oversized legacy estimates
-        # require a new source-supported missing-action receipt for EACH row.
-        # Never silently clamp a legitimate large source requirement.
-        reviewed = additional_total > 0 and (
-            bool(_feature_scope_context(request.feature))
-            or additional_total > _CONTINUATION_UNREVIEWED_WINDOW
-        )
+            remaining = max(remaining, request.minimum_action_count - prior_transitions - len(accepted))
+        reviewed = (scoped and (additional_total_override != 0 or remaining > 0)
+                    or remaining > _CONTINUATION_UNREVIEWED_WINDOW)
         reviewed_gaps: set[tuple[str, str]] = set()
         review_steps = 0
-        if reviewed:
-            print(
-                "AUTHORED_STRUCTURED_DESIGN_SOURCE_GAP_MODE: "
-                f"{request.section}.{concern} estimate={additional_total}",
-                flush=True,
-            )
         batch_capacity = 1 if reviewed else min(remaining, PLANNER_CONCERN_MAX_RECORDS)
         # First-page projections were proven at the initial count. Prove them
         # again at a common continuation count so all columns can merge by row.
@@ -2119,19 +2095,59 @@ def _ordered_bounded_planning_results(
 
 
 
+def _select_continuations(request, names, offset, evidence, decision):
+    from .fixed_template_generation import generate_fixed_template_value
+    scope_context = evidence.get("active_feature_scope")
+    schema = {
+        "type": "object",
+        "properties": {name: decision for name in names},
+        "required": names,
+        "additionalProperties": False,
+    }
+    stage = request.section + "::batched-continuation-v6:" + str(offset)
+    saved = (
+        request.checkpoint.load_request_design_stage(
+            request.feature, request.shared_state_variables, stage, evidence)
+        if request.checkpoint is not None and request.feature is not None
+        else None
+    )
+    if saved is not None and Draft202012Validator(schema).is_valid(saved):
+        return saved
+    if request.budget is not None:
+        request.budget.consume(
+            f"structured.{request.section}.continuation_count_batch")
+    selected = generate_fixed_template_value(
+        request.router, "planner", (
+            {"role": "system", "content": (
+                "Evaluate source coverage in this same call for each named concern. "
+                "Only distinct source-required records absent from the accepted "
+                "first page belong here. Ignore work under other concerns or features. "
+                + ("Return true only if a separate record is still needed within "
+                   "active_feature_scope. Otherwise return false."
+                   if scope_context else
+                   "Return the number of missing records for each concern, or zero if covered.")
+            )},
+            {"role": "user", "content": json.dumps(
+                evidence, ensure_ascii=False, sort_keys=True,
+                default=str)},
+        ),
+        response_schema=schema,
+        enable_tools=False,
+        description="Choose batched source-owned concern continuations.",
+    )
+    if request.checkpoint is not None and request.feature is not None:
+        request.checkpoint.save_request_design_stage(
+            request.feature, request.shared_state_variables, stage,
+            evidence, selected)
+    return selected
+
+
 def _batched_concern_additional_record_totals(
     request: _PlannerSectionRequest,
     initial: Mapping[str, tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]],
     order: Sequence[str],
-) -> dict[str, int]:
-    """One host-owned cardinality decision per small group of concerns.
-
-    Initial rows are already concrete and checkpointable. Independent counts
-    are grouped to avoid asking a 9B model the same 'any more?' question
-    dozens of times for a single feature. Every concern remains distinct and
-    later continuation uses its own source/identity validator.
-    """
-    from .fixed_template_generation import generate_fixed_template_value
+) -> dict[str, int | None]:
+    """Batch independent coverage decisions. None requests the next source action."""
     from .planning_section_dependencies import SECTION_DEPENDENCIES
     from .task_template_catalog import load_record_template
 
@@ -2147,10 +2163,12 @@ def _batched_concern_additional_record_totals(
     from .source_cardinality_authority import (
         source_record_count_schema, validate_source_record_total,
     )
-    totals: dict[str, int] = {}
-    # Three short independent counts fit the same small-model decoder budget
-    # without handing it a whole worksheet. No cardinality limit is imposed on
-    # the feature or on any concern by the transport batch size.
+    totals: dict[str, int | None] = {}
+    scope_context = _feature_scope_context(request.feature)
+    # A single active concern can go straight to the next source action.
+    if scope_context and len(active) == 1:
+        return {active[0]: None}
+    decision = {"type": "boolean"} if scope_context else source_record_count_schema()
     for offset in range(0, len(active), 3):
         names = active[offset:offset + 3]
         evidence = {
@@ -2167,74 +2185,15 @@ def _batched_concern_additional_record_totals(
                 "first_page_records": deepcopy(initial[name][0]),
             } for name in names],
         }
-        scope_context = _feature_scope_context(request.feature)
         if scope_context:
             evidence["active_feature_scope"] = scope_context
-        schema = {
-            "type": "object",
-            "properties": {
-                name: source_record_count_schema() for name in names
-            },
-            "required": names,
-            "additionalProperties": False,
-        }
-        stage = request.section + "::batched-additional-count-v5:" + str(offset)
-        saved = (
-            request.checkpoint.load_request_design_stage(
-                request.feature, request.shared_state_variables, stage, evidence)
-            if request.checkpoint is not None and request.feature is not None
-            else None
-        )
-        if (isinstance(saved, Mapping)
-                and set(saved) == set(names)
-                and all(type(saved.get(name)) is int and saved[name] >= 0
-                        for name in names)):
-            selected = dict(saved)
-        else:
-            if request.budget is not None:
-                request.budget.consume(
-                    f"structured.{request.section}.continuation_count_batch")
-            response = generate_fixed_template_value(
-                request.router, "planner", (
-                    {"role": "system", "content": (
-                        "For each independently named concern, count ONLY the "
-                        "distinct source-required records absent from its "
-                        "already accepted first page. A missing action for a "
-                        "different concern does not imply another record here. "
-                        "Evaluate source coverage in this same call. Return zero "
-                        "when the accepted records cover the concern or any "
-                        "remaining work belongs to a different concern. Count "
-                        "the distinct records needed to implement the source, "
-                        "not its words or the length of its text. Return one "
-                        "finite count per named concern; the host pages the "
-                        "chosen total and tracks row identities. Scope every count "
-                        "to active_feature_scope when present: another feature "
-                        "sharing the original source excerpt is not a missing "
-                        "record of this feature."
-                    )},
-                    {"role": "user", "content": json.dumps(
-                        evidence, ensure_ascii=False, sort_keys=True,
-                        default=str)},
-                ),
-                response_schema=schema,
-                enable_tools=False,
-                description="Choose batched source-owned concern continuations.",
-            )
-            Draft202012Validator(schema).validate(response)
-            selected = {name: int(response[name]) for name in names}
-            # Coverage and count are decided together. Do not spend another
-            # model call rechecking every positive estimate before authoring.
-            # Actual duplicate/no-progress pages still use the existing
-            # concern-specific reconciliation path.
-            if request.checkpoint is not None and request.feature is not None:
-                request.checkpoint.save_request_design_stage(
-                    request.feature, request.shared_state_variables, stage,
-                    evidence, selected)
-        for name in names:
-            validate_source_record_total(
-                source_request, selected[name],
-                existing_count=len(initial[name][0]))
-        totals.update(selected)
+        selected = _select_continuations(request, names, offset, evidence, decision)
+        for name, value in selected.items():
+            if scope_context:
+                totals[name] = None if value else 0
+            else:
+                totals[name] = validate_source_record_total(
+                    source_request, int(value), existing_count=len(initial[name][0]))
     return totals
 
 
