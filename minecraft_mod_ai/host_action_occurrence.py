@@ -19,21 +19,23 @@ from .source_occurrence_error import SourceHookUnavailable
 
 # This grammar admits a *stated actor and verb*, not a synthesized request.
 _ACTOR = re.compile(
-    r"(?<![a-z])(?:the\s+)?(?:player|user)\s+"
+    r"(?:(?:when|once)\s+)?(?:(?:the|a)\s+)?(?:player|user)\s+"
     r"(?:(?:explicitly|manually|actively|deliberately)\s+)*"
     r"(?:(?:can|may|must|will|should)\s+)?"
     r"(?P<verb>[a-z]+)\b", re.IGNORECASE,
 )
 _KOREAN_ACTOR = re.compile(r"(?:플레이어|사용자)(?:가|는)\s*[^.;!?\n]{1,180}")
 _KOREAN_MANUAL = re.compile(r"구매|거래|판매|선택|확인|요청|제작|건설|강화|설치|장착|교환|사용")
-_NON_ACTION = frozenset({
+_PLAYER_PREREQUISITE = frozenset({
     "has", "have", "had", "wants", "want", "needs", "need",
+    "owns", "own", "holds", "hold", "possesses", "possess",
+})
+_NON_ACTION = _PLAYER_PREREQUISITE | frozenset({
     "is", "are", "was", "were", "can", "could", "should", "must",
     "does", "do", "did", "gets", "get", "receives", "receive",
     "reaches", "reach", "arrives", "arrive", "enters", "enter",
     "travels", "travel", "dies", "die", "takes", "take",
     "falls", "fall", "suffers", "suffer", "spawns", "spawn",
-    "owns", "own", "holds", "hold", "possesses", "possess",
     "accumulates", "accumulate", "becomes", "become",
 })
 _NO_MANUAL = re.compile(
@@ -42,59 +44,52 @@ _NO_MANUAL = re.compile(
 )
 
 
-def _clauses(text):
-    return (item.strip() for item in re.split(r"[.;!?\n]+", text) if item.strip())
+def _actor_request(behavior, field, clause):
+    actor = _ACTOR.match(clause)
+    if actor:
+        if actor["verb"].casefold() in _NON_ACTION:
+            return None
+    elif not (_KOREAN_ACTOR.match(clause) and _KOREAN_MANUAL.search(clause)
+              and not _NO_MANUAL.search(clause)):
+        return None
+    if len(clause) > 512:
+        return None
+    try:
+        scope = assess_player_action_modality(behavior, clause)
+    except SourceHookUnavailable:
+        return None
+    return {"request_field": field, "request_quote": clause, "activation_scope": scope}
+
+
+def _first_clause(behavior, field):
+    return re.split(r"[;!?\n]|\.(?=\s|$)", str(behavior.get(field) or ""), maxsplit=1)[0].strip()
 
 
 def select_original_player_action(behavior: Mapping) -> dict | None:
-    """Identify an actual player command, not a model-invented UI trigger.
+    """Only a player-led trigger can introduce a new manual dispatcher.
 
-    The selection binds to the exact original field/substring, which is
-    revalidated by the existing activation-scope verifier at materialization.
-    Any explicit source site/event binding takes precedence elsewhere.
+    Older plans put a player's prerequisite in trigger and the corresponding
+    action in effects. An effect cannot change the initiating actor.
     """
-    # Never turn a physical Minecraft callback (mining, damage, death, etc.)
-    # into an invented button or server command.
-    if occurrence_family(behavior):
+    return None if occurrence_family(behavior) else _manual_request(behavior)
+
+
+def _manual_request(behavior):
+    if behavior.get("event_binding") or behavior.get("source_site_ref"):
         return None
     if named_command(behavior):
         from .named_command_occurrence import command_activation
         return command_activation(behavior)
-    return _find_actor_clause(behavior)
+    trigger = _first_clause(behavior, "trigger")
+    actor = _ACTOR.match(trigger)
+    if actor and actor["verb"].casefold() in _PLAYER_PREREQUISITE:
+        return _actor_request(behavior, "effects", _first_clause(behavior, "effects"))
+    return _actor_request(behavior, "trigger", trigger)
 
 
-def _find_actor_clause(behavior):
-    for field in ("trigger", "effects"):
-        for clause in _clauses(str(behavior.get(field) or "")):
-            for actor in _ACTOR.finditer(clause):
-                verb = actor["verb"].casefold()
-                if verb in _NON_ACTION:
-                    continue
-                original = clause[actor.start():].strip()
-                # Directly bind a short original action clause, never compose
-                # a new sentence, even if the user's request is in Korean.
-                if len(original) > 512:
-                    continue
-                try:
-                    scope = assess_player_action_modality(behavior, original)
-                except SourceHookUnavailable:
-                    continue
-                return {"request_field": field, "request_quote": original,
-                        "activation_scope": scope}
-            # Korean requires the original explicit action marker; unbound
-            # nouns/prerequisites are not silently converted into commands.
-            for actor in _KOREAN_ACTOR.finditer(clause):
-                original = actor.group().strip()
-                if (len(original) > 512 or _NO_MANUAL.search(original)
-                        or not _KOREAN_MANUAL.search(original)):
-                    continue
-                try:
-                    scope = assess_player_action_modality(behavior, original)
-                except SourceHookUnavailable:
-                    continue
-                return {"request_field": field, "request_quote": original,
-                        "activation_scope": scope}
-    return None
+def activation_family(behavior):
+    """One routing decision for native events, manual input and unbound observations."""
+    return occurrence_family(behavior) or ("manual" if _manual_request(behavior) else None)
 
 
 def _action_inputs(router, behavior, evidence):
@@ -114,10 +109,14 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
     selected = select_original_player_action(behavior)
     if selected is None:
         return None
-    from .player_action_evidence import _behavior_hash
-    from .source_owned_ui_event import plan_typed_ui_occurrence
     from .source_owned_ui_event import _require_target
     _require_target(behavior, symbols, minecraft_version)
+    return _render_action(router, behavior, selected, symbols, package, mod_id, minecraft_version)
+
+
+def _render_action(router, behavior, selected, symbols, package, mod_id, minecraft_version):
+    from .player_action_evidence import _behavior_hash
+    from .source_owned_ui_event import plan_typed_ui_occurrence
 
     evidence = {"schema": "mmm/player-action-evidence-v1",
                 "behavior_sha256": _behavior_hash(behavior), **selected}
@@ -132,13 +131,9 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
 def author_project_player_occurrence(router, behavior, *, project_root,
                                      symbols, package, minecraft_version, side):
     """Reuse or create an original manual action when native sources are unavailable."""
-    if str(side).upper() == "CLIENT":
+    selected = _project_request(behavior, symbols, project_root, minecraft_version, side)
+    if selected is None:
         return None
-    if not project_root or (select_original_player_action(behavior) is None
-                            and not (Path(project_root) / ".mmm/typed-ui-producers").is_dir()):
-        return None
-    import json
-
     manifest = Path(project_root) / "src/main/resources/fabric.mod.json"
     if not manifest.is_file():
         raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_REQUIRED")
@@ -151,12 +146,7 @@ def author_project_player_occurrence(router, behavior, *, project_root,
         package=package, mod_id=metadata["id"], minecraft_version=minecraft_version)
     if existing is not None:
         return existing
-    if select_original_player_action(behavior) is None:
-        return None
-    return author_host_owned_player_occurrence(
-        router, behavior, symbols=symbols, package=package,
-        mod_id=metadata["id"], minecraft_version=minecraft_version,
-    )
+    return _render_action(router, behavior, selected, symbols, package, metadata["id"], minecraft_version)
 
 
 def daily_request(row, bindings, side):
@@ -174,28 +164,29 @@ def has_host_occurrence(behavior, *, symbols, context, bindings, side):
         behavior, symbols=symbols, context=context, bindings=bindings, side=side)
 
 
-def has_host_manual_occurrence(behavior, *, symbols, context, bindings, side):
-    """Only an original, unpinned manual action on the checked UI ABI qualifies."""
-    if side == "CLIENT" or behavior.get("event_binding"):
-        return False
-    if select_original_player_action(behavior) is None:
-        return False
+def _project_request(behavior, symbols, project_root, minecraft_version, side):
+    if not project_root or str(side).upper() == "CLIENT":
+        return None
+    selected = select_original_player_action(behavior)
+    if selected is None:
+        return None
     from .source_owned_ui_event import _require_target
-    version = (context or {}).get("target", {}).get("minecraft_version") or bindings.get("minecraft_version")
     try:
-        _require_target(behavior, symbols, version)
+        _require_target(behavior, symbols, minecraft_version)
     except SourceHookUnavailable:
-        return False
-    return bool((context or {}).get("project_root"))
+        return None
+    return selected
 
 
-def _project_manual_occurrence(router, behavior, *, context, symbols, package, bindings, side):
+def _project_target(context, bindings):
     context = context or {}
-    return author_project_player_occurrence(
-        router, behavior, project_root=context.get("project_root"), symbols=symbols,
-        package=package, minecraft_version=context.get("target", {}).get("minecraft_version")
-        or bindings.get("minecraft_version"), side=side,
-    )
+    return (context.get("project_root"),
+            context.get("target", {}).get("minecraft_version") or bindings.get("minecraft_version"))
+
+
+def has_host_manual_occurrence(behavior, *, symbols, context, bindings, side):
+    root, version = _project_target(context, bindings)
+    return _project_request(behavior, symbols, root, version, side) is not None
 
 
 def _require_site_contract(behavior, source_ref, symbols, contract_check):
@@ -237,23 +228,14 @@ def resolve_unbound_source_occurrence(router, behavior, *, source_ref, context,
     from .player_day_cadence import verified_tick
     if daily_request(behavior, bindings, side):
         return verified_tick(symbols, contract_check, behavior["behavior_id"])
-    args = {"context": context, "symbols": symbols, "package": package,
-            "bindings": bindings, "side": side}
-    if has_host_manual_occurrence(behavior, symbols=symbols, context=context,
-                                  bindings=bindings, side=side):
-        produced = _admit_manual_occurrence(_project_manual_occurrence(router, behavior, **args), contract_check)
-        if produced is not None:
-            return None, False, produced
+    root, version = _project_target(context, bindings)
+    produced = author_project_player_occurrence(
+        router, behavior, project_root=root, symbols=symbols, package=package,
+        minecraft_version=version, side=side)
+    if _admit_manual_occurrence(produced, contract_check) is not None:
+        return None, False, produced
     sampled = choose_verified_sampled_tick_site(router, behavior, symbols, side=side, contract_check=contract_check)
     if sampled:
         return sampled, True, None
-    try:
-        return choose_verified_source_site(router, behavior, symbols, side=side,
-                                           contract_check=contract_check), False, None
-    except SourceHookUnavailable:
-        if occurrence_family(behavior) is not None:
-            raise
-        produced = _admit_manual_occurrence(_project_manual_occurrence(router, behavior, **args), contract_check)
-        if produced is not None:
-            return None, False, produced
-        raise
+    return choose_verified_source_site(router, behavior, symbols, side=side,
+                                       contract_check=contract_check), False, None

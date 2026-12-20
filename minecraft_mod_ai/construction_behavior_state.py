@@ -30,6 +30,7 @@ from .typed_host_generation_contract import (
 from .typed_platform_ir import validate_platform_modules
 
 
+from .native_inventory_views import SLOT_FIELDS
 from .scoped_behavior_identity import (
     allocate_scalar_symbol, canonical_targets, conflicting_fields,
     field_parts as _identifier_parts, logical_field_name,
@@ -65,6 +66,15 @@ def _canonical_targets(reference, variables):
 _BINDING_KINDS = frozenset({"canonical_state", "new_scalar_state", "world_state", "registry_collection"})
 
 
+_COMMON_ENTITY_FIELDS = frozenset({
+    ("health",), ("current", "health"), ("max", "health"),
+    ("hunger",), ("durability",), ("armor", "durability"),
+    ("weapon", "damage"), ("damage",), ("position",),
+    ("inventory",), ("alive",), ("game", "mode"),
+})
+_ENTITY_FIELDS = {"player": _COMMON_ENTITY_FIELDS | SLOT_FIELDS}
+
+
 def _native_scoped_field(owner, field):
     """Recognize actual native fields, not arbitrary words inside a mod field.
 
@@ -86,12 +96,7 @@ def _native_scoped_field(owner, field):
             ("current", "world"), ("active", "world"),
         } or (owner == "game" and parts == ("mode",))
     if owner in {"player", "entity", "mob", "living", "alien"}:
-        return parts in {
-            ("health",), ("current", "health"), ("max", "health"),
-            ("hunger",), ("durability",), ("armor", "durability"),
-            ("weapon", "damage"), ("damage",), ("position",),
-            ("inventory",), ("alive",), ("game", "mode"),
-        }
+        return parts in _ENTITY_FIELDS.get(owner, _COMMON_ENTITY_FIELDS)
     if owner in {"item", "stack", "weapon", "armor"}:
         return parts in {("durability",), ("damage",), ("count",)}
     if owner == "block":

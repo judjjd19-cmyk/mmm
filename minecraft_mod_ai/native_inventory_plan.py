@@ -11,8 +11,7 @@ from .native_inventory_views import (
     materialized_writes,
 )
 from .placed_instance_plan import _digest, _source
-from .host_action_occurrence import select_original_player_action
-from .source_occurrence_integrity import occurrence_family
+from .host_action_occurrence import activation_family
 from .source_behavior_presentation import presentation_behavior_ids
 
 _inventory_write_port = inventory_write_port
@@ -32,8 +31,8 @@ def _candidates(plan):
     return {r["behavior_id"]: r for r in scope.get("behavior_requirements", ())
             if r.get("source_status", "grounded") == "grounded"
             and r["behavior_id"] not in client
-            and (r["behavior_id"] in ui or select_original_player_action(r) is not None
-                 or occurrence_family(r) in {"block_use", "block_attack", "item_use", "block_break"})}
+            and (r["behavior_id"] in ui or activation_family(r) in {
+                "manual", "block_use", "block_attack", "item_use", "block_break"})}
 
 
 def _slot_selection(scope, bid, operations):
@@ -256,6 +255,7 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
                             for c in state_contracts):
         raise ValueError("NATIVE_INVENTORY_TRANSACTION_NOT_MATERIALIZED")
     rows = {r["behavior_id"]: r for r in behaviors}
+    runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
     result = {}
     for bid, receipt in data.items():
         _validate_ops(receipt["operations"])
@@ -282,7 +282,6 @@ def resolve_inventory_bindings(bindings, behaviors, state_contracts):
         # backend. Dedicated reversible participants are required first.
         # Native inventory aliases are the same platform-owned collection,
         # not a new unmaterialized state writer.
-        runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
         result[bid] = {**receipt, "state_owner": model,
                        **materialized_writes(row, runtime_bindings, effects, receipt["operations"]),
                        **({"player_effects": effects} if effects else {})}

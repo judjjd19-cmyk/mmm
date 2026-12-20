@@ -19,8 +19,9 @@ from .clock_owned_state import CONSTANTS, LEVEL, SERVER, _read_member
 # This grammar only admits an explicit recurring time boundary, not a date
 # mentioned in a condition, duration, transition, cooldown or negative clause.
 _DAILY = re.compile(
-    r"^(?:(?:on|at)\s+)?(?:(?:each|every)\s+(?:in[- ]game|game|world)\s+day"
-    r"(?:\s+(?:cycle|boundary|tick|transition))?|once\s+per\s+(?:in[- ]game|game|world)\s+day"
+    r"^(?:(?:on|at)\s+)?(?:(?:each|every|once\s+per)\s+(?:eligible\s+)?"
+    r"(?:(?:in[- ]game|game|world)\s+day(?:[ -]+(?:cycle|boundary|tick|transition))?"
+    r"|day[ -]+(?:boundary|transition))"
     r"|(?:each\s+)?daily\s+(?:tick|boundary|cycle|transition))\b",
     re.I,
 )

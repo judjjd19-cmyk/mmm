@@ -4,25 +4,24 @@ from __future__ import annotations
 import re
 
 INVENTORY_WRITE_NAMES = frozenset({"player.inventory", "player_inventory"})
-SNAPSHOTS = frozenset({"player_inventory_snapshot", "player.inventory_snapshot"})
+
+# A whole-inventory view has the same physical owner for reads and writes.
+SLOT_FIELDS = frozenset(("inventory", *suffix) for suffix in (
+    ("items",), ("slots",), ("stacks",), ("item", "stacks"),
+    ("contents",), ("snapshot",), ("stack", "contents"), ("item", "stack", "contents"),
+))
 
 
 def inventory_write_port(name, runtime_bindings):
-    """Normalize only a source-bound native player stack-collection alias.
-
-    A vague inventory-related field (capacity, permissions, equipment, other
-    entity inventory, etc.) is not an inventory transfer participant.
-    The transaction receipt and independently bound native observation must
-    both exist before this alias can borrow the physical inventory owner.
-    """
+    """Resolve physical identity once for transaction planning and observation."""
     if name in INVENTORY_WRITE_NAMES:
         return "player.inventory"
     if not _native_observation(name, runtime_bindings):
         return name
-    if name in SNAPSHOTS or re.fullmatch(
-            r"player(?:'s)?\s+inventory\s+(?:item\s+)?stack\s+contents"
-            r"(?:\s*\(native observation of [^()\r\n]+\))?",
-            name, re.I):
+    from .scoped_behavior_identity import field_parts
+    label = re.sub(r"\s*\(native observation of [^()\r\n]+\)$", "", name, flags=re.I)
+    parts = field_parts(label.replace("'s ", " "))
+    if parts[:1] == ("player",) and parts[1:] in SLOT_FIELDS:
         return "player.inventory"
     return name
 
@@ -49,22 +48,26 @@ def _consumed_collection(row, name, bindings):
                for clause in clauses)
 
 
-def _owned_write(row, bindings, name, reads, allow_consumed):
-    if inventory_write_port(name, bindings) == "player.inventory":
-        return name not in SNAPSHOTS or name in reads
-    return allow_consumed and name in reads and _consumed_collection(row, name, bindings)
+def _ports(row, key):
+    return frozenset(row.get(key) or ())
 
 
 def inventory_writes(row, bindings, *, allow_consumed=True):
-    """Only a bound read/modify/write view may represent a snapshot update."""
-    reads = set(row.get("runtime_state_reads") or ())
-    return frozenset(name for name in row.get("runtime_state_writes") or ()
-                     if _owned_write(row, bindings, name, reads, allow_consumed))
+    """Resolve full collection views without reparsing the authored effect.
+
+    Filtered product collections still need their own operand evidence.
+    """
+    reads = _ports(row, "runtime_state_reads")
+    writes = _ports(row, "runtime_state_writes")
+    aliases = (writes & reads) - INVENTORY_WRITE_NAMES
+    return (writes & INVENTORY_WRITE_NAMES) | {
+        name for name in aliases if inventory_write_port(name, bindings) == "player.inventory"
+        or (allow_consumed and _consumed_collection(row, name, bindings))}
 
 
 def materialized_writes(row, bindings, effects, operations):
     inventory = inventory_writes(row, bindings, allow_consumed="consume_inventory" in operations)
-    writes = set(row.get("runtime_state_writes") or ()) - inventory
+    writes = _ports(row, "runtime_state_writes") - inventory
     if effects and "block.state" in writes:
         raise ValueError("NATIVE_CONVERSION_WORLD_PLAYER_PARTICIPANT_REQUIRED: " + row["behavior_id"])
     owned = set(effects["write_owners"]) if effects else set()
@@ -78,12 +81,11 @@ def materialized_writes(row, bindings, effects, operations):
 
 
 def can_read_slots(behavior, name, binding, contents):
-    if name in SNAPSHOTS or name in INVENTORY_WRITE_NAMES:
-        return (name in behavior.get("runtime_state_reads", ())
-                and inventory_write_port(name, {name: binding}) == "player.inventory")
-    if name in (behavior.get("runtime_state_writes") or ()):
-        return name in inventory_writes(behavior, {name: binding})
-    return contents
+    reads = _ports(behavior, "runtime_state_reads")
+    if name in _ports(behavior, "runtime_state_writes"):
+        return name in reads and name in inventory_writes(behavior, {name: binding})
+    return contents or (name in reads
+                        and inventory_write_port(name, {name: binding}) == "player.inventory")
 
 
 def physical_inventory_paths(name, bindings, paths):

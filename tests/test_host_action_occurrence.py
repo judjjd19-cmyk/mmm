@@ -66,6 +66,8 @@ def test_original_trade_compiles_an_occurrence_without_asking_mimo_to_decide_eve
 
 
 @pytest.mark.parametrize("trigger,effects", [
+    ("Server evaluates each instance", "Progress advances without any player interaction"),
+    ("At each interval", "Player receives the result. Player selects a reward."),
     ("Player reaches a new planet", "The server records the arrival"),
     ("Player takes damage", "The server subtracts health"),
     ("Player dies", "Drops are recorded automatically"),

@@ -27,6 +27,7 @@ def test_only_positive_independent_day_obligation():
     behavior = row()
     assert daily_evidence(behavior)["quote"] == "On each in-game day cycle"
     assert daily_mode(behavior, event()) == "host_instance_daily_attempt"
+    assert daily_evidence({**behavior, "trigger": "On each eligible day-transition server tick"})["field"] == "trigger"
     for text in ("When an in-game day changes while a switch is pressed",
                  "Do not repeat within each in-game day",
                  "If the device is older than one in-game day", "On each real-world day"):

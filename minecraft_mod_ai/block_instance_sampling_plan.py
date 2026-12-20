@@ -49,9 +49,8 @@ def _eligible_behaviors(plan):
     # The block-scoped data port, not a gameplay theme, requires an instance.
     # Preserve pinned and native occurrences. New unbound observations must
     # select a complete exact set using the closed semantic choice below.
-    from .source_occurrence_integrity import occurrence_family
     from .source_behavior_presentation import presentation_behavior_ids
-    from .host_action_occurrence import select_original_player_action
+    from .host_action_occurrence import activation_family
     receipts = {r.get("behavior_id"): r for r in
                 plan.request_scope.get("source_ui_behavior_plan", {}).values()}
     client = presentation_behavior_ids(plan.request_scope)
@@ -61,8 +60,7 @@ def _eligible_behaviors(plan):
             and row["behavior_id"] not in client
             and names.intersection((*row.get("state_reads", ()), *row.get("state_writes", ())))
             and (receipts.get(row["behavior_id"], {}).get("occurrence", {}).get("family") == "sampled_world_clock"
-                 or (row["behavior_id"] not in receipts and occurrence_family(row) is None
-                     and select_original_player_action(row) is None))}
+                 or (row["behavior_id"] not in receipts and activation_family(row) is None))}
 
 def _owned_blocks(row, catalogue):
     return {key: item for key, item in catalogue.items()
@@ -110,16 +108,13 @@ def receipt_matches(row, receipt):
                        else _receipt(row, receipt["block"]))
 
 
-def extend_sampling_read_edges(original, updated, receipt):
-    """Retain physical ownership when adding approved reads on that owner."""
-    if not receipt_matches(original, receipt):
-        raise ValueError("BLOCK_INSTANCE_SAMPLING_BEHAVIOR_DRIFT")
-    if (any(original.get(k) != updated.get(k)
-            for k in (set(original) | set(updated)) - {"state_reads"})
-            or not set(original.get("state_reads", ())) <= set(updated.get("state_reads", ()))):
-        raise ValueError("BLOCK_INSTANCE_SAMPLING_READ_EXTENSION_INVALID")
-    return (_group_receipt(updated, receipt_blocks(receipt)) if "blocks" in receipt
-            else _receipt(updated, receipt["block"]))
+def bind_sampled_access(row, receipt, reads, writes):
+    """Extend the checked row in place without replacing its physical owner."""
+    for key, names in (("state_reads", reads), ("state_writes", writes)):
+        if names:
+            row[key] = list(dict.fromkeys([*row.get(key, ()), *names]))
+    return (_group_receipt(row, receipt_blocks(receipt)) if "blocks" in receipt
+            else _receipt(row, receipt["block"]))
 
 
 def _choose_group(router, row, candidates, *, delegated=None):

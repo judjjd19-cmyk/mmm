@@ -1,6 +1,6 @@
 """Close physical state ownership across all consumers of one placed-instance family.
 
-Planning supplies only bounded roles, coordinate relations and read edges. The
+Planning supplies bounded roles, coordinate relations and local access edges. The
 host verifies the complete field/consumer closure and derives storage from the
 existing sampled owner receipt. There are no feature names or prompt templates.
 """
@@ -64,6 +64,14 @@ def _typed_worksheet_mentions(value, names):
     return False
 
 
+def _family_fields(rows, candidates, block_fields):
+    """Shared inputs stay in their existing store. Shared writes require one owner."""
+    required = set().union(*(_state_names(r) for r in candidates)) & block_fields
+    external = set().union(*(_state_names(r) for r in rows if r not in candidates))
+    written = {name for row in rows for name in row.get("state_writes", ())}
+    return set() if required & external & written else required - external
+
+
 def _groups(plan):
     selected = checked_sampling_plan(plan)
     if not selected:
@@ -86,10 +94,8 @@ def _groups(plan):
         blocks, sampled = next(iter(families.items()))
         candidates = [r for r in rows if r.get("requirement_id") == rid
                       and r.get("source_status", "grounded") == "grounded"]
-        required = set().union(*(_state_names(r) for r in candidates)) & block_fields
+        required = _family_fields(rows, candidates, block_fields)
         if not required:
-            continue
-        if any(_state_names(r) & required for r in rows if r not in candidates):
             continue
         if required & used:
             raise ValueError("PLACED_STATE_MULTIPLE_OWNER_FAMILIES")
@@ -149,36 +155,43 @@ def _validate_decision(row, group, decision, plan):
         raise ValueError("PLACED_STATE_OCCURRENCE_MODE_INVALID")
 
 
+def _sampled_access(router, plan, group, row):
+    """Complete access to fields introduced after the original access catalog."""
+    from .model_finite_selection import membership_schema, selected_members
+    fields = set(group["fields"])
+    ports = {"reads": sorted(fields - set(row.get("state_reads", ())))}
+    catalog = plan.request_scope.get("approved_state_access_contract")
+    if catalog and "variables" in catalog:
+        known = {v["name"] for v in catalog["variables"]}
+        ports["writes"] = sorted(fields - known - set(row.get("state_writes", ())))
+    properties = {key: membership_schema(names) for key, names in ports.items() if names}
+    decision = {"mode": "update", "position": "callback_block", "reads": []}
+    if properties:
+        answer = router.generate_structured_data("planner", [
+            {"role": "system", "content": (
+                "Complete the approved recurring operation on this same instance. "
+                "Select reads for guards and computations, including the old value of "
+                "relative updates. Write ports are fields unavailable in the original "
+                "catalog. Select only mutations explicitly required by this operation's "
+                "effects. Never copy a sibling's writes or invent new effects.")},
+            {"role": "user", "content": json.dumps({
+                "behavior": row, "fields": group["declarations"],
+                "same_instance_lifecycle": group["rows"]}, ensure_ascii=False)}],
+            data_name="select_placed_sampled_reads_" + row["behavior_id"],
+            parameters={"type": "object", "properties": properties,
+                        "required": list(properties), "additionalProperties": False})
+        for key in properties:
+            decision[key] = selected_members(ports[key], answer[key])
+    return decision
+
+
 def _choose(router, plan, group, row):
     modes = _eligible(row, group, plan)
     if modes == ("after_remove",):
         return {"mode": "after_remove", "position": "callback_block",
                 "reads": sorted(set(group["fields"]) - set(row.get("state_reads", ())))}
     if row["behavior_id"] in group["sampled"]:
-        # The selected physical owner is already fixed. Complete the
-        # read ABI before the callback body is authored: growth/processing
-        # may need sibling state that the provisional writer never listed.
-        from .model_finite_selection import membership_schema, selected_members
-        fields = sorted(set(group["fields"]) - set(row.get("state_reads", ())))
-        if not fields:
-            return {"mode": "update", "position": "callback_block", "reads": []}
-        schema = {"type": "object", "properties": {"reads": membership_schema(fields)},
-                  "required": ["reads"], "additionalProperties": False}
-        answer = router.generate_structured_data("planner", [
-            {"role": "system", "content": (
-                "The physical instance and recurring occurrence are already approved. "
-                "Select every additional field of THIS SAME placed instance that "
-                "must be read to evaluate its original guards or compute its next value. "
-                "A relative update needs its old value. Include a field only when the "
-                "source operation needs it; do not select unrelated fields. "
-                "No additional write, occurrence, type or owner can be created.")},
-            {"role": "user", "content": json.dumps({
-                "behavior": row, "fields": group["declarations"],
-                "same_instance_lifecycle": group["rows"]}, ensure_ascii=False)}],
-            data_name="select_placed_sampled_reads_" + row["behavior_id"], parameters=schema)
-        Draft202012Validator(schema).validate(answer)
-        return {"mode": "update", "position": "callback_block",
-                "reads": selected_members(fields, answer["reads"])}
+        return _sampled_access(router, plan, group, row)
     if not modes:
         if _state_names(row) & set(group["fields"]):
             raise ValueError("PLACED_STATE_CONSUMER_SOURCE_REQUIRED: " + row["behavior_id"])
@@ -221,7 +234,6 @@ def _choose(router, plan, group, row):
     mode = answer["mode"]
     answer = {"mode": mode, "position": answer.get("position", "callback_block"),
               "reads": selected_members(fields, answer["reads"]) if mode != "outside" else []}
-    _validate_decision(row, group, answer, plan)
     return answer
 
 
@@ -311,20 +323,18 @@ def bind_placed_instance_state(router, plan):
     scope = deepcopy(plan.request_scope)
     receipts = deepcopy(previous)
     rows = {r["behavior_id"]: r for r in scope["behavior_requirements"]}
-    from .block_instance_sampling_plan import KEY as SAMPLING_KEY, extend_sampling_read_edges
+    from .block_instance_sampling_plan import KEY as SAMPLING_KEY, bind_sampled_access
     for group in groups:
         decisions = {}
         for row in group["rows"]:
             decision = _choose(router, plan, group, row)
-            _validate_decision(row, group, decision, plan)
             target = rows[row["behavior_id"]]
-            if decision["reads"]:
-                before = deepcopy(target)
+            if row["behavior_id"] in group["sampled"]:
+                sampled = scope[SAMPLING_KEY]
+                sampled[row["behavior_id"]] = bind_sampled_access(
+                    target, sampled[row["behavior_id"]], decision["reads"], decision.pop("writes", []))
+            elif decision["reads"]:
                 target["state_reads"] = list(dict.fromkeys([*target.get("state_reads", ()), *decision["reads"]]))
-                if row["behavior_id"] in group["sampled"]:
-                    sampled = scope[SAMPLING_KEY]
-                    sampled[row["behavior_id"]] = extend_sampling_read_edges(
-                        before, target, sampled[row["behavior_id"]])
             if decision["mode"] in {"create", "remove"}:
                 # Perform the checked physical mutation before any other
                 # declared native effect (e.g. input/output item transfer).
