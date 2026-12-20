@@ -178,11 +178,44 @@ def _label_identity(label):
     return " ".join(re.split(r"[\s_-]+", label.casefold().strip()))
 
 
+def _parallel_transactions(row, parts, intent):
+    """Pair independent native alternatives with disjoint original effect clauses.
+
+    Shared words (such as the common event verb) cannot identify a branch.
+    Every activation and every transaction must have its own witness. Keep
+    the complete source when the correspondence is ambiguous.
+    """
+    effects = [item.strip() for item in re.split(r";|(?<=[.!?])\s+", intent.strip()) if item.strip()]
+    if len(effects) != len(parts) or not all(occurrence_family(part) for part in parts):
+        return None
+
+    def distinct(items):
+        words = [_source_anchors(item) for item in items]
+        return [group - set().union(*words[:i], *words[i + 1:]) for i, group in enumerate(words)]
+
+    triggers = distinct(parts)
+    scores = [{i: len(words & group) for i, group in enumerate(triggers)}
+              for words in distinct(effects)]
+    owners = _unique_max_matching(scores, range(len(parts)))
+    if owners is None or tuple(owners) != tuple(range(len(parts))):
+        return None
+    return [_project(row, trigger, effect, feedback=row.get("client_feedback", "") if i == 0 else "")
+            for i, (trigger, effect) in enumerate(zip(parts, effects, strict=True))]
+
+
 def _native_action_parts(row):
     trigger = str(row.get("trigger") or "")
     parts = [p.strip() for p in _ALTERNATIVE.split(trigger)]
     if len(parts) < 2:
         return None
+    action = row.get("server_action")
+    intent = action.get("intent", "") if isinstance(action, Mapping) else str(action or "")
+    if not _ACTION_EFFECT.search(intent):
+        return _parallel_transactions(row, parts, intent)
+    return _labelled_native_actions(row, parts, intent)
+
+
+def _labelled_native_actions(row, parts, intent):
     labels, families = [], []
     for part in parts:
         match = _ACTION_LABEL.search(part)
@@ -193,8 +226,6 @@ def _native_action_parts(row):
         families.append(family)
     if len(set(labels)) != len(labels) or len(set(families)) < 2:
         return None
-    action = row.get("server_action")
-    intent = action.get("intent", "") if isinstance(action, Mapping) else str(action or "")
     matches = list(_ACTION_EFFECT.finditer(intent))
     if (len(matches) != len(parts) or intent[:matches[0].start()].strip()
             or [_label_identity(m["label"]) for m in matches] != labels):
@@ -369,12 +400,11 @@ def project_runtime_interaction(row):
     # embedded-clock split: that would still leave multiple physical
     # transactions on the same callback. Existing exact labelled/clock
     # partitioners may proceed only if they actually separate that list.
-    if (_compound_native_activation(row.get("trigger")) and len(clock_parts) == 1
-            and _native_action_parts(row) is None):
-        return [row]
     result = []
     for item in clock_parts:
         native_parts = _native_action_parts(item)
+        if not native_parts and len(clock_parts) == 1 and _compound_native_activation(row.get("trigger")):
+            return [row]
         for part in native_parts or [item]:
             result.extend(_project_native_effects(part))
     return result

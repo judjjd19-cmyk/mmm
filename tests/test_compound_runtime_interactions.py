@@ -258,3 +258,35 @@ def test_labelled_stage_projection_aligns_readonly_view_heading_and_rejects_muta
         "serialize the list to the client.", "consume one item and grant reward."
     )
     assert project_runtime_interaction(mutating) == [mutating]
+
+
+def test_independent_transactions_keep_their_authored_owner_through_dispatch():
+    from minecraft_mod_ai.construction_planner import author_behavior_requirements
+
+    plan, record = _fixture()
+    record.update(trigger="Player right-clicks a terminal block with a crystal, or right-clicks a relay block.",
+                  server_action={"intent": "Consume a crystal at the terminal; grant the relay output.",
+                                 "inputs": []}, client_feedback="")
+    plan = bind_worksheet_occurrence_contracts(plan)
+
+    class Planner:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name == "worksheet_action_access":
+                return {"state_reads": [], "state_writes": []}
+            assert data_name == "construction_behavior_next"
+            return {"status": "complete"}
+
+    behaviors = author_behavior_requirements(plan.request_scope, Planner())
+    assert [b.effects for b in behaviors] == ["Consume a crystal at the terminal", "grant the relay output."]
+    scope = plan.request_scope
+    scope["behavior_requirements"] = [b.to_dict() for b in behaviors]
+    bound = bind_source_ui_behavior_scope(None, plan, package="demo")
+    assert bound.request_scope["behavior_requirements"] == scope["behavior_requirements"]
+    result = finalize_source_ui_behavior_scope(bound, package="demo")
+    validate_native_interaction_owners(result, package="demo")
+    assert [r["behavior_id"] for r in result.request_scope[PLAN_KEY].values()] == [
+        b.behavior_id for b in behaviors]
+    assert bind_source_ui_behavior_scope(None, result, package="demo") == result
+
+    record["server_action"]["intent"] = "Check the balance; grant the result."
+    assert project_runtime_interaction(record) == [record]

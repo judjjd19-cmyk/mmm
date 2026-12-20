@@ -13,7 +13,7 @@ from .source_occurrence_error import SourceHookUnavailable
 ACTION_FIELDS = ("trigger", "intent", "effects", "source_quote")
 _WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
 _SUBJECT = re.compile(
-    r"^\s*(?:the\s+)?(?:player|user|server|system)\b\s*|^\s*(?:플레이어|사용자)(?:가|는)?\s*",
+    r"^\s*(?:(?:when|once)\s+)?(?:(?:the|a)\s+)?(?:player|user|server|system)\b\s*|^\s*(?:플레이어|사용자)(?:가|는)?\s*",
     re.IGNORECASE)
 _ADVERBS = frozenset({"explicitly", "manually", "actively", "deliberately", "immediately",
                       "automatically", "autonomously", "randomly"})

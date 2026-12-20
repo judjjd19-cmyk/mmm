@@ -30,11 +30,10 @@ _DEPENDENCY_SCHEMAS = {_DEPENDENCY_SCHEMA, _LEGACY_DEPENDENCY_SCHEMA}
 
 
 def _records(plan):
-    from .source_ui_planning import validated_deferred_ui_interactions
+    from .source_ui_actions import executable_interactions
     result = {}
-    native = native_interactions(plan.structured_sections, requirement_ids={
-        r["requirement_id"] for r in plan.request_scope.get("requirements", ())})
-    for row in (*validated_deferred_ui_interactions(plan.structured_sections, plan.request_scope), *native):
+    ids = {r["requirement_id"] for r in plan.request_scope.get("requirements", ())}
+    for row in executable_interactions(plan.structured_sections, requirement_ids=ids):
         if is_native_interaction(row) and isinstance(row.get("server_action"), str):
             row = {**row, "server_action": {"intent": row["server_action"], "inputs": []}}
         if not isinstance(row.get("server_action"), dict):
@@ -44,6 +43,15 @@ def _records(plan):
             raise ValueError("SOURCE_UI_STATE_ACTION_DUPLICATE: " + key)
         result[key] = row
     return result
+
+
+def _worksheet_plan(record, event, native, row):
+    # This row already went through canonical state reconciliation. No
+    # second dependency discovery or independent synthetic handler.
+    return {"record_sha256": _digest(record), ("occurrence" if native else "event"): event,
+            "dependency_schema": _DEPENDENCY_SCHEMA, "behavior_id": row["behavior_id"],
+            "baseline_behavior": deepcopy(row), "baseline_sha256": _digest(row),
+            "decisions": [], "semantic_status": "model_authored_unverified"}
 
 
 def _variables(sections):
@@ -722,8 +730,26 @@ def _select_native_behavior(router, candidates, record):
     return [matching[chosen]] if chosen != "separate_action" else []
 
 
+def _refresh_action(row, receipt, record, trigger_reads, key):
+    changed = False
+    if "event" in receipt and row.get("trigger") != record["trigger"]:
+        if (str(row.get("trigger") or "").strip()
+                and source_trigger_identity(row) != source_trigger_identity(record)):
+            raise ValueError("SOURCE_UI_STATE_PLAN_TRIGGER_DRIFT: " + key)
+        row["trigger"] = record["trigger"]
+        changed = True
+    reads = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
+    if reads != list(row.get("state_reads", ())):
+        row["state_reads"] = reads
+        changed = True
+    if changed:
+        receipt.pop("resolved", None)
+    return changed
+
+
 def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
     """Insert missing UI behaviors BEFORE canonical reconciliation and jobs."""
+    from .construction_planner import worksheet_behavior_id
     from .source_ui_callback_authoring import _independent_occurrence
     if not prepared:
         plan = recover_source_ui_behavior_scope(router, plan, package=package)
@@ -754,21 +780,18 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             # reads. Restore them from the existing trigger and state ABI.
             receipt = plans[key]
             row = by_id[receipt["behavior_id"]]
-            if "event" in receipt and row.get("trigger") != record["trigger"]:
-                if (str(row.get("trigger") or "").strip()
-                        and source_trigger_identity(row) != source_trigger_identity(record)):
-                    raise ValueError("SOURCE_UI_STATE_PLAN_TRIGGER_DRIFT: " + key)
-                row["trigger"] = record["trigger"]
-                receipt.pop("resolved", None)
-                changed = True
-            reads = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
-            if reads != list(row.get("state_reads", ())):
-                row["state_reads"] = reads
-                receipt.pop("resolved", None)
-                changed = True
+            changed = _refresh_action(row, receipt, record, trigger_reads, key) or changed
             continue
         native = is_native_interaction(record)
         event = native_action_contract(record) if native else source_ui_callback(record, package=package)
+        owner = by_id.get(worksheet_behavior_id(key))
+        if owner is not None:
+            owner["trigger"] = record["trigger"]
+            owner["state_reads"] = list(dict.fromkeys([*owner.get("state_reads", ()), *trigger_reads]))
+            plans[key] = _worksheet_plan(record, event, native, owner)
+            claimed.add(owner["behavior_id"])
+            changed = True
+            continue
         if native:
             candidates = _native_behavior_candidates(router, rows, claimed, record, event)
         else:
