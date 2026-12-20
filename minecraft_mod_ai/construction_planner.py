@@ -205,6 +205,33 @@ def _worksheet_occurrence_rows(plan, section, concern):
     return rows
 
 
+def _worksheet_actions(sections):
+    from .source_ui_actions import executable_interactions, action_record_identity, is_native_interaction
+    from .source_interaction_partition import PARTITION
+    return {action_record_identity(row): row.get(PARTITION, {}).get("part", "action")
+            for row in executable_interactions(sections)
+            if isinstance(row.get("server_action"), dict) or is_native_interaction(row)}
+
+
+def worksheet_behavior_id(action_id):
+    return "worksheet." + action_id
+
+
+def _worksheet_entry(section, concern, selected, row, actions):
+    from copy import deepcopy
+    from .source_ui_actions import action_record_identity
+    record = {key: deepcopy(value) for key, value in row.items()
+              if key != "source_requirement_id" and (not selected or key in selected)}
+    entry = {"concern": section + "." + concern, "record": record}
+    if entry["concern"] == "resources_and_ui.interactions":
+        key = action_record_identity(row)
+        if key in actions:
+            entry.update(action_id=key, stage=actions[key])
+    if isinstance(record.get("server_action"), dict):
+        record["server_action"] = record["server_action"]["intent"]
+    return entry
+
+
 def bind_worksheet_occurrence_contracts(plan):
     """Pin approved activation/effect records before deriving behavior owners.
 
@@ -226,19 +253,15 @@ def bind_worksheet_occurrence_contracts(plan):
         ("state_model", "updates"): ("trigger",),
         ("state_model", "transitions"): ("trigger",),
     }
+    actions = _worksheet_actions(plan.structured_sections)
     for (section, concern), selected in fields.items():
         for row in _worksheet_occurrence_rows(plan, section, concern):
             if not isinstance(row, dict) or row.get("source_requirement_id") not in owners:
                 continue
             owner = row["source_requirement_id"]
-            record = {key: deepcopy(value) for key, value in row.items()
-                      if key != "source_requirement_id" and (not selected or key in selected)}
-            if isinstance(record.get("server_action"), dict):
-                record["server_action"] = record["server_action"].get("intent", "")
-            contracts.setdefault(owner, []).append({
-                "concern": section + "." + concern, "record": record})
+            contracts.setdefault(owner, []).append(_worksheet_entry(section, concern, selected, row, actions))
     authority = _worksheet_state_authority(plan)
-    occurrence_changed = bool(contracts) and scope.get(WORKSHEET_OCCURRENCES) != contracts
+    occurrence_changed = scope.get(WORKSHEET_OCCURRENCES, {}) != contracts
     if not occurrence_changed and scope.get(WORKSHEET_STATE_AUTHORITY) == authority:
         return plan
     if occurrence_changed:
@@ -302,8 +325,8 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
         "The concrete interaction trigger and effect or lifecycle boundary "
         "determine semantics; a coarse integration event label is not authority "
         "to introduce an unrelated event. Retain complete guards and effects. "
-        "For a worksheet screen opening followed by a separate submission, copy each "
-        "trigger exactly. Only the submission can execute the submitted transaction. "
+        "Worksheet actions already in previous_behaviors have their own executable "
+        "owners. Only author independent actions still missing, including lifecycle work. "
         "Do not emit setup of that same event listener as a separate gameplay action. "
         "For each state_reads/state_writes entry use exactly one atomic value. "
         "For a matching registered_item_indexes lookup use the same requirement's "
@@ -331,6 +354,69 @@ def _behavior_messages(scope, requirement, source_text, remaining, prior):
             # already claimed source spans and rediscover old actions.
             "previous_behaviors": prior,
         }, ensure_ascii=False)}]
+
+
+def _restore_worksheet_triggers(scope, parent, cached):
+    # Checkpoints store the user quote separately from the approved
+    # interaction. Recover the latter by identity before planning jobs.
+    from dataclasses import replace
+    triggers = {worksheet_behavior_id(entry["action_id"]): entry["record"]["trigger"]
+                for entry in scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, ())
+                if "action_id" in entry}
+    for row in cached:
+        yield replace(row, trigger=triggers[row.behavior_id]) if row.behavior_id in triggers else row
+
+
+def _worksheet_behaviors(scope, parent, source, router):
+    """Bind data once for each executable action before discovering additional behavior."""
+    authority = scope.get(WORKSHEET_STATE_AUTHORITY, {})
+    for entry in scope.get(WORKSHEET_OCCURRENCES, {}).get(parent, ()):
+        if "action_id" not in entry:
+            continue
+        record = entry["record"]
+        access = _action_access(router, record, authority, entry["stage"])
+        yield BehaviorRequirement(
+            worksheet_behavior_id(entry["action_id"]), parent, record["server_action"],
+            source, record["trigger"], record["server_action"],
+            tuple(access["state_reads"]), tuple(access["state_writes"]))
+
+
+def _write_target(authority):
+    """A write references existing storage or declares an owner for a new mod field."""
+    names = {v["name"] for v in authority.get("variables", ()) if not v.get("write_authority")}
+    names.update(("block.state", "player.inventory"))
+    return {"anyOf": [
+        {"type": "string", "enum": sorted(names)},
+        {"type": "object", "properties": {
+            "owner": {"type": "string", "enum": authority["supported_owner_scopes"]},
+            "field": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "maxLength": 128}},
+         "required": ["owner", "field"], "additionalProperties": False}]}
+
+
+def _action_access(router, record, authority, stage):
+    fields = {"state_reads": _BEHAVIOR_ROW["properties"]["state_reads"]}
+    if stage != "open":
+        fields["state_writes"] = token_budgeted_array(_write_target(authority))
+    schema = {"type": "object", "properties": fields, "required": list(fields),
+              "additionalProperties": False}
+    answer = router.generate_structured_data("planner", [
+        {"role": "system", "content": (
+            "The operation, trigger and server effects are fixed. Bind only external state "
+            "read or changed by this operation. Use exact variable names and resource record_ref "
+            "values from the catalog. Qualify new persistent mod fields as owner.field using "
+            "the supported scopes. For new writes supply owner and field separately. "
+            "Never write a host clock. Callback operands, selected UI "
+            "inputs, temporary results and inventory transfers belong to their own execution "
+            "ports. Do not create duplicate storage for them. For a physical block placement, "
+            "replacement or removal include block.state as its mutation target. "
+            "Use empty arrays for operations with no external state.")},
+        {"role": "user", "content": json.dumps({"operation": record, "stage": stage, "catalog": authority},
+                                                ensure_ascii=False)}],
+        data_name="worksheet_action_access", parameters=schema)
+    access = _validate_native_arguments(answer, schema)
+    access["state_writes"] = [v if isinstance(v, str) else v["owner"] + "." + v["field"]
+                              for v in access.get("state_writes", ())]
+    return access
 
 
 def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behaviors=(),
@@ -400,7 +486,7 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
         if checkpoint is not None:
             cached = checkpoint.load(requirement)
             if cached is not None:
-                result.extend(cached)
+                result.extend(_restore_worksheet_triggers(scope, requirement["requirement_id"], cached))
                 continue
         beginning = len(result)
         parent, statement = requirement["requirement_id"], requirement["statement"]
@@ -424,6 +510,11 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
             prior.append({"intent": existing.intent, "source_quote": existing.source_quote,
                           "trigger": existing.trigger, "effects": existing.effects,
                           "source_start": bounds[0], "source_end": bounds[1]})
+        seeded = () if prior_behaviors else tuple(_worksheet_behaviors(scope, parent, source_text, router))
+        for action in seeded:
+            result.append(action)
+            prior.append(action.to_dict())
+            seen.add((0, len(source_text), action.intent.strip().casefold()))
         stop_reason = "source_exhausted"
         completion_repair = None
         # Source length does not bound the number of independently observable
@@ -509,27 +600,9 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
                 break
             intent, quote = row["intent"].strip(), row["source_quote"]
             bounds = _next_source_quote_bounds(source_text, quote, anchored)
-            if not intent or not row["effects"].strip() or bounds is None:
-                stop_reason = "ungrounded_model_response"
-                print("CONSTRUCTION_BEHAVIOR_SOURCE_RECOVERY: " +
-                      json.dumps({"requirement_id": parent,
-                                  "reason": stop_reason,
-                                  "source_text": source_text[:300],
-                                  "model_intent": intent[:160],
-                                  "model_quote": quote[:160]}, ensure_ascii=False),
-                      flush=True)
-                break
             left, right = bounds
             quote = source_text[left:right]
             identity = (left, right, intent.casefold())
-            if identity in seen:
-                stop_reason = "duplicate_source_behavior"
-                print("CONSTRUCTION_BEHAVIOR_DUPLICATE: " +
-                      json.dumps({"requirement_id": parent,
-                                  "intent": intent, "source_quote": quote,
-                                  "source_start": left, "source_end": right},
-                                 ensure_ascii=False), flush=True)
-                break
             # Two actions may legitimately share the same English paraphrase,
             # provided their original source spans are different.
             seen.add(identity)
@@ -552,6 +625,10 @@ def author_behavior_requirements(scope, router, *, checkpoint=None, prior_behavi
             # A repaired envelope is transactional: a duplicate or rejected
             # decision cannot make a partially repaired requirement complete.
             raise _InvalidGroundedBehaviorDecision(stop_reason, row)
+        # A worksheet is assigned to a requirement, not proof that all
+        # other work in that requirement has already been discovered.
+        if stop_reason == "model_complete" and seeded:
+            anchored.append((0, len(source_text)))
         missing = list(_unclaimed_source(source_text, anchored))
         # If the model cannot interpret a remaining source excerpt, preserve
         # its *exact* text as an unresolved work obligation. No inferred event,

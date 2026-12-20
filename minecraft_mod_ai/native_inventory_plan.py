@@ -87,7 +87,6 @@ def _conversion_ports(plan):
 
 def _read_only_openers(plan):
     from .source_interaction_partition import PARTITION, validate_partition_rows
-    from .source_open_submit_clauses import nominal_selection_operand
     from .source_ui_actions import action_record_identity
     records = plan.structured_sections.get("resources_and_ui", {}).get(
         "specification", {}).get("interactions", ())
@@ -96,7 +95,7 @@ def _read_only_openers(plan):
     result = set()
     for row in records:
         partition = row.get(PARTITION, {})
-        if partition.get("part") != "open" or not nominal_selection_operand(partition.get("submission")):
+        if partition.get("part") != "open":
             continue
         receipt = receipts.get(action_record_identity(row))
         if receipt and receipt.get("behavior_id"):

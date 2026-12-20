@@ -160,3 +160,21 @@ def test_exact_partition_migrates_saved_plan_without_model_transport():
     assert len(sections["resources_and_ui"]["specification"]["interactions"]) == 1
     validate_partition_rows(parts)
     assert partition_interactions(None, migrated, {"feature"}, exact_only=True) is migrated
+
+
+def test_confirmation_inherits_the_opening_surface_and_target():
+    from minecraft_mod_ai.source_ui_actions import source_ui_callback
+
+    row = interaction()
+    row["trigger"] = "Player right-clicks a terminal block; the server opens the control screen."
+    row["server_action"]["intent"] = (
+        "On screen open the server lists available entries. "
+        "When the player confirms a route selection, the server consumes fuel.")
+    opening, submit = apply_partition(row, {"decision": "partition", "native": "0",
+                                          "opening": "1", "submission": "2", "input": ""})
+    assert "consumes fuel" not in opening["server_action"]["intent"]
+    assert _selected_action_arguments(submit) == ["selected_route_id"]
+    submit["server_action"]["inputs"] = [{"name": "selected_route_id", "type": "string",
+                                          "max_length": 64, "label": "Route", "choices": []}]
+    abi = source_ui_callback(submit, package="demo")
+    assert abi["parameter_names"] == ["source", "input_0", "targetPos"]

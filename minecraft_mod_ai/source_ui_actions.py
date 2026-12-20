@@ -250,6 +250,12 @@ def deferred_ui_interactions(sections, *, requirement_ids=None) -> list[dict]:
     ]
 
 
+def executable_interactions(sections, *, requirement_ids=None):
+    """Use the same source rows for behavior planning and callback dispatch."""
+    yield from deferred_ui_interactions(sections, requirement_ids=requirement_ids)
+    yield from native_interactions(sections, requirement_ids=requirement_ids)
+
+
 def source_ui_capabilities(capabilities, sections) -> dict:
     """Extend a request's capabilities only when source transport is necessary."""
     result = deepcopy(dict(capabilities or {}))

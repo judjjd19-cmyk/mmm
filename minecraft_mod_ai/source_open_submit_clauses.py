@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from .source_activation_boundaries import confirmed_client_receive, payload_open_boundary
 
 _OPEN_BOUNDARY = re.compile(
-    r"(?:,\s*|\s+and\s+)(?=(?:open(?:s|ing)?|display(?:s|ing)?|show(?:s|ing)?)\b)", re.I)
+    r"(?:[,;]\s*|\s+and\s+)(?=(?:(?:the\s+)?server\s+)?(?:open(?:s|ing)?|display(?:s|ing)?|show(?:s|ing)?)\b)", re.I)
 _SUBMISSION_BOUNDARY = re.compile(
     r"(?:^|(?<=[.!?])\s+|;\s*)"
     r"(?P<activation>(?:when|once|upon|after)\s+(?:the\s+)?(?:player|user)\s+"
@@ -40,17 +40,23 @@ def _surface(text):
     return bool(_SURFACE.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)))
 
 
-def explicit_selection_operand(activation):
+def explicit_selection_operand(activation, *, opened=False):
     """Name the host-owned input port for an explicitly confirmed selection.
 
     This is an input identity, not a registry entry or a trusted client value.
     The server must still resolve it against the selected record's real data.
     """
+    if not opened and not _surface(activation):
+        return None
+    return _selection_name(activation)
+
+
+def _selection_name(activation):
     matches = _SELECTION.findall(activation)
     # A packet name proves a distinct submission, not a scalar input ID.
     # Without an explicit UI selection, author the actual submitted inputs
     # from the original source rather than manufacturing a single ID.
-    if len(matches) != 1 or not _surface(activation):
+    if len(matches) != 1:
         return None
     noun = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", matches[0])
     noun = re.sub(r"\s+", "_", noun).casefold()
@@ -348,19 +354,29 @@ def effect_partition(record, occurrence_family):
     # not merely in a screen description or feedback message.
     if _MESSAGE.search(intent):
         return _message_partition(record, native, presentation, intent)
+    return _screen_submission(native, presentation, intent, occurrence_family)
+
+
+def _screen_submission(native, presentation, intent, occurrence_family):
     boundaries = list(_SUBMISSION_BOUNDARY.finditer(intent))
     if len(boundaries) != 1:
         return None
     boundary = boundaries[0]
     activation = boundary["activation"].strip()
     before, after = intent[:boundary.start()].strip(), intent[boundary.end():].strip()
-    if (not before or not after or not _submission_surface(activation)
+    # The screen belongs to the opening stage. A following explicit
+    # selection can refer to that same screen without repeating its name.
+    operand = explicit_selection_operand(activation, opened=True)
+    if (not before or not after or not (operand or _submission_surface(activation))
+            or _MUTATION.search(presentation)
+            or _UNSAFE_CONFIRMATION.search(activation)
             or occurrence_family(activation) is not None
             or not (_OPEN.search(before) and _surface(before))
             or _MUTATION.search(before)):
         return None
     return {"clauses": {"0": native, "1": presentation, "2": activation},
-            "opening_effect": before, "submission_effect": after}
+            "opening_effect": before, "submission_effect": after,
+            "selection_operand": operand}
 
 
 def _message_list_name(cut, before, after, intent, native, presentation):
@@ -380,4 +396,6 @@ def _message_list_name(cut, before, after, intent, native, presentation):
 
 
 def _is_screen_open(native, presentation, occurrence_family):
-    return occurrence_family(native) and _OPEN.match(presentation) and _surface(presentation)
+    return (occurrence_family(native) and _OPEN.match(
+        re.sub(r"^(?:the\s+)?server\s+", "", presentation, flags=re.I))
+        and _surface(presentation))
