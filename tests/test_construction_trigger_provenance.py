@@ -56,3 +56,14 @@ def test_world_condition_is_not_confused_with_physical_input():
         source_text="When the sun rises, begin the encounter")
     assert cleaned == "World time reaches daybreak"
     assert error is None
+
+
+def test_screen_action_keeps_its_trigger_without_authorizing_device_bindings():
+    from minecraft_mod_ai.host_action_occurrence import select_original_player_action
+
+    prompt = "운송 경로를 선택하는 기능을 만들어줘."
+    action = "Player presses the destination button on the route selection screen."
+    trigger, issue = preserve_grounded_trigger(action, source_quote=prompt, source_text=prompt)
+    assert issue is None and trigger == action
+    assert select_original_player_action({"trigger": trigger})["request_field"] == "trigger"
+    assert claim_is_physical_input("Player presses the space key on the route screen.")

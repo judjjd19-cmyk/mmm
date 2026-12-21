@@ -133,7 +133,7 @@ _UI_SURFACE = re.compile(r"\b(?:screen|gui|menu|dialog|button|inventory slot)\b"
 _GUARD_START = re.compile(r"\b(?:while|provided that|unless|if|after|when)\b", re.I)
 
 
-def _explicit_ui_activation(trigger):
+def explicit_ui_activation(trigger):
     match = _UI_ACTIVATION.match(trigger)
     if match is None:
         return False
@@ -176,7 +176,7 @@ def occurrence_family(behavior: Mapping | str | None) -> str | None:
     else:
         text = str(behavior or "")
     primary = _primary_trigger(text)
-    if _explicit_ui_activation(primary):
+    if explicit_ui_activation(primary):
         return None
     physical = [("block_use", _block_use_activation(primary)),
                 ("block_attack", _BLOCK_ATTACK.search(primary))]

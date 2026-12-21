@@ -11,6 +11,7 @@ from collections import defaultdict, deque
 from .host_rule_observation import PAGE_SIZE, choose_rule_data
 from .host_rule_provenance import (
     RuleMissingRuntimeProducer,
+    _canonical_words,
     materialized_type_evidence,
     observation_words,
     resolve_materialized_entity_presence,
@@ -126,26 +127,49 @@ class RuntimeSourcePlanner:
             self._ancestors[kind] = seen
         return self._ancestors[kind]
 
-    def _argument_read_paths(self, wanted, input_types):
-        """A parameterized observer must have one actual callback ABI binding.
+    def _payload_getters(self, kind, required):
+        """Project nominal components from an event payload, never an unrelated query."""
+        seen = set()
+        for owner in sorted(self.ancestors(kind), key=lambda t: (t != kind, t)):
+            for ref, member in self.members.get(owner, ()):
+                output = member["return_type"]
+                if output not in required or output in PRIMITIVES:
+                    continue
+                name = member["name"]
+                if (member["kind"] == "METHOD" and name == "get" + output.rsplit(".", 1)[-1]
+                        and (name, output) not in seen):
+                    seen.add((name, output))
+                    yield ref, output
 
-        No guessed position, fabricated receiver, or default argument. Limit
-        this route to a complete named observation on the original receiver.
-        """
+    def _bind_operands(self, declared, input_types, receiver):
         from .producer_port_graph import unique_argument_indices
+        operands = [(i, None, t) for i, t in enumerate(input_types) if i != receiver]
+        types = [t for _, _, t in operands]
+        indices = unique_argument_indices(declared, types, self.symbols)
+        if indices is None:
+            # Only supply missing types. Two competing direct inputs must
+            # remain ambiguous, even if a third source can also produce one.
+            missing = set(declared) - {t for kind in types for t in self.ancestors(kind)}
+            operands.extend((i, ref, output) for i, kind in enumerate(input_types) if i != receiver
+                            for ref, output in self._payload_getters(kind, missing))
+            indices = unique_argument_indices(declared, [t for _, _, t in operands], self.symbols)
+        if indices is None:
+            return None
+        result = {"argument_indices": [operands[i][0] for i in indices]}
+        getters = [operands[i][1] for i in indices]
+        if any(getters):
+            result["argument_getters"] = getters
+        return result
+
+    def _argument_read_paths(self, wanted, input_types):
         for index, kind in enumerate(input_types):
-            other_indices = [i for i in range(len(input_types)) if i != index]
-            other_types = [input_types[i] for i in other_indices]
-            for owner in sorted(self.ancestors(kind)):
+            for owner in sorted(self.ancestors(kind), key=lambda t: (t != kind, t)):
                 for ref, row in self.argument_reads.get(owner, ()):
-                    method_words = observation_words(row.get("name"))
-                    if not method_words or method_words != wanted:
+                    if observation_words(row["name"]) != wanted:
                         continue
-                    arguments = unique_argument_indices(
-                        parameter_types(row), other_types, self.symbols)
-                    if arguments is not None:
-                        yield {"input_index": index, "symbol_refs": [ref],
-                               "argument_indices": [other_indices[i] for i in arguments],
+                    operands = self._bind_operands(parameter_types(row), input_types, index)
+                    if operands is not None:
+                        yield {"input_index": index, "symbol_refs": [ref], **operands,
                                "return_type": row["return_type"]}
 
     def plans(self, name, input_types):
@@ -347,6 +371,70 @@ def bind_runtime_sources(behavior, bindings, planner, events):
     return eligible, per_event
 
 
+def path_symbols(path):
+    yield from path["symbol_refs"]
+    yield from filter(None, path.get("argument_getters", ()))
+
+
+def _accessible_paths(program, paths):
+    for path in paths:
+        try:
+            for ref in path_symbols(path):
+                program.checker.symbol(ref)
+        except ValueError:
+            continue
+        yield path
+
+
+def _preferred_paths(program, name, paths):
+    """Preserve all words in an exact accessor before broad semantic matching.
+
+    An inherited method and its override denote one Java invocation when
+    receiver, signature and operands are identical.
+    """
+    available = list(_accessible_paths(program, paths))
+    exact, related = {}, []
+    words = _canonical_words(name)
+    for path in available:
+        if len(path["symbol_refs"]) != 1 or path.get("entity_owner"):
+            continue
+        symbol = program.symbols[path["symbol_refs"][0]]
+        if symbol["kind"] != "METHOD":
+            continue
+        method = symbol["name"]
+        tokens = _canonical_words(method)
+        if tokens[:1] in {("get",), ("is",), ("read",)}:
+            tokens = tokens[1:]
+        if tokens == words:
+            receiver = path["input_index"]
+            signature = (receiver, symbol["owner"] if receiver is None else None,
+                         method, tuple(parameter_types(symbol)), symbol["return_type"],
+                         tuple(path.get("argument_indices", ())), tuple(path.get("argument_getters", ())))
+            exact.setdefault(signature, path)
+        elif observation_words(method) == observation_words(name):
+            related.append(path)
+    return list(exact.values()) or related or available
+
+
+def _read_operands(program, choice, shared, require_receiver):
+    indices = choice.get("argument_indices", ())
+    getters = choice.get("argument_getters", [None] * len(indices))
+    operands = []
+    for index, getter in zip(indices, getters, strict=True):
+        value = program.inputs[index]
+        if getter:
+            require_receiver(value)
+            identity = (index, (getter,), ())
+            if identity not in shared:
+                shared[identity] = program.value(
+                    "call", [value], symbol_ref=getter, purpose="Callback argument")
+            value = shared[identity]
+        if program.kind(value) not in PRIMITIVES:
+            require_receiver(value)
+        operands.append(value)
+    return operands
+
+
 def materialize_runtime_sources(router, program, source_plans):
     """Emit whole typed paths; only ambiguous complete paths need a model choice."""
     values, selected, shared, guarded = {}, {}, {}, set()
@@ -360,23 +448,8 @@ def materialize_runtime_sources(router, program, source_plans):
         guards.append(program.value("binary", [ref, null], operator="!=",
                                     purpose="Runtime source receiver exists"))
 
-    def accessible(path):
-        try:
-            for reference in path["symbol_refs"]:
-                program.checker.symbol(reference)
-        except ValueError:
-            return False
-        return True
-
     for name, paths in source_plans.items():
-        paths = [path for path in paths if accessible(path)]
-        exact_methods = [path for path in paths
-                         if len(path["symbol_refs"]) == 1
-                         and not path.get("entity_owner")
-                         and (symbol := program.symbols[path["symbol_refs"][0]])["kind"] == "METHOD"
-                         and observation_words(symbol["name"]) == observation_words(name)]
-        if exact_methods:
-            paths = exact_methods
+        paths = _preferred_paths(program, name, paths)
         choice = paths[0] if len(paths) == 1 else None
         for offset in range(0, len(paths), PAGE_SIZE) if choice is None else ():
             page = {"p" + str(i): path for i, path in enumerate(paths[offset:offset + PAGE_SIZE])}
@@ -399,15 +472,12 @@ def materialize_runtime_sources(router, program, source_plans):
                 {"name": name, "reason": "no_selected_complete_runtime_source"}])
         input_index = choice["input_index"]
         value = program.inputs[input_index] if input_index is not None else None
-        operands = [program.inputs[index] for index in choice.get("argument_indices", ())]
+        operands = _read_operands(program, choice, shared, require_receiver)
         if value is not None and operands:
             # Parameterized instance paths are one exact admitted call.
             # Never silently apply one argument list to an intermediate getter.
             if len(choice["symbol_refs"]) != 1 or value in operands:
                 raise ValueError("RULE_OBSERVATION_ARGUMENT_PATH_INVALID")
-            for operand in operands:
-                if program.kind(operand) not in PRIMITIVES:
-                    require_receiver(operand)
         prefix = ()
         for ref in choice["symbol_refs"]:
             symbol = program.symbols[ref]
@@ -419,7 +489,7 @@ def materialize_runtime_sources(router, program, source_plans):
                     and not (symbol.get("static") or int(symbol.get("access", 0)) & 8)):
                 require_receiver(value)
             prefix = (*prefix, ref)
-            identity = (choice["input_index"], prefix, tuple(choice.get("argument_indices", ())))
+            identity = (choice["input_index"], prefix, tuple(operands))
             if identity not in shared:
                 if is_inspected_noun_navigation(symbol, program.symbols):
                     if value is None or len(prefix) == len(choice["symbol_refs"]):

@@ -109,7 +109,7 @@ def compose_rule_feature(router, spec, context, *, package, name, behaviors, sta
     interface, lifecycle = (("net.fabricmc.api.ClientModInitializer", "onInitializeClient")
         if str(spec.get("side") or "").upper() == "CLIENT" else ("net.fabricmc.api.ModInitializer", "onInitialize"))
     from .host_rule_source_plan import (
-        RuntimeSourcePlanner, bind_runtime_sources, materialize_runtime_sources)
+        RuntimeSourcePlanner, bind_runtime_sources, materialize_runtime_sources, path_symbols)
     source_planner = RuntimeSourcePlanner(rule_symbols)
     members, registrations, records, seen = [], [], [], set()
     for behavior in behaviors:
@@ -139,7 +139,7 @@ def compose_rule_feature(router, spec, context, *, package, name, behaviors, sta
         runtime_sources, selected_sources = materialize_runtime_sources(
             router, program, event_source_plans[event["event_id"]])
         program.behavior["runtime_source_symbols"] = sorted({
-            ref for source in selected_sources.values() for ref in source["symbol_refs"]})
+            ref for source in selected_sources.values() for ref in path_symbols(source)})
         author = RuleAuthor(router, program, data_pages=data_pages)
         from .host_rule_provenance import expression_dependencies, RuleMissingRuntimeProducer
         mode = author.ask("rule_activation", "Choose execution semantics: level=every matching observation, rising=false-to-true condition, changed=changed observed value",
