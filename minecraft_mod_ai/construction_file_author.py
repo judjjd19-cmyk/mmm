@@ -554,10 +554,10 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     from .construction_coverage import record_authored_source_calls
     from .token_budgeted_text import token_budgeted_text
 
-    bindings = dict(spec["bindings"])
-    for key in ("construction_behaviors_json", "source_ui_callbacks_json"):
-        bindings.pop(key, None)
-    compile_spec = {**spec, "bindings": bindings}
+    bindings = spec["bindings"]
+    compile_spec = {**spec, "bindings": {
+        "request_feature_entrypoint": bindings["request_feature_entrypoint"],
+    }}
     # Keep the actual Fabric initializer ABI and target compiler. The planner's
     # private method names, UI protocol and callback selection are not an ABI.
     compile_context = {**context, "host_direct_feature_source": True}
@@ -566,11 +566,14 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     payload = {
         "requested_gameplay": requirement,
         "implementation_focus_advisory": spec["requirement"],
+        "mod_id": bindings.get("mod_id"),
+        "project_content": json.loads(bindings.get("content_owner_classes_json") or "[]"),
         "package": package,
         "class": name,
         "initializer": "ClientModInitializer" if client else "ModInitializer",
         "target": context["target"],
-        "target_api": _evidence(context, requirement, target_path=spec["target_path"],
+        "target_api": _evidence(context, spec["requirement"],
+                                target_path=spec["target_path"],
                                 owner=package + "." + name, router=router,
                                 feature_entrypoint=True),
         "project_dependencies": _read_materialized_context(
@@ -578,6 +581,9 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     }
     messages = [{"role": "system", "content": (
         "Write one complete Java compilation unit for the requested gameplay. "
+        "Implement this unit's focus within the original request. Reuse the project's "
+        "registered identifiers and classes. Omit inferred details that conflict with "
+        "the request or available APIs. Do not duplicate another feature's work. "
         "Use the assigned package, class and Fabric initializer. Use the actual "
         "target APIs and project dependencies. Implement the simplest working "
         "gameplay flow, with server authority for world or inventory changes. "
@@ -601,6 +607,7 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
             messages = [*messages[:2], {"role": "user", "content": json.dumps({
                 "candidate": raw,
                 "compiler_feedback": str(exc)[-12000:],
+                "target_signatures": _diagnostic_api_evidence(context, raw, str(exc)),
                 "request": "Correct this candidate without removing the requested gameplay.",
             }, ensure_ascii=False)}]
         else:
