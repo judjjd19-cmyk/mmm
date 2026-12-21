@@ -634,3 +634,26 @@ def test_parameterized_observer_binds_actual_callback_operand_and_lowers_call():
     initializer = p.values[values["item_in_hand"]]["initializer"]
     assert "getItemInHand(((example.Hand) hand))" in initializer
     assert len(p.behavior["runtime_source_guards"]) == 2
+
+
+def test_event_payload_supplies_parameterized_read_before_fuzzy_sources():
+    from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner, materialize_runtime_sources
+
+    book, event, ticket, state = ("demo.Book", "demo.Scan", "demo.Ticket", "demo.TicketState")
+    symbols = {kind: {"kind": "CLASS", "owner": kind, "access": 1}
+               for kind in (book, event, ticket, state)}
+    symbols["key"] = {"kind": "METHOD", "owner": event, "name": "getTicket",
+                      "parameters": [], "access": 1, "return_type": ticket}
+    symbols["read"] = {"kind": "METHOD", "owner": book, "name": "getTicketState",
+                       "parameters": [ticket], "access": 1, "return_type": state}
+    symbols["other"] = {**symbols["key"], "name": "getPreviousTicket"}
+    planner = RuntimeSourcePlanner(symbols)
+    paths = planner.plans("ticket.state", [book, event])
+    program = RuleProgram(symbols, [{"name": "book", "type": book}, {"name": "scan", "type": event}],
+                          {}, owner="demo.Bridge", target_path="src/main/java/demo/Bridge.java")
+    values, selected = materialize_runtime_sources(None, program, {"ticket.state": paths})
+    assert selected["ticket.state"]["argument_getters"] == ["key"]
+    assert program.kind(values["ticket.state"]) == state
+    assert len(program.behavior["runtime_source_guards"]) == 3
+    assert not any(path.get("argument_getters") for path in
+                   planner.plans("ticket.state", [book, event, event]))
