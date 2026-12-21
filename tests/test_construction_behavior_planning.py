@@ -489,10 +489,15 @@ def test_anchored_wholly_unresolved_feature_is_not_a_legacy_heading():
     rows = author_behavior_requirements(scope, PageRouter([_page(status="complete")]))
     scope["behavior_requirements"] = [row.to_dict() for row in rows]
     plan = AuthoredPlan(scope["requested_prompt"], "Saved", request_scope=scope)
-    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_REVIEW_REQUIRED"):
-        compile_request_feature_jobs(plan, adapter=object(), mod_id="test",
-                                     package_name="test.mod", content_modules=(),
-                                     content_jobs=(), platform_work=())
+    from minecraft_mod_ai.host_version_catalog import host_target
+    # A missing inferred trigger still leaves an anchored source job.
+    modules, jobs = compile_request_feature_jobs(
+        plan, adapter=host_target("26.1.2"), mod_id="test", package_name="test.mod",
+        content_modules=(), content_jobs=(), platform_work=())
+    assert len(modules) == len(jobs) == 1
+    spec = jobs[0].deterministic_inputs["_canonical_inputs"]["event_callback_input"]
+    assert spec["bindings"]["original_request"] == "Collect minerals"
+    assert spec["bindings"]["request_feature_entrypoint"]
 
 
 def _late_owner_fixture(monkeypatch):

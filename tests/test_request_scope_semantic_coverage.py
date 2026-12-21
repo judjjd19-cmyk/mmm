@@ -144,9 +144,13 @@ def test_behavior_checkpoint_contract_changes_with_approved_activation():
                         structured_sections={"resources_and_ui": {"specification": {"interactions": [record]}}})
     bound = bind_worksheet_occurrence_contracts(plan)
     assert "behavior_requirements" not in bound.request_scope
-    assert bound.request_scope[WORKSHEET_OCCURRENCES][owner] == [
-        {"concern": "resources_and_ui.interactions", "record": {
-            "trigger": record["trigger"], "server_action": record["server_action"]["intent"]}}]
+    occurrence, = bound.request_scope[WORKSHEET_OCCURRENCES][owner]
+    assert occurrence["stage"] == "action"
+    assert occurrence["action_id"].startswith("action_")
+    assert occurrence["concern"] == "resources_and_ui.interactions"
+    assert occurrence["record"] == {
+        "trigger": record["trigger"], "server_action": record["server_action"]["intent"]}
+    assert bind_worksheet_occurrence_contracts(plan).request_scope == bound.request_scope
     assert bind_worksheet_occurrence_contracts(bound) is bound
     assert plan.request_scope["behavior_requirements"] == [{"behavior_id": "wrong-auto"}]
 

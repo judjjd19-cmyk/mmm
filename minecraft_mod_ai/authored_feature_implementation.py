@@ -154,6 +154,15 @@ def _typed_runtime_java_paths(runtime_modules, *, package_name, mod_id, rendered
                                if isinstance(path, str) and path.endswith(".java")))
 
 
+def _feature_request(plan, member_ids, by_requirement):
+    """Older saved plans can lack source spans for some or all members."""
+    spans = [(by_requirement[member].get("source_span") or {}).get("text")
+             for member in member_ids]
+    if not spans or not all(isinstance(text, str) and text.strip() for text in spans):
+        return plan.requested_prompt
+    return "\n".join(dict.fromkeys(spans))
+
+
 def compile_request_feature_jobs(
     plan: AuthoredPlan, *, adapter: Any, mod_id: str, package_name: str,
     content_modules: Sequence[Any], content_jobs: Sequence[ArtifactJob],
@@ -416,10 +425,7 @@ def compile_request_feature_jobs(
         if cross_side:
             bindings["source_cross_side_delivery_json"] = json.dumps(
                 cross_side, ensure_ascii=False, separators=(",", ":"))
-        bindings["original_request"] = "\n".join(dict.fromkeys(
-            text for member in member_ids
-            if (text := (by_requirement[member].get("source_span") or {}).get("text"))
-        ))
+        bindings["original_request"] = _feature_request(plan, member_ids, by_requirement)
         behavior_rows = [row for row in source_behaviors
                          if row.get("requirement_id") in member_ids and row["behavior_id"] not in presented]
         if behavior_rows:

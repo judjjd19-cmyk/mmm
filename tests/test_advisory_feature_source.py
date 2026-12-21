@@ -85,3 +85,24 @@ def test_direct_author_corrects_real_compiler_feedback(monkeypatch, tmp_path):
     observed = json.loads(Path(receipt).read_text(encoding="utf-8"))
     assert observed["status"] == "RUNTIME_UNVERIFIED"
     assert observed["behaviors"][0]["runtime_status"] == "NOT_OBSERVED"
+
+
+def test_live_token_count_retains_late_callbacks_only_when_output_still_fits():
+    from minecraft_mod_ai.direct_feature_source import feature_messages
+
+    callbacks = [f"demo.api.Callback{i}.register: (demo.api.Player) -> void" for i in range(140)]
+    task = {"requested_gameplay": "Grow crops and cook."}
+
+    def pack(remaining):
+        router = SimpleNamespace(input_context_accounting=Mock(side_effect=[
+            SimpleNamespace(context_tokens=8192, remaining_tokens=7600),
+            SimpleNamespace(context_tokens=8192, remaining_tokens=remaining),
+        ]))
+        result = feature_messages(router, "Write one unit", task, {}, [], [], callbacks, None, guard=2048)
+        body = json.loads(result[1]["content"])
+        assert body["requested_gameplay"] == task["requested_gameplay"]
+        return body["fabric_callbacks"]
+
+    assert pack(5000) == callbacks
+    dense = pack(900)
+    assert dense and len(dense) < len(callbacks) and dense == callbacks[:len(dense)]

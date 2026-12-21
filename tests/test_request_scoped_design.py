@@ -68,6 +68,8 @@ class FeatureRouter:
                 raise RuntimeError("simulated inference interruption")
             self.started.append(action)
             return json.dumps({"work_surfaces": []})
+        if fields and all(field.get("type") == "boolean" for field in fields.values()):
+            return json.dumps(dict.fromkeys(fields, False))
         if "additional_records" in fields:
             return json.dumps({"additional_records": "0"})
         # The runtime now batches independent source-continuation counts.
@@ -204,7 +206,7 @@ class SharedStateRouter(FeatureRouter):
                              ("source", "number"), ("value", "1")):
             if field in fields:
                 return json.dumps({field: value})
-        if "interactions" in fields:
+        if "interactions" in fields and fields["interactions"].get("type") == "array":
             projected = fields["interactions"]["items"]["properties"]
             record = {"trigger": action, "client_feedback": "Show updated credits",
                       "server_action": "Collect credits: " + action}

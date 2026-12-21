@@ -54,6 +54,7 @@ def test_feature_glue_binds_registered_java_and_requires_checked_target_context(
     assert "onInitialize" in spec["output_schema"]["pattern"]
     assert "Travel to planets" in spec["requirement"]
     assert "player_join" not in spec["bindings"]
+    assert spec["bindings"]["original_request"] == plan.requested_prompt
     from minecraft_mod_ai.integrity_bootstrap import get_integrity_authority
     get_integrity_authority().types.validate_input(
         "minecraft/event/callback:input", jobs[0].deterministic_inputs["_canonical_inputs"],
