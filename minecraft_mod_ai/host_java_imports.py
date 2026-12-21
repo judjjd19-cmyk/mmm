@@ -95,19 +95,30 @@ def host_add_verified_imports(source: str, *, symbols: dict,
     Any ambiguous simple name is a hard error, not a guess. Unknown names are
     left for javac's concrete error (e.g. same-package sibling declarations).
     """
+    index = FileAPIEvidence(symbols, target_path=target_path, owner=owner)
+    return resolve_imports(source, index)
+
+
+def _candidates(simple, index, scope):
+    explicit = (scope or {}).get(simple, ())
+    return sorted(explicit) or sorted({
+        name for name in index.simple.get(simple, ()) if index._accessible(name)})
+
+
+def resolve_imports(source, index, *, scope=None):
+    """Use a feature's explicit dependency and callback scope before global lookup."""
     if re.search(r"(?m)^\s*import\s", source):
         raise ValueError("JAVA_HOST_IMPORTS_MUST_BE_HOST_OWNED")
     package_match = re.match(r"\s*package\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;", source)
     if not package_match:
         raise ValueError("JAVA_HOST_IMPORTS_PACKAGE_REQUIRED")
     package = package_match.group(1)
-    index = FileAPIEvidence(symbols, target_path=target_path, owner=owner)
+    owner = index.owner
     imports: set[str] = set()
     for simple in sorted(_type_mentions(source)):
         if simple in _JAVA_LANG:
             continue
-        candidates = sorted(set(name for name in index.simple.get(simple, ())
-                                if index._accessible(name)))
+        candidates = _candidates(simple, index, scope)
         # Types in this package or nested inside this owner need no imports.
         if package + "." + simple in candidates or owner + "." + simple in candidates:
             continue

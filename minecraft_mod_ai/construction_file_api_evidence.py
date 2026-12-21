@@ -291,6 +291,28 @@ class FileAPIEvidence:
         return {'target_api': declarations, 'class_members': records, 'source': [],
                 'typed_input_producers': []}
 
+    def _repair_members(self, name, used, missing, requested):
+        options, chosen = self._selected_members(name, used, missing)
+        absent = requested - {row.get("name") for _, row in options}
+        if not absent:
+            return options, chosen, absent
+        # Only rank real, accessible declarations of this receiver. Similar
+        # spelling offers alternatives for the author, never automatic aliases.
+        def terms(value):
+            return set(re.findall(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+", value)) - {
+                "get", "set", "is", "has", "can", "of", "to", "with"}
+
+        wanted = {part.lower() for word in absent for part in terms(word)}
+        def score(item):
+            member = item[1]["name"]
+            overlap = sum(part.lower() in wanted for part in terms(member))
+            return (member in requested, overlap, member in used)
+
+        # Preserve representative overloads and factories already selected.
+        alternatives = [(key, row) for key, row in options if score((key, row))[1]]
+        ranked = sorted(dict(chosen + alternatives).items(), key=score, reverse=True)
+        return options, ranked, absent
+
     def records(self, owners, *, source='', diagnostic='', intent=''):
         roots = list(dict.fromkeys(canonical_type_name(name) for name in owners))
         roots = [name for name in roots if self._accessible(name)]
@@ -323,11 +345,10 @@ class FileAPIEvidence:
                 continue
             seen.add(name)
             declaration = self.symbols[self.classes[name]]
-            options, chosen = self._selected_members(name, used, missing)
-            record = self._class_record(name, declaration, options, chosen)
             owner_missing = set().union(*(names for location, names in missing_at.items()
                 if name == location or name.endswith('.' + location)))
-            absent = owner_missing - {row.get('name') for _, row in options}
+            options, chosen, absent = self._repair_members(name, used, missing, owner_missing)
+            record = self._class_record(name, declaration, options, chosen)
             if absent:
                 record['unavailable_requested_members'] = sorted(absent)
             answer.append(record)

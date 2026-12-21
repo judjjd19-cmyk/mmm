@@ -131,8 +131,20 @@ def feature_callbacks(events):
 
 
 def _repair_signatures(records):
+    # Lead with javac's negative facts, then rotate through receiver types.
     for record in records:
-        for row in record.get("members", ()):
+        for name in record.get("unavailable_requested_members", ()):
+            yield f"{record['verified_class']} :: unavailable {name}"
+    for priority in (True, False):
+        yield from _interleaved_members([r for r in records
+                                        if bool(r.get("unavailable_requested_members")) == priority])
+
+
+def _interleaved_members(records):
+    for group in zip_longest(*(record.get("members", ()) for record in records)):
+        for record, row in zip(records, group):
+            if row is None:
+                continue
             name = row["name"]
             if "parameters" in row:
                 params = row.get("generic_parameters") or row["parameters"]

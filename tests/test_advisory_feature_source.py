@@ -19,8 +19,8 @@ def test_direct_author_does_not_require_planned_registration(monkeypatch, tmp_pa
                          "content_owner_classes_json": '[{"registry_path":"waypoint"}]',
                          "construction_behaviors_json": '[{"behavior_id":"plan_only"}]',
                          "source_ui_callbacks_json": '[{"action_id":"plan_only"}]'}}
-    source = "package demo; public final class Feature implements ModInitializer { public void onInitialize() { register(); } private void register() { Marker.install(); } }"
-    router = SimpleNamespace(generate_structured_data=Mock(return_value={"source": source}))
+    router = SimpleNamespace(generate_structured_data=Mock(return_value={
+        "initializer_body": "register();", "members": "private void register() { Marker.install(); }"}))
     verifier = Mock()
     monkeypatch.setattr(author, "_verify_full_source", verifier)
     api = java_source_units(
@@ -31,7 +31,10 @@ def test_direct_author_does_not_require_planned_registration(monkeypatch, tmp_pa
         "project_root": tmp_path, "target": {"loader": "fabric"},
         "symbols": {}, "prerequisite_hashes": {}, "source_pages": {"Marker.java": api},
     })
-    assert result.strip() == source
+    assert "public final class Feature implements net.fabricmc.api.ModInitializer" in result
+    assert "void onInitialize() {\nregister();" in result
+    assert "private void register() { Marker.install(); }" in result
+    assert verifier.call_args.args[0] == result
     checked = verifier.call_args.args[1]["bindings"]
     assert checked["request_feature_entrypoint"]
     assert "construction_behaviors_json" not in checked
@@ -49,14 +52,13 @@ def test_direct_author_does_not_require_planned_registration(monkeypatch, tmp_pa
 def test_direct_author_corrects_real_compiler_feedback(monkeypatch, tmp_path):
     spec = {"target_path": "src/main/java/demo/Feature.java", "requirement": "Toggle a lantern.",
             "bindings": {"request_feature_entrypoint": True}}
-    candidate = "package demo; public final class Feature { }"
-    corrected = "package demo; public final class Feature implements ModInitializer { public void onInitialize() { Lantern.install(); } }"
     router = SimpleNamespace(generate_structured_data=Mock(side_effect=[
-        {"source": candidate}, {"source": corrected}]))
+        {"initializer_body": "BadCallback.install();", "members": ""},
+        {"initializer_body": "Lantern.install();", "members": ""}]))
     router.input_context_accounting = Mock(return_value=SimpleNamespace(
         context_tokens=8192, remaining_tokens=7600))
     member = {"name": "install", "parameters": [], "return_type": "void", "static": True}
-    monkeypatch.setattr(author, "_diagnostic_api_evidence", lambda *args: [
+    monkeypatch.setattr(author, "_diagnostic_api_evidence", lambda *args, **kwargs: [
         {"verified_class": f"demo.Api{i}", "members": [member]} for i in range(5000)
     ])
     verifier = Mock(side_effect=[ValueError("cannot find symbol BadCallback"), None])
@@ -67,12 +69,12 @@ def test_direct_author_corrects_real_compiler_feedback(monkeypatch, tmp_path):
         package="demo", name="Feature", original_requests=["Let players toggle a lantern."],
     )
 
-    assert result.strip() == corrected
+    assert "Lantern.install();" in result and "BadCallback" not in result
     messages = router.generate_structured_data.call_args.args[1]
     assert len(messages) == 2
     assert len(messages[1]["content"].encode()) < 4096
     payload = json.loads(messages[1]["content"])
-    assert payload["candidate"] == candidate
+    assert payload["candidate"] == verifier.call_args_list[0].args[0]
     assert payload["compiler_feedback"] == ["cannot find symbol BadCallback"]
     assert payload["target_signatures"][0] == "demo.Api0 :: static void install()"
     spec["bindings"].update(
@@ -106,3 +108,62 @@ def test_live_token_count_retains_late_callbacks_only_when_output_still_fits():
     assert pack(5000) == callbacks
     dense = pack(900)
     assert dense and len(dense) < len(callbacks) and dense == callbacks[:len(dense)]
+
+
+def test_client_repairs_only_failed_members_and_recomputes_imports(tmp_path):
+    from minecraft_mod_ai.construction_file_api_evidence import FileAPIEvidence
+    from minecraft_mod_ai.feature_java_unit import author_unit
+
+    target = "src/client/java/demo/Lights.java"
+    task = {"package": "demo", "class": "Lights", "initializer": "ClientModInitializer"}
+    index = FileAPIEvidence({}, target_path=target, owner="demo.Lights")
+    preserved = 'private String label() { return "조명"; }'
+    responses = []
+
+    def generate(role, messages, *, data_name, parameters):
+        payload = json.loads(messages[1]["content"])
+        if not responses:
+            assert list(parameters["properties"]) == ["initializer_body", "members"]
+            return {"initializer_body": "OldLamp.on();\nOldLamp.on();", "members":
+                    preserved + "\nprivate int shade() { return Palette.missing(); }"}
+        fields = payload["repair_regions"]
+        assert len(fields) == 2
+        assert list(parameters["properties"]) == list(fields)
+        assert "Other" not in str(payload["compiler_feedback"])
+        return {key: ("NewLamp.on();" if "onInitializeClient" in info["signature"]
+                      else "return 7;") for key, info in fields.items()}
+
+    def verify(source):
+        responses.append(source)
+        if len(responses) == 1:
+            assert "import library.OldLamp;" in source
+            lines = [i for i, line in enumerate(source.splitlines(), 1)
+                     if "OldLamp.on()" in line or "Palette.missing" in line]
+            assert len(lines) == 3
+            raise ValueError("JAVA_PROJECT_ANALYSIS_FAILED: path/OtherLights.java:6: error: Other\n" +
+                             "\n".join(f"path/Lights.java:{i}: error: cannot find symbol" for i in lines))
+
+    project = ["library.OldLamp :: void on()", "library.NewLamp :: void on()"]
+    result = author_unit(SimpleNamespace(generate_structured_data=generate), task, project,
+                         [], [], index, verify, lambda *_: [], 2048)
+    assert result == responses[1] and len(responses) == 2
+    assert preserved in result and "return 7;" in result
+    assert "import library.NewLamp;" in result and "OldLamp" not in result
+    assert "implements net.fabricmc.api.ClientModInitializer" in result
+
+
+def test_repair_evidence_exposes_receiver_alternatives_and_negative_facts():
+    from minecraft_mod_ai.direct_feature_source import _repair_signatures
+
+    owner = "demo.Motion"
+    symbols = {owner: {"kind": "CLASS", "owner": owner, "name": "Motion", "access": 1}}
+    for name in [*(f"apply{i}" for i in range(40)), "readElapsedTime", "getTimeInternal"]:
+        symbols[owner + "#" + name] = {
+            "kind": "METHOD", "name": name, "owner": owner, "parameters": [],
+            "return_type": "long", "access": 2 if name == "getTimeInternal" else 1}
+    records = author._diagnostic_api_evidence(
+        {"symbols": symbols}, "package test; import demo.Motion; class A { Motion m; }",
+        "cannot find symbol\n symbol: method getTime()\n location: variable m of type Motion")
+    rows = list(_repair_signatures(records))
+    assert rows[:2] == ["demo.Motion :: unavailable getTime", "demo.Motion :: long readElapsedTime()"]
+    assert "getTimeInternal" not in str(rows)
