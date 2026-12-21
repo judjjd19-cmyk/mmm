@@ -12,19 +12,27 @@ from .source_data_progress import SourceDataProgress
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
 
-def _fields(levels):
+def _fields(levels, references=()):
     # The llama transport encodes numeric JSON as decimal strings. Tag
     # them so "001" and similar string identifiers never change type.
     number = closed_object({"numeric": {"type": "string", "maxLength": 64,
                               "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"}})
-    choices = [token_budgeted_text({"type": "string"}), {"type": "boolean"}, number]
+    choices = [token_budgeted_text({"type": "string"}), {"type": "boolean"}, number, *references]
     if levels:
-        choices.append(closed_object({"fields": _fields(levels - 1)}))
+        choices.append(closed_object({"fields": _fields(levels - 1, references)}))
     value = {"anyOf": [*choices, token_budgeted_array({"anyOf": choices})]}
     return token_budgeted_array(closed_object({"key": token_budgeted_text(), "value": value}), min_items=1)
 
 
-_SCHEMA = closed_object({"entries": _fields(2)})
+def _resolve_refs(value, ids):
+    """Lower catalogue operands to the exact registered IDs before Java rendering."""
+    if isinstance(value, list):
+        return [_resolve_refs(item, ids) for item in value]
+    if isinstance(value, dict):
+        if "registered" in value:
+            return ids[value["registered"]]
+        return {key: _resolve_refs(item, ids) for key, item in value.items()}
+    return value
 
 
 def _emit(nodes, path, value, pointer):
@@ -55,21 +63,34 @@ def _emit_fields(nodes, path, fields, pointer):
         _emit(nodes, (*path, key), field["value"], pointer)
 
 
+def _registered_entries(data):
+    return [{"key": key, "value": {"fields": fields}} for key, fields in data.items()]
+
+
 def _batch_contract(evidence):
     rows = evidence["source_records"]
     registration = rows[0].get("registration") if len(rows) == 1 else None
-    if not registration:
-        return _SCHEMA, "Return entries of {key,value}. Each top-level key is a distinct lookup key. "
-    return (closed_object({key: _fields(0) for key in registration["item_ids"]}),
-            "All registered item IDs are fixed top-level keys. For each, return a nonempty list "
-            "of {key,value} property pairs. Follow the registration requirements and supply "
-            "the declared static attributes. Do not substitute examples for the registered IDs. ")
+    if registration:
+        keys = registration["item_ids"]
+        return (closed_object({key: _fields(0) for key in keys}),
+                "All registered item IDs are fixed top-level keys. For each, return a nonempty list "
+                "of {key,value} property pairs. Follow the registration requirements and supply "
+                "the declared static attributes. Do not substitute examples for the registered IDs. ",
+                _registered_entries)
+    return _lookup_contract(evidence.get("registered_ids", ()))
 
 
-def _batch_entries(data, schema):
-    if schema is _SCHEMA:
-        return data["entries"]
-    return [{"key": key, "value": {"fields": data[key]}} for key in schema["properties"]]
+def _lookup_contract(ids):
+    instruction = "Return entries of {key,value}. Each top-level key is a distinct lookup key. "
+    references = []
+    if ids:
+        references.append(closed_object({"registered": {
+            "type": "integer", "minimum": 0, "maximum": len(ids) - 1}}))
+        instruction += (
+            "For registered game objects use {registered: zero-based index in registered_ids}. "
+            "Use the exact ID for an object used as a key. Keep ordinary labels as strings. ")
+    schema = closed_object({"entries": _fields(2, references)})
+    return schema, instruction, lambda data: _resolve_refs(data["entries"], ids)
 
 
 def _remember_registry_row(signatures, value):
@@ -108,7 +129,7 @@ def _request_registry_entries(delegate, evidence, schema, instructions, data_nam
         + "Every key inside entries or any {fields:[...]} list MUST be non-empty and "
         "unique at that level; to store multiple records under one category, use an "
         "array of {fields:[...]} records under a single key or give each entry a distinct "
-        "lookup key. Use strings for identifiers, {numeric:\"2\"} for numbers, booleans, "
+        "lookup key. Use {numeric:\"2\"} for numbers, booleans, "
         "arrays or {fields:[{key,value},...]} for records. Preserve ordered groups as arrays "
         "of records, including all declared keys, quantities, field names, and relationships. "
         "Keep every data entry concrete and usable. Do not add headings, wrappers, example "
@@ -126,9 +147,10 @@ def _request_registry_entries(delegate, evidence, schema, instructions, data_nam
     )
 
 
-def _collect_with_key_repair(delegate, evidence, schema, instructions, name, pointer, validate):
+def _collect_with_key_repair(delegate, evidence, name, pointer, validate):
+    schema, instructions, decode = _batch_contract(evidence)
     reply = _request_registry_entries(delegate, evidence, schema, instructions, name)
-    entries = _batch_entries(validate(reply, schema), schema)
+    entries = decode(validate(reply, schema))
     bad = _find_key_violations(entries)
     if bad:
         note = (
@@ -137,7 +159,7 @@ def _collect_with_key_repair(delegate, evidence, schema, instructions, name, poi
             + ". Re-emit the complete registry with strictly unique, non-empty keys at every map level."
         )
         reply = _request_registry_entries(delegate, evidence, schema, instructions, name + "_repair", note)
-        entries = _batch_entries(validate(reply, schema), schema)
+        entries = decode(validate(reply, schema))
     nodes = []
     _emit_fields(nodes, (), entries, pointer)
     return {"root_kind": "map", "root_text": "", "nodes": nodes}
@@ -150,5 +172,4 @@ def collect_registry_entries(delegate, messages, identity, pointer, validate):
     # incremental tree protocol rather than giving the model two contracts.
     evidence = json.loads(messages[-1]["content"])
     evidence.pop("contract", None)
-    schema, instructions = _batch_contract(evidence)
-    return _collect_with_key_repair(delegate, evidence, schema, instructions, name, pointer, validate)
+    return _collect_with_key_repair(delegate, evidence, name, pointer, validate)

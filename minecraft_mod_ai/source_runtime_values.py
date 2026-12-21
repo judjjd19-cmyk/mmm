@@ -1578,7 +1578,7 @@ def verify_materialized_runtime_values(
                 if producer_body is None:
                     raise ValueError(
                         "SOURCE_RUNTIME_VALUE_PRODUCER_BODY_MISSING: " + source_name)
-                if original_plan.get("clock_registry_projection") is not None:
+                if original_plan.keys() & {"clock_registry_projection", "design_source_receipt"}:
                     from .source_runtime_reuse import trace_runtime_source_output
                     trace_runtime_source_output(
                         raw, method, expected_expression=original_plan["expression"])

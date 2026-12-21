@@ -163,9 +163,9 @@ def _owned_resource_names_value(
                for word in expected)
 
 
-def _design_kind(record, static_kinds, direct_ref, source_records):
-    from .runtime_data_record_views import is_registry_record
-    return (record.get("kind") in static_kinds or is_registry_record(record)
+def _design_kind(record, direct_ref, source_records):
+    from .runtime_data_record_views import RESOURCE_KINDS, is_registry_record
+    return (record.get("kind") in RESOURCE_KINDS or is_registry_record(record)
             or (direct_ref is not None and _declared_resource(record, source_records)))
 
 
@@ -198,10 +198,6 @@ def resolve_owned_design_data_resource(
         return None
     from .host_rule_provenance import observation_words
 
-    static_kinds = {
-        "configuration", "registry", "mapping", "table", "schedule",
-        "constant", "data", "settings", "list", "set",
-    }
     # An explicit user policy is one admission path. A uniquely named,
     # same-requirement creative data resource is another. The model is allowed
     # to invent NEW recipes/registries needed to implement a source request,
@@ -241,7 +237,7 @@ def resolve_owned_design_data_resource(
             continue
         record = entry["record"]
         if (record.get("source_requirement_id") != owner
-                or not _design_kind(record, static_kinds, direct_ref, source_records)
+                or not _design_kind(record, direct_ref, source_records)
                 or record.get("source_value_owner") in {
                     "runtime", "world", "entity", "player", "inventory"}):
             continue
