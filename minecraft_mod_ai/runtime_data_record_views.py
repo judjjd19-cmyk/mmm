@@ -13,6 +13,11 @@ from collections.abc import Mapping
 
 from .host_rule_provenance import observation_words
 
+RESOURCE_KINDS = frozenset({
+    "configuration", "registry", "mapping", "table", "schedule",
+    "constant", "data", "settings", "list", "set",
+})
+
 _OWNER_ROLES = {"service", "system"}
 _REGISTRY_WORDS = {"registry", "registries"}
 _TABLE_RE = re.compile(r"^([^()]+)\(([^()]+)\)\s*$")
@@ -278,6 +283,15 @@ def data_record_view(source_name, record, record_ref=None):
     return None
 
 
+def _resource_name_words(record):
+    # A category describes the container, not the identity of its contents.
+    # A write to another named state may use the same container type.
+    kind_words = _words(record.get("kind", ""))
+    if kind_words <= RESOURCE_KINDS:
+        kind_words = set()
+    return kind_words
+
+
 def view_mutation_is_possible(behavior, name, record, record_ref=None):
     """A mention of a read-only registry is not itself a write.
 
@@ -289,7 +303,7 @@ def view_mutation_is_possible(behavior, name, record, record_ref=None):
     if view is None:
         return True
     direct = view.startswith("record:")
-    kind_words = _words(record.get("kind", ""))
+    kind_words = _resource_name_words(record)
     for write in behavior.get("runtime_state_writes") or ():
         write_view = data_record_view(write, record, record_ref)
         if (write == name or write_view == view

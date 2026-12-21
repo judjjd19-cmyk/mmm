@@ -1,4 +1,4 @@
-"""Reuse a checked live source output across explicit worksheet obligations.
+"""Reuse a compiled source output across explicit worksheet obligations.
 
 A source value is not a lifecycle command. A value obligation may bind an
 already scheduled producer with the same original requirement. Its canonical
@@ -18,70 +18,97 @@ _PRODUCER = re.compile(r"produceRuntime[a-f0-9]{16,64}")
 _HANDLER = re.compile(r"handleBehavior[a-f0-9]{20}")
 
 
-def select_source_runtime_bindings(router, units, runtime_slots, events):
-    """Offer already verified live outputs, never a fabricated candidate.
-
-    Scope to the exact declared value-only source port. No model choice
-    can discharge an unrelated or compound obligation.
-    """
-    from .first_pass_java_declarations import callback_parameter_metadata
+def _value_binding(unit, plan, source_name):
+    """Resolve the same worksheet output during emission and checkpoint replay."""
     from .producer_port_graph import checked_projection_value_port
+    from .runtime_data_record_views import direct_record_view
+    from .host_authored_data_producer import _sha
+
+    record = unit["source_platform_record"]
+    requirement = record.get("source_requirement_id")
+    if not requirement or not isinstance(plan, Mapping):
+        return None
+    ref = unit["source_platform_record_ref"]
+    row = {"record_ref": ref, "record": record}
+    data = plan.get("design_source_receipt")
+    if isinstance(data, Mapping):
+        # A whole-record read owns the entire data definition. Its prose
+        # spans describe the same value, not independent Java mutations.
+        # Partial views, behavior/registration work and other records stay
+        # with their own producers, even under the same requirement.
+        if (plan.get("provenance") != "host_authored_design_data_unverified"
+                or data.get("source_requirement_id") != requirement
+                or data.get("owned_source_refs") != [ref]
+                or data.get("source_records_sha256") != _sha([row])
+                or direct_record_view(source_name, record, ref) is None
+                or "source_behavior" in record or "source_output" in record):
+            return None
+        digest = data["source_value_sha256"]
+        port = _sha([row, unit["source_platform_atomic"], plan["java_type"], digest])
+    else:
+        fact = plan.get("clock_registry_projection")
+        if (not isinstance(fact, Mapping) or "policy_behavior" in fact
+                or fact.get("original_requirement_id") != requirement):
+            return None
+        port = checked_projection_value_port(unit, plan=plan, source_name=source_name)
+        if port is None:
+            return None
+        digest = plan["clock_registry_projection_sha256"]
+    return {"source_requirement_id": requirement, "source_record": row,
+            "source_port_sha256": port, "projection_sha256": digest}
+
+
+def _select_output(unit, slots):
+    # Several callbacks may consume the same immutable value. Give its
+    # declaration one deterministic home, retaining every callback's read.
+    choices = {}
+    for behavior_id, slot in slots:
+        plan, name = slot["plan"], slot["source_name"]
+        binding = _value_binding(unit, plan, name)
+        if binding is None:
+            continue
+        key = (binding["source_port_sha256"] if "design_source_receipt" in plan
+               else (behavior_id, name))
+        choices.setdefault(key, (behavior_id, slot, binding))
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def select_source_runtime_bindings(router, units, runtime_slots, events):
+    """Compile a worksheet value once, through its existing callback producer."""
+    from .first_pass_java_declarations import callback_parameter_metadata
     from .runtime_source_scheduler import verify_runtime_source_execution_receipt
     from .source_platform_data_compiler import source_data_candidate
     if not units or not runtime_slots:
         return {}
-    candidates = []
-    for behavior_id, slots in sorted(runtime_slots.items()):
-        for slot in slots:
-            plan = slot["plan"]
-            fact = plan.get("clock_registry_projection")
-            # Only checked live output contracts with a canonical source
-            # record can currently discharge a worksheet value obligation.
-            if not isinstance(fact, Mapping) or "policy_behavior" in fact:
-                continue
-            verify_runtime_source_execution_receipt(
-                plan, behavior_id=behavior_id, source_name=slot["source_name"])
-            event = events.get(behavior_id)
-            if not isinstance(event, Mapping):
-                raise ValueError("SOURCE_RUNTIME_REUSE_CALLBACK_ABI_MISSING")
-            if not _PRODUCER.fullmatch(plan["name"]):
-                raise ValueError("SOURCE_RUNTIME_REUSE_PRODUCER_ID_INVALID")
-            candidates.append({
-                "behavior_id": behavior_id, "producer": plan["name"],
-                "source_name": slot["source_name"],
-                "source_requirement_id": fact["original_requirement_id"],
-                "source_record": fact["registry"],
-                "java_type": plan["java_type"],
-                "item_types": plan.get("item_types", []),
-                "parameters": callback_parameter_metadata(event),
-                "throws": list(event.get("throws") or []),
-                "type_parameters": ", ".join(event.get("type_parameters") or []),
-                "expression": plan["expression"],
-                "projection_sha256": plan["clock_registry_projection_sha256"],
-                "_checked_plan": plan,
-            })
+    slots = [(owner, slot) for owner, values in sorted(runtime_slots.items())
+             for slot in values]
     chains = {}
     for unit in units:
         if source_data_candidate(unit):
             continue
-        record = unit["source_platform_record"]
-        requirement = record.get("source_requirement_id")
-        available = []
-        for candidate in candidates:
-            if not requirement or candidate["source_requirement_id"] != requirement:
-                continue
-            port = checked_projection_value_port(
-                unit, plan=candidate["_checked_plan"], source_name=candidate["source_name"])
-            if port is not None:
-                available.append(dict(
-                    {key: value for key, value in candidate.items() if key != "_checked_plan"},
-                    source_port_sha256=port))
-        # Identity is fixed by upstream source definition, never a model
-        # decision about whether another obligation happens to sound similar.
-        if len(available) != 1:
+        output = _select_output(unit, slots)
+        if output is None:
             continue
-        selected = available[0]
-        unit["host_source_runtime_binding"] = dict(selected)
+        behavior_id, slot, binding = output
+        plan = slot["plan"]
+        if plan["name"] not in chains:
+            verify_runtime_source_execution_receipt(
+                plan, behavior_id=behavior_id, source_name=slot["source_name"])
+        event = events.get(behavior_id)
+        if not isinstance(event, Mapping):
+            raise ValueError("SOURCE_RUNTIME_REUSE_CALLBACK_ABI_MISSING")
+        if not _PRODUCER.fullmatch(plan["name"]):
+            raise ValueError("SOURCE_RUNTIME_REUSE_PRODUCER_ID_INVALID")
+        selected = {
+            **binding, "behavior_id": behavior_id, "producer": plan["name"],
+            "source_name": slot["source_name"], "java_type": plan["java_type"],
+            "item_types": plan.get("item_types", []),
+            "parameters": callback_parameter_metadata(event),
+            "throws": list(event.get("throws") or []),
+            "type_parameters": ", ".join(event.get("type_parameters") or []),
+            "expression": plan["expression"],
+        }
+        unit["host_source_runtime_binding"] = selected
         chains.setdefault(selected["producer"], []).append(unit)
     for producer, chain in chains.items():
         if len({unit["name"] for unit in chain}) != len(chain):
@@ -335,16 +362,9 @@ def verify_runtime_binding_manifest(units, reused, manifest, plans):
         if not isinstance(owner, str) or not isinstance(source_name, str):
             raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_OWNER_INVALID")
         plan = plans.get(owner, {}).get(source_name)
-        fact = plan.get("clock_registry_projection") if isinstance(plan, Mapping) else None
-        from .producer_port_graph import checked_projection_value_port
-        port = checked_projection_value_port(unit, plan=plan, source_name=source_name)
-        if (port is None or entry.get("source_port_sha256") != port
-                or not isinstance(fact, Mapping)
-                or entry.get("source_requirement_id") != unit["source_platform_record"].get("source_requirement_id")
-                or entry.get("source_requirement_id") != fact.get("original_requirement_id")
-                or entry.get("source_record") != fact.get("registry")
+        binding = _value_binding(unit, plan, source_name)
+        if (not binding or any(entry.get(key) != value for key, value in binding.items())
                 or entry.get("java_type") != plan.get("java_type")
-                or entry.get("projection_sha256") != plan.get("clock_registry_projection_sha256")
                 or entry.get("producer") != plan.get("name")
                 or reused[name]["producer_method"] != plan.get("name")
                 or reused[name]["next_method"] != entry.get("next_method")

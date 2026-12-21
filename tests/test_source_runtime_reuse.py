@@ -221,3 +221,48 @@ def test_untyped_record_cannot_be_reused_even_with_same_record_identity(monkeypa
     assert select_source_runtime_bindings(None, units,
         {BEHAVIOR: [{"source_name": SOURCE_NAME, "plan": plan}]},
         {BEHAVIOR: {"parameters": ["int"], "return_type": "void"}}) == {}
+
+
+def test_whole_record_uses_one_compiled_value_across_consumers():
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+
+    ref = "resources_and_ui.data_resources[7]"
+    row = {"record_ref": ref, "record": {
+        "source_requirement_id": "routes", "kind": "registry", "owner": "Transit",
+        "purpose": "Fare by destination; shared by all terminals."}}
+    units = source_platform_units([row], side="COMMON")
+    api = [{"authority": "materialized_prerequisite_declarations",
+            "source_sha256": "a" * 64, "types": [{
+                "owner": "demo.Items", "publicly_accessible": True,
+                "registered_fields": ["PASS"],
+                "registration_keys": {"PASS": {"id": "demo:ticket"}}}]}]
+    calls = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            calls.append(data_name)
+            assert json.loads(messages[-1]["content"])["registered_ids"] == ["demo:ticket"]
+            return {"entries": [{"key": "north", "value": {"registered": 0}}]}
+
+    events, slots, shared = {}, {}, None
+    for owner in ("board", "transfer"):
+        behavior = {"behavior_id": owner, "requirement_id": "routes",
+                    "source_quote": "Make a rail pass system.",
+                    "runtime_state_reads": [ref], "runtime_state_writes": ["player.trip_registry"],
+                    "effects": "Look up the fare. Update the trip registry."}
+        shared = plan_runtime_value(
+            router=Router(), behavior=behavior, source_name=ref,
+            binding={"binding": "world_state", "original_name": ref,
+                     "semantic_status": "host_classified_unbound_read", "observation": ref},
+            callback_params=[], symbols={}, source_records=[row], materialized_prerequisite_api=api,
+            strict_source=True, allow_source_authoring=True, shared_plan=shared)
+        events[owner] = {"parameters": []}
+        slots[owner] = [{"source_name": ref, "plan": shared}]
+    heads = select_source_runtime_bindings(None, units, slots, events)
+    assert len(calls) == len(heads) == 1
+    assert '"demo:ticket"' in shared["expression"]
+    assert all(unit["host_source_runtime_binding"]["expression"] == shared["expression"]
+               for unit in units)
+    other = source_platform_units([{**row, "record": {**row["record"], "purpose": "Timetable"}}],
+                                  side="COMMON")
+    assert not select_source_runtime_bindings(None, other, slots, events)

@@ -875,54 +875,12 @@ def execute_missing_runtime_producer(
     requirement = graph.get("required_java_type")
     if not isinstance(name, str) or not name:
         raise ValueError("SOURCE_WORK_NAME_REQUIRED")
-    # An external caller or replay must not authorize immutable data just by
-    # setting allow_design_data=True. Recompute the exact original-source
-    # authority at the FINAL producer boundary, not only at plan setup.
-    if allow_design_data:
-        from .runtime_source_authority import explicitly_owned_design_data
-        allow_design_data = (
-            isinstance(behavior, Mapping)
-            and explicitly_owned_design_data(
-                behavior, name, graph.get("binding"), source_records)
-        )
-
-    def exact_design_data_owner() -> bool:
-        """Resolve an unmaterialized data work item from its actual owner.
-
-        A canonical, same-feature data-resource declaration is stronger
-        evidence of a *design-data* producer than an unrelated world getter.
-        Prefer explicit value identity; a single same-owner resource is also
-        unambiguous. Multiple different resources without an exact identity
-        still require semantic classification instead of arbitrary selection.
-        """
-        if not isinstance(behavior, Mapping):
-            return False
-        requirement_id = str(behavior.get("requirement_id") or "")
-        if not requirement_id:
-            return False
-        candidates = [
-            entry["record"]
-            for entry in source_records
-            if isinstance(entry, Mapping)
-            and isinstance(entry.get("record"), Mapping)
-            and str(entry.get("record_ref") or "").startswith(
-                "resources_and_ui.data_resources[")
-            and entry["record"].get("source_requirement_id")
-                == requirement_id
-        ]
-        if not candidates:
-            return False
-        exact = [
-            row for row in candidates
-            if row.get("source_value_name") == name
-        ]
-        if len(exact) > 1:
-            raise SourceWorkExecutionBlocked(
-                "runtime_producer", "DESIGN_DATA_EXACT_SOURCE_OWNER_AMBIGUOUS")
-        # Merely sharing a requirement ID or being the only resource in a
-        # worksheet does not prove that this data record produces THIS value.
-        # Without a named source owner, require a separate semantic decision.
-        return len(exact) == 1
+    # Use the same owner for type selection and generation. Never infer a
+    # second identity from the number of resources or a matching getter.
+    from .runtime_source_authority import resolve_owned_design_data_resource
+    table_owner = resolve_owned_design_data_resource(
+        behavior, name, graph.get("binding"), source_records) if allow_design_data else None
+    allow_design_data = table_owner is not None
 
     def verified_hook(task, _dependencies):
         # An inspected no-argument callback is a real ABI. Distinguish it
@@ -1039,9 +997,7 @@ def execute_missing_runtime_producer(
                 raise SourceWorkExecutionBlocked(
                     task["id"], "SHARED_REGISTRY_POLICY_CLOCK_UNAVAILABLE")
         if allow_source_authoring and allow_design_data and not rejected and pinned_ref is None:
-            from .runtime_source_authority import resolve_owned_design_data_resource
             from .host_authored_data_producer import produce_requirement_design_data
-            table_owner = resolve_owned_design_data_resource(behavior, name, graph.get("binding"), source_records)
             from .runtime_data_record_views import data_record_view
             if (table_owner and (table_owner["record"].get("runtime_conversion_table")
                                  or data_record_view(name, table_owner["record"],
@@ -1049,7 +1005,8 @@ def execute_missing_runtime_producer(
                     and requirement in (None, "java.util.Map", "java.util.List")):
                 return produce_requirement_design_data(
                     router, behavior=behavior, source_name=name,
-                    required_java_type=requirement, source_records=source_records)
+                    required_java_type=requirement, source_records=source_records,
+                    prerequisite_api=materialized_prerequisite_api)
         if not options and allow_source_authoring:
             # A formula is a new executable producer, not an existing API
             # whose name happens to resemble the output. Resolve each exact
@@ -1135,73 +1092,9 @@ def execute_missing_runtime_producer(
                 mode = ("live_derived" if contract["format"] == "live_derived"
                         else "new_readonly_design_data")
             else:
-                mode = (
-                    "new_readonly_design_data"
-                    if allow_design_data and (
-                        exact_design_data_owner() or not semantic_live)
-                    else "live_derived"
-                )
-            # Exact owned design resources have precedence. Otherwise,
-            # a real callable live receiver is stronger evidence than the
-            # merely optional ability to invent read-only design data. Only
-            # classify when no viable inspected live read is available.
-            if (contract is None
-                    and allow_design_data
-                    and mode != "new_readonly_design_data"
-                    and not _inspected_authorable_getters(
-                        callback_params, symbols,
-                        inspected_planner=inspected_planner)):
-                if not isinstance(behavior, Mapping):
-                    raise SourceWorkExecutionBlocked(
-                        task["id"], "DESIGN_DATA_OWNER_REQUIRED")
-                from .fixed_template_generation import _validate_native_arguments
-                strategy_schema = {
-                    "type": "object",
-                    "properties": {"producer": {
-                        "type": "string",
-                        "enum": ["live_derived", "new_readonly_design_data"],
-                    }},
-                    "required": ["producer"],
-                    "additionalProperties": False,
-                }
-                try:
-                    strategy = router.generate_structured_data(
-                        "coder", [
-                            {"role": "system", "content": (
-                                "Choose an executable source-production class. "
-                                "new_readonly_design_data authors a NEW, unverified "
-                                "configuration from the original creative design "
-                                "requirement; live_derived reads the actual changing "
-                                "world via checked Java APIs. Never claim that a "
-                                "new design table is native Minecraft state."
-                            )},
-                            {"role": "user", "content": json.dumps({
-                                "original_source_quote": graph.get(
-                                    "original_source_quote"),
-                                "behavior_intent": behavior.get("intent"),
-                                "behavior_effect": behavior.get("effects"),
-                                "source_name": name,
-                                "required_java_type": requirement,
-                                "inspected_callback_parameters": list(callback_params),
-                                "data_resource_refs": [
-                                    entry.get("record_ref")
-                                    for entry in source_records
-                                    if isinstance(entry, Mapping)
-                                    and str(entry.get("record_ref") or "").startswith(
-                                        "resources_and_ui.data_resources[")
-                                ],
-                            }, sort_keys=True, ensure_ascii=False, default=str)},
-                        ],
-                        data_name="runtime_producer_source_class_" +
-                        str(task["id"]).partition(":")[2],
-                        parameters=strategy_schema,
-                    )
-                    mode = _validate_native_arguments(
-                        strategy, strategy_schema)["producer"]
-                except (ValueError, RuntimeError) as exc:
-                    raise SourceWorkExecutionBlocked(
-                        task["id"], "SOURCE_PRODUCER_CLASSIFICATION_FAILED: "
-                        + str(exc)[:240]) from exc
+                exact = table_owner and table_owner["record"].get("source_value_name") == name
+                mode = ("new_readonly_design_data" if allow_design_data and (exact or not semantic_live)
+                        else "live_derived")
             try:
                 if mode == "new_readonly_design_data":
                     from .host_authored_data_producer import (
@@ -1227,8 +1120,8 @@ def execute_missing_runtime_producer(
                         options = [produce_requirement_design_data(
                             router, behavior=behavior,
                             source_name=name,
-                            required_java_type=effective_type,
-                            source_records=source_records)]
+                            required_java_type=effective_type, source_records=source_records,
+                            prerequisite_api=materialized_prerequisite_api)]
                 else:
                     options = [_author_new_checked_producer(
                         router, graph, callback_params, symbols, effective_type,

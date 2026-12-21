@@ -157,12 +157,17 @@ def _collect_new_data(delegate, messages, identity, root, direct_ref, record):
         delegate, messages, "design_data_nodes_" + identity, fixed_root_kind=root)
 
 
+def _registered_ids(prerequisite_api):
+    from .registry_collection_state import registered_identifiers
+    return sorted({key for key in registered_identifiers(prerequisite_api).values() if key})
+
+
 def produce_requirement_design_data(
     router, *,
     behavior: Mapping[str, Any],
     source_name: str,
     required_java_type: str | None,
-    source_records: Sequence[Mapping[str, Any]],
+    source_records: Sequence[Mapping[str, Any]], prerequisite_api=(),
 ) -> dict[str, Any]:
     """Actually generate a typed Java value; no inferred external source fact.
 
@@ -186,20 +191,19 @@ def produce_requirement_design_data(
     if not callable(getattr(router, "generate_structured_data", None)):
         raise ValueError("DESIGN_DATA_AUTHOR_TRANSPORT_UNAVAILABLE")
     direct_ref, candidates = _exact_records(source_records, requirement, source_name)
+    ids = _registered_ids(prerequisite_api)
     context = {
         "schema": _DATA_SCHEMA,
         "original_source_quote": quote,
         "source_requirement_id": requirement,
-        # This datum belongs to the original source, not one consumer's
-        # intent/effect. All behaviors referencing the same exact source
-        # must receive the same value before independent Java lowering.
+        # All consumers of a record share the same design value.
         "missing_readonly_value": source_name,
         "required_java_type": required_java_type,
         "source_owned_data_records": candidates,
     }
     identity = hashlib.sha256(
         _json([requirement, source_name, quote,
-               required_java_type, candidates]).encode()
+               required_java_type, candidates, ids]).encode()
     ).hexdigest()[:20]
     from .runtime_source_authority import resolve_owned_design_data_resource
     from .runtime_data_record_views import (
@@ -238,6 +242,7 @@ def produce_requirement_design_data(
         "request": quote,
         "source_name": source_name,
         "source_records": candidates,
+        "registered_ids": ids,
         **({"fixed_conversion_rows": partial_table,
             "extension_contract": "Host assembles the fixed row addresses and input/output ports. "
                                   "Each inference authors additional properties of one row."}
