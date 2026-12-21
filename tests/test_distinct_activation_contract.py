@@ -43,6 +43,11 @@ def test_submit_packet_can_refer_to_previously_opened_surface():
     assert result is not None
     assert "consumes" not in result["opening_effect"]
     assert result["submission_effect"].endswith("On failure return the ticket.")
-    assert effect_partition({**record, "server_action":
-        record["server_action"].replace(" (submit_route_packet)", "")},
+    # An explicit confirmation of the selected route supplies its own operand.
+    selection = record["server_action"].replace(" (submit_route_packet)", "")
+    selected = effect_partition({**record, "server_action": selection}, occurrence_family)
+    assert selected["selection_operand"] == "selected_route_id"
+    assert selected["submission_effect"] == result["submission_effect"]
+    assert effect_partition({**record, "server_action": selection.replace(
+        "When the player confirms a route selection", "When the player views the choices")},
         occurrence_family) is None

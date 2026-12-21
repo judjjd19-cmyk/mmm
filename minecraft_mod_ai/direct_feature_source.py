@@ -123,13 +123,11 @@ def support_plan_instruction(direct_feature):
     )
 
 
-def feature_callbacks(symbols, side):
+def feature_callbacks(events):
     """Show the callable Fabric surface, without expanding the classpath."""
-    from .host_fabric_callback_abi import callback_interfaces
-
     return [f"{event['event_owner']}.{event['event_field']}.register: "
             f"({', '.join(event['parameters'])}) -> {event['return_type']}"
-            for event in callback_interfaces(symbols, side=side)]
+            for event in events]
 
 
 def _repair_signatures(records):
@@ -165,27 +163,48 @@ def _pack_rows(payload, room, **groups):
             break
 
 
-def feature_messages(router, instruction, task, schema, project, content, events, repair):
-    """Pack one independent turn. Never append evidence to a previous prompt."""
-    from .model_context_budget import _CONTEXT_TOKEN_GUARD
-
+def _feature_payload(task, project, content, events, repair, room, guard):
     payload = dict(task)
     candidate, diagnostic, records = repair or (None, "", ())
-    messages = [{"role": "system", "content": instruction},
-                {"role": "user", "content": _encode(payload)}]
-    count = getattr(router, "input_context_accounting", None)
-    usage = count("coder", messages, response_format="json", response_schema=schema,
-                  enable_tools=False) if callable(count) else None
-    # Reserve a third of the live slot for Java output. Charge optional
-    # context by UTF-8 byte so token-dense identifiers also fit.
-    room = (usage.remaining_tokens - usage.context_tokens // 3 - _CONTEXT_TOKEN_GUARD
-            if usage is not None else 16384)
     if candidate:
         size = len(_encode(candidate).encode("utf-8")) + 16
-        if size <= room - _CONTEXT_TOKEN_GUARD // 2:
+        if size <= room - guard // 2:
             payload["candidate"] = candidate
             room -= size
     _pack_rows(payload, room, compiler_feedback=diagnostic.splitlines(),
                target_signatures=_repair_signatures(records), project_content=content,
                project_dependencies=project, fabric_callbacks=events)
-    return [messages[0], {"role": "user", "content": _encode(payload)}]
+    return payload
+
+
+def _fits_expansion(usage, actual, reserve):
+    return (actual is not None and actual.context_tokens == usage.context_tokens
+            and reserve <= actual.remaining_tokens < usage.remaining_tokens)
+
+
+def feature_messages(router, instruction, task, schema, project, content, events, repair, *, guard):
+    """Count complete rows on the active backend before dropping useful signatures."""
+    def messages(payload):
+        return [{"role": "system", "content": instruction},
+                {"role": "user", "content": _encode(payload)}]
+
+    def measure(turn):
+        return count("coder", turn, response_format="json", response_schema=schema,
+                     enable_tools=False)
+
+    count = getattr(router, "input_context_accounting", None)
+    usage = measure(messages(task)) if callable(count) else None
+    evidence = task, project, content, events, repair
+    if usage is None:
+        return messages(_feature_payload(*evidence, 16384, guard))
+    reserve = usage.context_tokens // 3 + guard
+    room = usage.remaining_tokens - reserve
+    # A byte is a conservative bound, but long Java packages tokenize much
+    # more compactly. Probe at the output budget estimator’s three bytes per token.
+    # Only use it with an actual measurement on the same model slot.
+    expanded = messages(_feature_payload(*evidence, room * 3, guard))
+    if len(expanded[1]["content"].encode("utf-8")) <= room:
+        return expanded
+    if _fits_expansion(usage, measure(expanded), reserve):
+        return expanded
+    return messages(_feature_payload(*evidence, room, guard))

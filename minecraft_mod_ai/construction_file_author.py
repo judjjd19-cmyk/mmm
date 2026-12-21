@@ -556,6 +556,8 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     """Write the owned feature before asking about any inferred implementation."""
     from .construction_coverage import record_authored_source_calls
     from .direct_feature_source import feature_callbacks, feature_messages
+    from .host_fabric_callback_abi import callback_interfaces
+    from .model_context_budget import _CONTEXT_TOKEN_GUARD
     from .token_budgeted_text import token_budgeted_text
 
     bindings = spec["bindings"]
@@ -566,7 +568,7 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     # private method names, UI protocol and callback selection are not an ABI.
     compile_context = {**context, "host_direct_feature_source": True}
     payload, project, content = _feature_inputs(spec, context, package, name, original_requests)
-    events = feature_callbacks(context.get("symbols", {}), spec.get("side", "COMMON"))
+    events = feature_callbacks(callback_interfaces(context.get("symbols", {}), side=spec.get("side", "COMMON")))
     instruction = (
         "Write one complete Java compilation unit for the requested gameplay. "
         "Implement this unit's focus within the original request. Reuse the project's "
@@ -586,7 +588,7 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     repair = None
     for attempt in range(3):
         messages = feature_messages(router, instruction, payload, schema,
-                                    project, content, events, repair)
+                                    project, content, events, repair, guard=_CONTEXT_TOKEN_GUARD)
         answer = router.generate_structured_data(
             "coder", messages, data_name="direct_feature_source", parameters=schema)
         raw = answer.get("source") if isinstance(answer, Mapping) else None
