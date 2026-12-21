@@ -70,6 +70,16 @@ def record_constructed_requirement(project_root, spec, source, *, materialized_s
     raw = bindings.get("construction_behaviors_json")
     if not raw:
         return None
+    authorship_file = _authored_source_path(project_root, spec["target_path"])
+    if authorship_file.is_file():
+        authorship = json.loads(authorship_file.read_text(encoding="utf-8"))
+        if (authorship.get("status") == "DIRECT_SOURCE_RENDERED_RUNTIME_UNVERIFIED"
+                and authorship.get("target_path") == spec["target_path"]
+                and authorship.get("source_sha256") == materialized_sha256
+                and materialized_sha256 == _digest(source.encode("utf-8"))):
+            # Authorship isn't runtime coverage. Do not require or fabricate
+            # synthetic per-plan registrations for this direct source.
+            return None
     behaviors = json.loads(raw)
     parent = str(bindings.get("parent_requirement_id") or "")
     if not parent or not behaviors:

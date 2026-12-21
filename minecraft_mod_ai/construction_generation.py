@@ -64,6 +64,24 @@ def compose(router, spec, *, source_context=(), construction_context=None,
     from .construction_journal import JournaledConstructionRouter
     planning_router = JournaledConstructionRouter(
         router, context['project_root'], spec, context)
+    if bindings.get("request_feature_entrypoint") and not (
+        context.get("artifact_timeout_recovery")
+        or bindings.get("source_platform_records_json")
+        or bindings.get("source_presentation_entrypoint")
+    ):
+        if owner in symbols or any(row.get("owner") == owner for row in symbols.values()):
+            raise ValueError("CONSTRUCTION_OWNER_ALREADY_EXISTS: " + owner)
+        from .construction_file_author import compose_direct_feature_source
+        rows = json.loads(bindings.get("construction_behaviors_json") or "[]")
+        quotes = list(dict.fromkeys(
+            row["source_quote"] for row in rows
+            if isinstance(row, dict) and isinstance(row.get("source_quote"), str)
+            and row["source_quote"].strip()
+        ))
+        return compose_direct_feature_source(
+            planning_router, spec, context, package=package, name=name,
+            original_requests=quotes, source_context=source_context,
+        )
     saved = bindings.get('construction_task_json')
     task = ConstructionTask.from_dict(json.loads(saved)) if saved else ConstructionTask(
         'canonical_' + hashlib.sha256(spec['target_path'].encode()).hexdigest()[:16],
@@ -145,9 +163,8 @@ def compose(router, spec, *, source_context=(), construction_context=None,
     # Never relabel installed source or bytecode as a provisional declaration.
     if owner in symbols or any(row.get('owner') == owner for row in symbols.values()):
         raise ValueError('CONSTRUCTION_OWNER_ALREADY_EXISTS: ' + owner)
-    # All model adapters and historical mode settings use this one checked
-    # production author. No environment flag may enable whole-file Java text
-    # or the former independent class-generation scheduler.
+    # Explicit platform, presentation and retained recovery contracts still
+    # use the host-owned implementation path.
     from .construction_host_source import compose_host_java_source
     print('CONSTRUCTION_AUTHOR_ROUTE: ' + json.dumps({
         'mode': 'host_scaffold_java',
