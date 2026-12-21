@@ -5,7 +5,6 @@ import hashlib
 import json
 from collections.abc import Mapping
 import re
-from pathlib import Path
 
 
 
@@ -223,42 +222,23 @@ def _check_behavior_registration(code: str, lifecycle: str, behavior: dict) -> N
 
 
 
-def _read_materialized_context(context: dict, *, target_path: str, source_context=()) -> list[dict]:
-    root = Path(context["project_root"]).resolve()
-    rows = []
-    for item in source_context:
-        if not isinstance(item, dict):
+def _read_materialized_context(context, *, target_path):
+    """Use the same parsed project declarations as the compiler, without bodies."""
+    fields = {}
+    methods = []
+    for path, units in context.get("source_pages", {}).items():
+        if path == target_path:
             continue
-        relative = item.get("path")
-        if not isinstance(relative, str) or not relative.endswith(".java"):
-            continue
-        absolute = (root / relative).resolve()
-        if not absolute.is_relative_to(root) or not absolute.is_file() or absolute.is_symlink():
-            continue
-        if relative == target_path or absolute.stat().st_size > 120_000:
-            continue
-        rows.append({"path": relative, "authority": "materialized_prerequisite",
-                     "code": absolute.read_text(encoding="utf-8")[:3500]})
-        if len(rows) >= 4:
-            return rows
-    # Workspace paths are already materialized prerequisites, never donor code
-    # fetched from an external mod repository.
-    for relative, units in list(context.get("source_pages", {}).items())[:18]:
-        if not isinstance(units, (list, tuple)):
-            continue
-        for item in units[:2]:
-            if not isinstance(item, dict):
+        for unit in units:
+            if not (unit.get("public") and unit.get("static")):
                 continue
-            code = item.get("code")
-            if isinstance(code, str) and code.strip():
-                rows.append({"path": str(relative), "signature": str(item.get("signature", "")),
-                             "authority": str(item.get("authority", "source_only")),
-                             "code": code[:3500]})
-            if len(rows) >= 4:
-                return rows
-    # The full project will be verified by the normal production build after
-    # emission; this bounded view is only a prompt context for the 9B model.
-    return rows
+            if unit["kind"] == "field":
+                key = (unit["owner"], unit["return_type"])
+                fields.setdefault(key, []).append(unit["name"])
+            elif unit["kind"] == "method":
+                methods.append(unit["owner"] + " :: " + unit["signature"])
+    return [f"{owner} :: static {kind} {', '.join(names)}"
+            for (owner, kind), names in fields.items()] + methods
 
 
 def _file_api_intent(context: dict, intent: str, *, feature_entrypoint=False) -> str:
@@ -548,10 +528,34 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
         target_path=spec["target_path"], sources=compiled_sources)
 
 
+def _feature_inputs(spec, context, package, name, original_requests):
+    bindings = spec["bindings"]
+    requirement = "\n".join(original_requests) or spec["requirement"]
+    client = str(spec.get("side", "")).upper() == "CLIENT"
+    payload = {
+        "requested_gameplay": requirement,
+        "implementation_focus_advisory": spec["requirement"],
+        "mod_id": bindings.get("mod_id"),
+        "package": package,
+        "class": name,
+        "initializer": "ClientModInitializer" if client else "ModInitializer",
+        "target": {k: context["target"][k] for k in
+                   ("minecraft_version", "java_version", "loader", "fabric_api", "mappings")
+                   if k in context["target"]},
+    }
+    project = _read_materialized_context(context, target_path=spec["target_path"])
+    content = list(dict.fromkeys(
+        row["registry_path"] for row in json.loads(bindings.get("content_owner_classes_json") or "[]")
+        if row.get("registry_path")
+    ))
+    return payload, project, content
+
+
 def compose_direct_feature_source(router, spec, context, *, package, name,
                                   original_requests, source_context=()):
     """Write the owned feature before asking about any inferred implementation."""
     from .construction_coverage import record_authored_source_calls
+    from .direct_feature_source import feature_callbacks, feature_messages
     from .token_budgeted_text import token_budgeted_text
 
     bindings = spec["bindings"]
@@ -561,25 +565,9 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     # Keep the actual Fabric initializer ABI and target compiler. The planner's
     # private method names, UI protocol and callback selection are not an ABI.
     compile_context = {**context, "host_direct_feature_source": True}
-    requirement = "\n".join(original_requests) or spec["requirement"]
-    client = str(spec.get("side", "")).upper() == "CLIENT"
-    payload = {
-        "requested_gameplay": requirement,
-        "implementation_focus_advisory": spec["requirement"],
-        "mod_id": bindings.get("mod_id"),
-        "project_content": json.loads(bindings.get("content_owner_classes_json") or "[]"),
-        "package": package,
-        "class": name,
-        "initializer": "ClientModInitializer" if client else "ModInitializer",
-        "target": context["target"],
-        "target_api": _evidence(context, spec["requirement"],
-                                target_path=spec["target_path"],
-                                owner=package + "." + name, router=router,
-                                feature_entrypoint=True),
-        "project_dependencies": _read_materialized_context(
-            context, target_path=spec["target_path"], source_context=source_context),
-    }
-    messages = [{"role": "system", "content": (
+    payload, project, content = _feature_inputs(spec, context, package, name, original_requests)
+    events = feature_callbacks(context.get("symbols", {}), spec.get("side", "COMMON"))
+    instruction = (
         "Write one complete Java compilation unit for the requested gameplay. "
         "Implement this unit's focus within the original request. Reuse the project's "
         "registered identifiers and classes. Omit inferred details that conflict with "
@@ -589,11 +577,16 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
         "gameplay flow, with server authority for world or inventory changes. "
         "Use helper methods or nested classes where useful. Do not emit a "
         "placeholder, fake functionality, external process or network code. "
-        "Return the source only in the provided JSON field."
-    )}, {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)}]
+        "When compiler feedback is present, correct the candidate or rewrite "
+        "the unit if the candidate is absent. Return only the complete source "
+        "in the provided JSON field."
+    )
     schema = {"type": "object", "properties": {"source": token_budgeted_text()},
               "required": ["source"], "additionalProperties": False}
+    repair = None
     for attempt in range(3):
+        messages = feature_messages(router, instruction, payload, schema,
+                                    project, content, events, repair)
         answer = router.generate_structured_data(
             "coder", messages, data_name="direct_feature_source", parameters=schema)
         raw = answer.get("source") if isinstance(answer, Mapping) else None
@@ -604,12 +597,7 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
         except (RuntimeError, ValueError) as exc:
             if attempt == 2:
                 raise
-            messages = [*messages[:2], {"role": "user", "content": json.dumps({
-                "candidate": raw,
-                "compiler_feedback": str(exc)[-12000:],
-                "target_signatures": _diagnostic_api_evidence(context, raw, str(exc)),
-                "request": "Correct this candidate without removing the requested gameplay.",
-            }, ensure_ascii=False)}]
+            repair = (raw, str(exc), _diagnostic_api_evidence(context, raw, str(exc)))
         else:
             record_authored_source_calls(context["project_root"], spec["target_path"],
                                          source, source_kind="direct")

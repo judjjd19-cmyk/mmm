@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from minecraft_mod_ai import construction_file_author as author
+from minecraft_mod_ai.construction_context import java_source_units
 from minecraft_mod_ai.construction_coverage import record_constructed_requirement
 from minecraft_mod_ai.construction_generation import compose
 
@@ -22,11 +23,13 @@ def test_direct_author_does_not_require_planned_registration(monkeypatch, tmp_pa
     router = SimpleNamespace(generate_structured_data=Mock(return_value={"source": source}))
     verifier = Mock()
     monkeypatch.setattr(author, "_verify_full_source", verifier)
-    monkeypatch.setattr(author, "_evidence", lambda *a, **k: {})
-    monkeypatch.setattr(author, "_read_materialized_context", lambda *a, **k: [])
+    api = java_source_units(
+        "package demo; public class Marker {public static final int FLAG = 73; "
+        "public static void install() { internal(); } private static void internal() {} }"
+    )
     result = compose(router, spec, construction_context={
         "project_root": tmp_path, "target": {"loader": "fabric"},
-        "symbols": {}, "prerequisite_hashes": {},
+        "symbols": {}, "prerequisite_hashes": {}, "source_pages": {"Marker.java": api},
     })
     assert result.strip() == source
     checked = verifier.call_args.args[1]["bindings"]
@@ -36,7 +39,10 @@ def test_direct_author_does_not_require_planned_registration(monkeypatch, tmp_pa
     payload = json.loads(router.generate_structured_data.call_args.args[1][1]["content"])
     assert payload["requested_gameplay"] == "Show my destination."
     assert payload["implementation_focus_advisory"] == "Add a compass marker."
-    assert payload["project_content"] == [{"registry_path": "waypoint"}]
+    assert payload["project_content"] == ["waypoint"]
+    assert payload["project_dependencies"] == [
+        "demo.Marker :: static int FLAG", "demo.Marker :: public static void install()",
+    ]
     assert "plan_only" not in str(router.generate_structured_data.call_args)
 
 
@@ -47,10 +53,14 @@ def test_direct_author_corrects_real_compiler_feedback(monkeypatch, tmp_path):
     corrected = "package demo; public final class Feature implements ModInitializer { public void onInitialize() { Lantern.install(); } }"
     router = SimpleNamespace(generate_structured_data=Mock(side_effect=[
         {"source": candidate}, {"source": corrected}]))
+    router.input_context_accounting = Mock(return_value=SimpleNamespace(
+        context_tokens=8192, remaining_tokens=7600))
+    member = {"name": "install", "parameters": [], "return_type": "void", "static": True}
+    monkeypatch.setattr(author, "_diagnostic_api_evidence", lambda *args: [
+        {"verified_class": f"demo.Api{i}", "members": [member]} for i in range(5000)
+    ])
     verifier = Mock(side_effect=[ValueError("cannot find symbol BadCallback"), None])
     monkeypatch.setattr(author, "_verify_full_source", verifier)
-    monkeypatch.setattr(author, "_evidence", lambda *a, **k: {})
-    monkeypatch.setattr(author, "_read_materialized_context", lambda *a, **k: [])
 
     result = author.compose_direct_feature_source(
         router, spec, {"project_root": tmp_path, "target": {"loader": "fabric"}},
@@ -58,7 +68,13 @@ def test_direct_author_corrects_real_compiler_feedback(monkeypatch, tmp_path):
     )
 
     assert result.strip() == corrected
-    assert "cannot find symbol BadCallback" in str(router.generate_structured_data.call_args)
+    messages = router.generate_structured_data.call_args.args[1]
+    assert len(messages) == 2
+    assert len(messages[1]["content"].encode()) < 4096
+    payload = json.loads(messages[1]["content"])
+    assert payload["candidate"] == candidate
+    assert payload["compiler_feedback"] == ["cannot find symbol BadCallback"]
+    assert payload["target_signatures"][0] == "demo.Api0 :: static void install()"
     spec["bindings"].update(
         parent_requirement_id="lights",
         construction_behaviors_json='[{"requirement_id":"lights","behavior_id":"toggle"}]',

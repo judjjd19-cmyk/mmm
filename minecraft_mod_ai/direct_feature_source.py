@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from itertools import zip_longest
 
 
 def direct_feature_mode(spec, context):
@@ -119,3 +121,71 @@ def support_plan_instruction(direct_feature):
         "lifecycle method or a behavior registration method. First state its "
         "specific supporting purpose, then choose its declaration kind and name. "
     )
+
+
+def feature_callbacks(symbols, side):
+    """Show the callable Fabric surface, without expanding the classpath."""
+    from .host_fabric_callback_abi import callback_interfaces
+
+    return [f"{event['event_owner']}.{event['event_field']}.register: "
+            f"({', '.join(event['parameters'])}) -> {event['return_type']}"
+            for event in callback_interfaces(symbols, side=side)]
+
+
+def _repair_signatures(records):
+    for record in records:
+        for row in record.get("members", ()):
+            name = row["name"]
+            if "parameters" in row:
+                params = row.get("generic_parameters") or row["parameters"]
+                name += "(" + ", ".join(params) + ")"
+            result = row.get("generic_return_type") or row.get("return_type", "")
+            prefix = "static " if row.get("static") else ""
+            yield f"{record['verified_class']} :: {prefix}{result} {name}"
+
+
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _pack_rows(payload, room, **groups):
+    # Interleave complete rows so a large registry cannot crowd out every
+    # callback or compiler suggestion. Account for each key and array once.
+    for batch in zip_longest(*groups.values()):
+        for key, row in zip(groups, batch):
+            if not row:
+                continue
+            cost = len(_encode(row).encode("utf-8")) + 1
+            if key not in payload:
+                cost += len(key) + 6
+            if cost <= room:
+                payload.setdefault(key, []).append(row)
+                room -= cost
+        if room <= 0:
+            break
+
+
+def feature_messages(router, instruction, task, schema, project, content, events, repair):
+    """Pack one independent turn. Never append evidence to a previous prompt."""
+    from .model_context_budget import _CONTEXT_TOKEN_GUARD
+
+    payload = dict(task)
+    candidate, diagnostic, records = repair or (None, "", ())
+    messages = [{"role": "system", "content": instruction},
+                {"role": "user", "content": _encode(payload)}]
+    count = getattr(router, "input_context_accounting", None)
+    usage = count("coder", messages, response_format="json", response_schema=schema,
+                  enable_tools=False) if callable(count) else None
+    # Reserve a third of the live slot for Java output. Charge optional
+    # context by UTF-8 byte so token-dense identifiers also fit.
+    room = (usage.remaining_tokens - usage.context_tokens // 3 - _CONTEXT_TOKEN_GUARD
+            if usage is not None else 16384)
+    if candidate:
+        size = len(_encode(candidate).encode("utf-8")) + 16
+        if size <= room - _CONTEXT_TOKEN_GUARD // 2:
+            payload["candidate"] = candidate
+            room -= size
+    _pack_rows(payload, room, compiler_feedback=diagnostic.splitlines(),
+               target_signatures=_repair_signatures(records), project_content=content,
+               project_dependencies=project, fabric_callbacks=events)
+    return [messages[0], {"role": "user", "content": _encode(payload)}]
