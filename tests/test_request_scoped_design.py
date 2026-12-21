@@ -70,6 +70,11 @@ class FeatureRouter:
             return json.dumps({"work_surfaces": []})
         if "additional_records" in fields:
             return json.dumps({"additional_records": "0"})
+        if fields and all(value.get("type") == "boolean" for value in fields.values()):
+            request = json.loads(messages[-1]["content"])
+            assert request.get("active_feature_scope")
+            assert set(fields) == {row["concern"] for row in request["concerns"]}
+            return json.dumps({name: False for name in fields})
         # The runtime now batches independent source-continuation counts.
         # This scripted router has no uncovered source actions, so answer the
         # decoder's numeric count schema rather than returning a filler string.
