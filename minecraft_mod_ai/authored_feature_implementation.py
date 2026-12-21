@@ -243,27 +243,8 @@ def compile_request_feature_jobs(
         # A request consisting only of ungrounded headings is not a success.
         raise ValueError("REQUEST_FEATURE_EXECUTABLE_BEHAVIOR_REQUIRED")
     execution_features = concrete
-    from .construction_planner import author_behavior_requirements, plan_construction_tasks
-    ids = {feature["requirement_id"] for feature in execution_features}
-    scoped = {**plan.request_scope, "requirements": execution_features}
-    if "behavior_requirements" in scoped:
-        scoped["behavior_requirements"] = [
-            row for row in scoped["behavior_requirements"]
-            if row.get("requirement_id") in ids
-        ]
-    # Canonicalize the same source-grounded behavior ledger for both the
-    # task graph AND artifact generator bindings. Previously only the task
-    # view could be corrected while stale, model-invented triggers survived in
-    # construction_behaviors_json and re-entered Fabric callback selection.
-    admitted_behaviors = {
-        behavior.behavior_id: behavior.to_dict()
-        for behavior in author_behavior_requirements(scoped, router=None)
-    }
-    construction_tasks = plan_construction_tasks(
-        scoped, (), {}, router=None)
-    if execution_features and not construction_tasks:
-        raise ValueError("CONSTRUCTION_TASK_GRAPH_EMPTY")
-
+    # Keep the approved rows for linking producers and observing gameplay.
+    # There is no second decomposition into logic/glue/verification tasks.
     # Shared state has its own materialized runtime owner. Java feature jobs
     # depend on one another only when a worksheet record names the other
     # requirement as its producer, regardless of their order in the request.
@@ -288,7 +269,7 @@ def compile_request_feature_jobs(
     state_section = section_with_state_references(
         plan.structured_sections.get("state_model", {}),
         plan.request_scope.get("behavior_state_bindings", {}))
-    for row in admitted_behaviors.values():
+    for row in source_behaviors:
         if (row.get("requirement_id") in by_requirement and row.get("trigger")
                 and row["behavior_id"] not in presented):
             native_behaviors[row["requirement_id"]].append(row)
@@ -435,33 +416,15 @@ def compile_request_feature_jobs(
         if cross_side:
             bindings["source_cross_side_delivery_json"] = json.dumps(
                 cross_side, ensure_ascii=False, separators=(",", ":"))
-        behavior_rows = [
-            admitted_behaviors[row["behavior_id"]]
-            for row in plan.request_scope.get("behavior_requirements", ())
-            if row.get("requirement_id") in member_ids and row["behavior_id"] not in presented
-        ]
-        if not behavior_rows and not common_records:
-            raise ValueError("CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING: " + rid)
+        bindings["original_request"] = "\n".join(dict.fromkeys(
+            text for member in member_ids
+            if (text := (by_requirement[member].get("source_span") or {}).get("text"))
+        ))
+        behavior_rows = [row for row in source_behaviors
+                         if row.get("requirement_id") in member_ids and row["behavior_id"] not in presented]
         if behavior_rows:
             bindings["construction_behaviors_json"] = json.dumps(
                 behavior_rows, ensure_ascii=False, separators=(",", ":"))
-        required_task_ids = {row["behavior_id"] + ".logic" for row in behavior_rows}
-        current_tasks = [task for task in construction_tasks
-                         if set(member_ids).intersection(task.requirement_ids)
-                         and task.behavior_id not in presented]
-        if not required_task_ids <= {task.task_id for task in current_tasks}:
-            raise ValueError("CONSTRUCTION_TASK_GRAPH_MISSING_BEHAVIORS: " + rid)
-        bindings["construction_tasks_json"] = json.dumps([
-            {"task_id": task.task_id, "kind": task.kind,
-             "behavior_id": task.behavior_id,
-             "intent": task.intent, "depends_on": list(task.depends_on),
-             "source_refs": [{
-                 "evidence_id": row.get("evidence_id"), "source_id": row.get("source_id"),
-                 "status": row.get("status"), "mode": row.get("mode"),
-                 "capability": row.get("capability"),
-             } for row in task.source_refs],
-             "verification_ids": list(task.verification_ids)}
-            for task in current_tasks], ensure_ascii=False, separators=(",", ":"))
         bindings["target_contract_json"] = json.dumps(adapter.version_context.to_dict().get("target", {}), separators=(",", ":"))
         declarations = []
         source_paths = []

@@ -2,7 +2,6 @@
 from __future__ import annotations
 import hashlib
 import json
-from dataclasses import replace
 from .construction_task import ConstructionTask
 from .java_operation_ir import PRIMITIVES
 
@@ -64,90 +63,54 @@ def compose(router, spec, *, source_context=(), construction_context=None,
     from .construction_journal import JournaledConstructionRouter
     planning_router = JournaledConstructionRouter(
         router, context['project_root'], spec, context)
+    if owner in symbols or any(row.get("owner") == owner for row in symbols.values()):
+        raise ValueError("CONSTRUCTION_OWNER_ALREADY_EXISTS: " + owner)
+    # A gameplay request owns a compilation unit. Planner annotations do not
+    # change the source author, including on replay of an older job.
+    if bindings.get("request_feature_entrypoint"):
+        from .construction_file_author import compose_direct_feature_source
+        original = bindings.get("original_request")
+        quotes = [original] if original else list(dict.fromkeys(
+            row["source_quote"] for row in json.loads(bindings.get("construction_behaviors_json") or "[]")
+            if isinstance(row, dict) and isinstance(row.get("source_quote"), str)
+            and row["source_quote"].strip()
+        ))
+        return compose_direct_feature_source(
+            planning_router, spec, context, package=package, name=name,
+            original_requests=quotes, source_context=source_context,
+        )
     saved = bindings.get('construction_task_json')
     task = ConstructionTask.from_dict(json.loads(saved)) if saved else ConstructionTask(
         'canonical_' + hashlib.sha256(spec['target_path'].encode()).hexdigest()[:16],
         (str(bindings.get('requirement_id') or spec.get('context_id') or 'canonical'),), 'logic', spec['requirement'],
         target_path=spec['target_path'], allowed_writes=(spec['target_path'],), effects=spec['requirement'])
     behaviors = json.loads(bindings.get('construction_behaviors_json') or '[]')
-    if bindings.get('request_feature_entrypoint'):
-        if not isinstance(behaviors, list) or (not behaviors and not json.loads(
-                bindings.get('source_platform_records_json') or '[]')):
-            raise ValueError('CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING')
-        expected = str(bindings.get('parent_requirement_id') or bindings.get('requirement_id') or '')
-        group = json.loads(bindings.get('source_group_requirements_json') or '[]') or [expected]
-        ids = [row.get('behavior_id') for row in behaviors]
-        if len(ids) != len(set(ids)) or any(
-            not isinstance(row, dict) or not row.get('intent') or not row.get('effects')
-            or not row.get('source_quote') or (expected and row.get('requirement_id') not in group)
-            for row in behaviors
-        ):
-            raise ValueError('CONSTRUCTION_BEHAVIOR_SCOPE_INVALID')
     if task.target_path and task.target_path != spec['target_path']:
         raise ValueError('CONSTRUCTION_TARGET_MISMATCH')
-    task = replace(task, target_path=spec['target_path'], allowed_writes=(spec['target_path'],))
-    if bindings.get('request_feature_entrypoint') and behaviors:
-        from .feature_work_order import FeatureWorkOrder
-        requirement_id = str(bindings.get('parent_requirement_id')
-                             or bindings.get('requirement_id')
-                             or behaviors[0]['requirement_id'])
-        work_order = FeatureWorkOrder.for_feature(
-            requirement_id=requirement_id,
-            target=context['target'],
-            target_path=spec['target_path'],
-            behaviors=behaviors, requirement_ids=group,
-        )
-        # Every representation receives the same immutable requirement/target
-        # contract, so internal routing cannot erase effects.
-        context['feature_work_order'] = work_order.to_dict()
-        context['feature_work_order_sha256'] = work_order.fingerprint()
-        retained_units = json.loads(bindings.get('retained_typed_behavior_json') or '{}')
-        context['direct_method_forbidden'] = any(
-            retained_units.get(key)
-            for key in ('functions', 'event_bindings', 'ui_owned_records')
-        )
-        print('CONSTRUCTION FEATURE WORK ORDER: ' + json.dumps({
-            'feature_id': work_order.feature_id,
-            'target': work_order.to_dict()['target'],
-            'behavior_count': len(work_order.behavior_ids),
-            'route': 'fresh',
-            'fingerprint': work_order.fingerprint(),
-        }, ensure_ascii=False), flush=True)
-    else:
-        # Canonical leaves such as minecraft/entity/registry are not entrypoint
-        # artifacts, yet they are the main source of one-operation-per-call
-        # explosions. Give them the same whole-feature target/acceptance contract.
-        from .feature_work_order import FeatureWorkOrder
-        requirement_id = ','.join(task.requirement_ids)
-        leaf_behavior = {
-            'behavior_id': task.behavior_id or task.task_id,
-            'requirement_id': requirement_id,
-            'intent': task.intent,
-            'effects': task.effects or task.intent,
-            'state_reads': task.state_reads,
-            'state_writes': task.state_writes,
-        }
-        work_order = FeatureWorkOrder.for_feature(
-            requirement_id=requirement_id,
-            target=context['target'],
-            target_path=spec['target_path'],
-            behaviors=[leaf_behavior],
-        )
-        context['feature_work_order'] = work_order.to_dict()
-        context['feature_work_order_sha256'] = work_order.fingerprint()
-        print('CONSTRUCTION FEATURE WORK ORDER: ' + json.dumps({
-            'feature_id': work_order.feature_id,
-            'target': work_order.to_dict()['target'],
-            'behavior_count': 1, 'route': 'fresh',
-            'fingerprint': work_order.fingerprint(),
-        }, ensure_ascii=False), flush=True)
-    # This renderer owns a new complete class, not edits to an inspected class.
-    # Never relabel installed source or bytecode as a provisional declaration.
-    if owner in symbols or any(row.get('owner') == owner for row in symbols.values()):
-        raise ValueError('CONSTRUCTION_OWNER_ALREADY_EXISTS: ' + owner)
-    # All model adapters and historical mode settings use this one checked
-    # production author. No environment flag may enable whole-file Java text
-    # or the former independent class-generation scheduler.
+    from .feature_work_order import FeatureWorkOrder
+    requirement_id = ','.join(task.requirement_ids)
+    leaf_behavior = {
+        'behavior_id': task.behavior_id or task.task_id,
+        'requirement_id': requirement_id,
+        'intent': task.intent,
+        'effects': task.effects or task.intent,
+        'state_reads': task.state_reads,
+        'state_writes': task.state_writes,
+    }
+    work_order = FeatureWorkOrder.for_feature(
+        requirement_id=requirement_id,
+        target=context['target'],
+        target_path=spec['target_path'],
+        behaviors=[leaf_behavior],
+    )
+    context['feature_work_order'] = work_order.to_dict()
+    context['feature_work_order_sha256'] = work_order.fingerprint()
+    print('CONSTRUCTION FEATURE WORK ORDER: ' + json.dumps({
+        'feature_id': work_order.feature_id,
+        'target': work_order.to_dict()['target'],
+        'behavior_count': 1, 'route': 'fresh',
+        'fingerprint': work_order.fingerprint(),
+    }, ensure_ascii=False), flush=True)
     from .construction_host_source import compose_host_java_source
     print('CONSTRUCTION_AUTHOR_ROUTE: ' + json.dumps({
         'mode': 'host_scaffold_java',

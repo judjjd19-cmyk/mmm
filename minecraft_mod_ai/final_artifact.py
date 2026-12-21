@@ -1134,11 +1134,12 @@ def build_authored_design_coverage_receipt(
 
                     assert_canonical_java_target(source_text, specification)
                     continue
-                # Artifact replay can bypass construction-time checks. Re-prove
-                # exact source-platform members against the CURRENT approved
-                # record ledger before accepting even a hash-valid Java artifact.
-                from .source_platform_member_units import verify_source_platform_source
-                if (specification.get("bindings") or {}).get("source_platform_records_json"):
+                authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
+                # Only the typed renderer emits storage, sync and runtime plans.
+                # A direct initializer is bound to its actual source hash below.
+                if (authorship.get("status") != "DIRECT_SOURCE_RENDERED_RUNTIME_UNVERIFIED"
+                        and bindings.get("source_platform_records_json")):
+                    from .source_platform_member_units import verify_source_platform_source
                     from .source_storage_evidence import (
                         read_source_storage_evidence, verify_storage_prerequisite_inputs,
                     )
@@ -1184,7 +1185,6 @@ def build_authored_design_coverage_receipt(
                     verify_source_platform_source(source_text, specification,
                         storage_plans=storage_plans, runtime_bindings=runtime_bindings,
                         runtime_plans=runtime_plans, state_contracts=state_contracts, sync_plans=sync_plans)
-                authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
                 behavior_rows = json.loads((specification.get("bindings") or {}).get(
                     "construction_behaviors_json") or "[]")
                 coverage = (json.loads(_coverage_path(project_root, behavior_rows[0]["requirement_id"])

@@ -548,6 +548,74 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
         target_path=spec["target_path"], sources=compiled_sources)
 
 
+def compose_direct_feature_source(router, spec, context, *, package, name,
+                                  original_requests, source_context=()):
+    """Write the owned feature before asking about any inferred implementation."""
+    from .construction_coverage import record_authored_source_calls
+    from .token_budgeted_text import token_budgeted_text
+
+    bindings = spec["bindings"]
+    compile_spec = {**spec, "bindings": {
+        "request_feature_entrypoint": bindings["request_feature_entrypoint"],
+    }}
+    # Keep the actual Fabric initializer ABI and target compiler. The planner's
+    # private method names, UI protocol and callback selection are not an ABI.
+    compile_context = {**context, "host_direct_feature_source": True}
+    requirement = "\n".join(original_requests) or spec["requirement"]
+    client = str(spec.get("side", "")).upper() == "CLIENT"
+    payload = {
+        "requested_gameplay": requirement,
+        "implementation_focus_advisory": spec["requirement"],
+        "mod_id": bindings.get("mod_id"),
+        "project_content": json.loads(bindings.get("content_owner_classes_json") or "[]"),
+        "package": package,
+        "class": name,
+        "initializer": "ClientModInitializer" if client else "ModInitializer",
+        "target": context["target"],
+        "target_api": _evidence(context, spec["requirement"],
+                                target_path=spec["target_path"],
+                                owner=package + "." + name, router=router,
+                                feature_entrypoint=True),
+        "project_dependencies": _read_materialized_context(
+            context, target_path=spec["target_path"], source_context=source_context),
+    }
+    messages = [{"role": "system", "content": (
+        "Write one complete Java compilation unit for the requested gameplay. "
+        "Implement this unit's focus within the original request. Reuse the project's "
+        "registered identifiers and classes. Omit inferred details that conflict with "
+        "the request or available APIs. Do not duplicate another feature's work. "
+        "Use the assigned package, class and Fabric initializer. Use the actual "
+        "target APIs and project dependencies. Implement the simplest working "
+        "gameplay flow, with server authority for world or inventory changes. "
+        "Use helper methods or nested classes where useful. Do not emit a "
+        "placeholder, fake functionality, external process or network code. "
+        "Return the source only in the provided JSON field."
+    )}, {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)}]
+    schema = {"type": "object", "properties": {"source": token_budgeted_text()},
+              "required": ["source"], "additionalProperties": False}
+    for attempt in range(3):
+        answer = router.generate_structured_data(
+            "coder", messages, data_name="direct_feature_source", parameters=schema)
+        raw = answer.get("source") if isinstance(answer, Mapping) else None
+        try:
+            source = _only_java(raw)
+            _verify_full_source(source, compile_spec, compile_context, package=package,
+                                name=name, source_context=source_context)
+        except (RuntimeError, ValueError) as exc:
+            if attempt == 2:
+                raise
+            messages = [*messages[:2], {"role": "user", "content": json.dumps({
+                "candidate": raw,
+                "compiler_feedback": str(exc)[-12000:],
+                "target_signatures": _diagnostic_api_evidence(context, raw, str(exc)),
+                "request": "Correct this candidate without removing the requested gameplay.",
+            }, ensure_ascii=False)}]
+        else:
+            record_authored_source_calls(context["project_root"], spec["target_path"],
+                                         source, source_kind="direct")
+            return source
+
+
 def _required_entrypoint_bindings(spec: dict, behavior_specs) -> dict:
     client_side = str(spec.get("side", "")).upper() == "CLIENT"
     return {
