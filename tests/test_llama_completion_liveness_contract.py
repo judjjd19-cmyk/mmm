@@ -504,3 +504,21 @@ def test_escaped_newline_only_decode_is_detected_before_4096_characters():
     with pytest.raises(LlamaDegenerateOutputError, match="whitespace-only"):
         for _ in range(300):
             watchdog.observe(line)
+
+
+def test_fragment_import_stream_recovers_across_different_names_and_split_escapes():
+    import json
+
+    fragment = contract._RepeatedOutputWatchdog(host_imports=True)
+    ordinary = contract._RepeatedOutputWatchdog()
+
+    def delta(text, key="content"):
+        return "data: " + json.dumps({"choices": [{"delta": {key: text}}]})
+
+    answer = json.dumps({"initializer_body": "import foo.First;\nimport bar.Second;\n"})
+    fragment.observe(delta(answer, "reasoning_content"))
+    for char in answer:
+        ordinary.observe(delta(char))
+    with pytest.raises(contract.LlamaDegenerateOutputError, match="import section"):
+        for char in answer:
+            fragment.observe(delta(char))

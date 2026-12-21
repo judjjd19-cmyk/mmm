@@ -418,7 +418,16 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
     return result
 
 
-def _diagnostic_api_evidence(context: dict, source: str, diagnostic: str) -> list[dict]:
+def _diagnostic_index(context, code):
+    from .construction_file_api_evidence import FileAPIEvidence
+    package = re.search(r'\bpackage\s+([\w.]+)\s*;', code)
+    name = re.search(r'\bclass\s+([\w$]+)', code)
+    owner = (package.group(1) + '.' + name.group(1)) if package and name else ''
+    return FileAPIEvidence(context.get('symbols') or {},
+        target_path=context.get('target_path', 'src/main/java/'), owner=owner)
+
+
+def _diagnostic_api_evidence(context: dict, source: str, diagnostic: str, *, index=None) -> list[dict]:
     """Provide exact indexed candidate symbols after a compiler failure.
 
     Neither synthesize missing Minecraft APIs nor equate a lexical similarity
@@ -428,13 +437,8 @@ def _diagnostic_api_evidence(context: dict, source: str, diagnostic: str) -> lis
     """
     if 'cannot find symbol' not in diagnostic and 'JAVA_PROJECT_ANALYSIS_FAILED' not in diagnostic:
         return []
-    from .construction_file_api_evidence import FileAPIEvidence
     code = _lexical_code(source)
-    package = re.search(r'\bpackage\s+([\w.]+)\s*;', code)
-    name = re.search(r'\bclass\s+([\w$]+)', code)
-    owner = (package.group(1) + '.' + name.group(1)) if package and name else ''
-    index = FileAPIEvidence(context.get('symbols') or {},
-        target_path=context.get('target_path', 'src/main/java/'), owner=owner)
+    index = index or _diagnostic_index(context, code)
     return index.records(index.source_owners(code, diagnostic), source=code, diagnostic=diagnostic)
 
 
@@ -555,55 +559,32 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
                                   original_requests, source_context=()):
     """Write the owned feature before asking about any inferred implementation."""
     from .construction_coverage import record_authored_source_calls
-    from .direct_feature_source import feature_callbacks, feature_messages
+    from .construction_file_api_evidence import FileAPIEvidence
+    from .feature_java_unit import author_unit
     from .host_fabric_callback_abi import callback_interfaces
     from .model_context_budget import _CONTEXT_TOKEN_GUARD
-    from .token_budgeted_text import token_budgeted_text
 
-    bindings = spec["bindings"]
     compile_spec = {**spec, "bindings": {
-        "request_feature_entrypoint": bindings["request_feature_entrypoint"],
+        "request_feature_entrypoint": spec["bindings"]["request_feature_entrypoint"],
     }}
-    # Keep the actual Fabric initializer ABI and target compiler. The planner's
-    # private method names, UI protocol and callback selection are not an ABI.
     compile_context = {**context, "host_direct_feature_source": True}
+
+    def verify(source):
+        _verify_full_source(source, compile_spec, compile_context, package=package,
+                            name=name, source_context=source_context)
+
     payload, project, content = _feature_inputs(spec, context, package, name, original_requests)
-    events = feature_callbacks(callback_interfaces(context.get("symbols", {}), side=spec.get("side", "COMMON")))
-    instruction = (
-        "Write one complete Java compilation unit for the requested gameplay. "
-        "Implement this unit's focus within the original request. Reuse the project's "
-        "registered identifiers and classes. Omit inferred details that conflict with "
-        "the request or available APIs. Do not duplicate another feature's work. "
-        "Use the assigned package, class and Fabric initializer. Use the actual "
-        "target APIs and project dependencies. Implement the simplest working "
-        "gameplay flow, with server authority for world or inventory changes. "
-        "Use helper methods or nested classes where useful. Do not emit a "
-        "placeholder, fake functionality, external process or network code. "
-        "When compiler feedback is present, correct the candidate or rewrite "
-        "the unit if the candidate is absent. Return only the complete source "
-        "in the provided JSON field."
-    )
-    schema = {"type": "object", "properties": {"source": token_budgeted_text()},
-              "required": ["source"], "additionalProperties": False}
-    repair = None
-    for attempt in range(3):
-        messages = feature_messages(router, instruction, payload, schema,
-                                    project, content, events, repair, guard=_CONTEXT_TOKEN_GUARD)
-        answer = router.generate_structured_data(
-            "coder", messages, data_name="direct_feature_source", parameters=schema)
-        raw = answer.get("source") if isinstance(answer, Mapping) else None
-        try:
-            source = _only_java(raw)
-            _verify_full_source(source, compile_spec, compile_context, package=package,
-                                name=name, source_context=source_context)
-        except (RuntimeError, ValueError) as exc:
-            if attempt == 2:
-                raise
-            repair = (raw, str(exc), _diagnostic_api_evidence(context, raw, str(exc)))
-        else:
-            record_authored_source_calls(context["project_root"], spec["target_path"],
-                                         source, source_kind="direct")
-            return source
+    symbols = context.get("symbols") or {}
+    index = FileAPIEvidence(symbols, target_path=spec["target_path"], owner=package + "." + name)
+    callbacks = callback_interfaces(symbols, side=spec.get("side", "COMMON"))
+    def evidence(source, diagnostic):
+        return _diagnostic_api_evidence(context, source, diagnostic, index=index)
+
+    source = author_unit(router, payload, project, content, callbacks, index, verify, evidence,
+                         _CONTEXT_TOKEN_GUARD)
+    record_authored_source_calls(context["project_root"], spec["target_path"],
+                                 source, source_kind="direct")
+    return source
 
 
 def _required_entrypoint_bindings(spec: dict, behavior_specs) -> dict:

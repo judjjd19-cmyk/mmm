@@ -12,6 +12,7 @@ inactivity are distinct from a healthy request that simply takes a long time.
 import json
 import math
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -73,6 +74,11 @@ def is_degenerate_decode_error(exc: BaseException) -> bool:
     return False
 
 
+_IMPORT_SECTION = re.compile(
+    r'(?:\\n|\n|":\s*")[ \t]*import\s+[\w.$*]+;[ \t]*(?:\\r)?(?:\\n|\n)[ \t]*import\s+[\w.$*]+;'
+)
+
+
 class _RepeatedOutputWatchdog:
     """Detect exact short-period loops across arbitrarily sliced SSE content deltas.
 
@@ -81,14 +87,28 @@ class _RepeatedOutputWatchdog:
     a shared GPU lease indefinitely just because characters keep arriving.
     """
 
-    def __init__(self, *, min_periodic_chars: int = 4096, max_period: int = 1024):
+    def __init__(self, *, min_periodic_chars: int = 4096, max_period: int = 1024, host_imports=False):
+        self._host_imports = host_imports
         self._suffix = ""
         self._min_periodic_chars = min_periodic_chars
         self._max_period = max_period
         self._since_check = 0
 
-    @staticmethod
-    def _delta_text(raw_line: Any) -> str:
+        self._fragment_tail = ""
+
+    def _observe_fragment(self, delta):
+        content = delta.get("content")
+        if not self._host_imports or not isinstance(content, str):
+            return
+        # An import section cannot belong to an initializer or class member.
+        # Look at answer content only, even when SSE splits JSON escapes.
+        pending = self._fragment_tail + content
+        if ";" in content and _IMPORT_SECTION.search(pending):
+            raise LlamaDegenerateOutputError(
+                "LLAMA_DEGENERATE_REPEATED_OUTPUT: import section inside a Java fragment")
+        self._fragment_tail = pending[-self._min_periodic_chars:]
+
+    def _delta_text(self, raw_line: Any) -> str:
         if isinstance(raw_line, bytes):
             line = raw_line.decode("utf-8", errors="replace").strip()
         else:
@@ -110,6 +130,7 @@ class _RepeatedOutputWatchdog:
                 delta = choice.get("message")
             if not isinstance(delta, Mapping):
                 continue
+            self._observe_fragment(delta)
             for key in ("content", "reasoning_content", "reasoning"):
                 part = delta.get(key)
                 if isinstance(part, str) and part:
@@ -498,7 +519,8 @@ class _ProgressCheckedResponse:
         self._wall_seconds = float(wall_seconds) if wall_seconds is not None else None
         self._first_progress = False
         self._semantic_events = 0
-        self._repetition_watchdog = _RepeatedOutputWatchdog()
+        self._repetition_watchdog = _RepeatedOutputWatchdog(
+            host_imports=getattr(trace, "context", {}).get("action") == "direct_feature_source")
         self._last_progress_log_at = started_at
         self._progress_log_interval = _positive_env_float(
             "MMM_LLAMA_PROGRESS_LOG_INTERVAL_SECONDS",
