@@ -35,7 +35,7 @@ def rebuild_incompatible_java_graph(proposal):
             raise
         print("RECOVERY_RECOMPILE_SOURCE_SIDES:", exc, flush=True)
     else:
-        if not isinstance(authored, dict) or not _has_duplicate_runtime_interaction(authored, jobs):
+        if not isinstance(authored, dict) or not _has_stale_owners(proposal.game_design, authored, jobs):
             return proposal
         print("RECOVERY_RECOMPILE_INTERACTION_OWNERS", flush=True)
 
@@ -59,6 +59,23 @@ def rebuild_incompatible_java_graph(proposal):
         existing_input_sha256=proposal.existing_input_sha256,
         external_runtime_required=proposal.external_runtime_required,
     )
+
+
+def _has_stale_owners(design, authored, jobs):
+    from .authored_feature_implementation import gameplay_source_anchor
+
+    rows = (authored.get("request_scope") or {}).get("requirements", ())
+    features = {row["requirement_id"]: row for row in rows}
+    units = (design.get("_authored_execution_manifest") or {}).get("request_feature_units", ())
+    owners = {}
+    for unit in units:
+        if not unit.get("path", "").startswith("src/main/java/"):
+            continue
+        for rid in unit.get("requirement_ids", ()):
+            anchor = gameplay_source_anchor(authored.get("requested_prompt", ""), features.get(rid, {}))
+            if anchor is not None and owners.setdefault(anchor, unit["job_id"]) != unit["job_id"]:
+                return True
+    return _has_duplicate_runtime_interaction(authored, jobs)
 
 
 def _has_duplicate_runtime_interaction(authored, jobs):

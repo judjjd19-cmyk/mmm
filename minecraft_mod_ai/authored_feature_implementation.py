@@ -154,13 +154,53 @@ def _typed_runtime_java_paths(runtime_modules, *, package_name, mod_id, rendered
                                if isinstance(path, str) and path.endswith(".java")))
 
 
+def _source_anchor(prompt, feature):
+    """Identify the same original clause, even if recovery omitted its final stop."""
+    span = feature.get("source_span") or {}
+    start, end = span.get("start"), span.get("end")
+    if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start < end <= len(prompt):
+        return None
+    text = prompt[start:end]
+    if text != span.get("text"):
+        return None
+    clause = text.rstrip().rstrip(".!?。！？").rstrip()
+    return (start, start + len(clause)) if clause else None
+
+
+def gameplay_source_anchor(prompt, feature):
+    if feature.get("implementation_role") == "gameplay":
+        return _source_anchor(prompt, feature)
+    return None
+
+
+def _feature_groups(graph, prompt, requirements):
+    """Share a source owner before condensing dependencies, without losing any IDs."""
+    from .source_behavior_completion import group_cyclic_feature_jobs
+
+    anchors = {}
+    links = {rid: list(edges) for rid, edges in graph.items()}
+    for rid in graph:
+        anchor = gameplay_source_anchor(prompt, requirements[rid])
+        if anchor is None:
+            continue
+        first = anchors.setdefault(anchor, rid)
+        if rid != first:
+            links[first].append(rid)
+            links[rid].append(first)
+    return group_cyclic_feature_jobs(links)
+
+
 def _feature_request(plan, member_ids, by_requirement):
-    """Older saved plans can lack source spans for some or all members."""
-    spans = [(by_requirement[member].get("source_span") or {}).get("text")
-             for member in member_ids]
-    if not spans or not all(isinstance(text, str) and text.strip() for text in spans):
-        return plan.requested_prompt
-    return "\n".join(dict.fromkeys(spans))
+    """Show each clause once while keeping missing-span plans executable."""
+    spans = {}
+    for member in member_ids:
+        row = by_requirement[member]
+        text = (row.get("source_span") or {}).get("text")
+        if not isinstance(text, str) or not text.strip():
+            return plan.requested_prompt
+        key = _source_anchor(plan.requested_prompt, row) or text
+        spans[key] = max(spans.get(key, ""), text, key=len)
+    return "\n".join(spans.values()) or plan.requested_prompt
 
 
 def compile_request_feature_jobs(
@@ -358,8 +398,8 @@ def compile_request_feature_jobs(
     remaining_exports = {behavior["behavior_id"] for behavior in completion_imports.values()}
     for rid, exports in completion_exports.items():
         completion_exports[rid] = {key: value for key, value in exports.items() if key in remaining_exports}
-    from .source_behavior_completion import group_cyclic_feature_jobs
-    groups, representatives, group_dependencies = group_cyclic_feature_jobs(bindings_by_owner)
+    groups, representatives, group_dependencies = _feature_groups(
+        bindings_by_owner, plan.requested_prompt, by_requirement)
     linked_producers = {target for owners in group_dependencies.values() for target in owners}
     common_job_by_requirement = {}
     for rid in TopologicalSorter(group_dependencies).static_order():
