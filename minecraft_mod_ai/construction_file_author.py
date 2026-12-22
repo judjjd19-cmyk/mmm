@@ -552,6 +552,20 @@ def _inventory_api(project):
     return api
 
 
+def _feature_operations(payload, bindings, context, project):
+    from .feature_operations import bind_feature_operations, feature_state_api, grounded_actions
+    from .host_typed_state_access import feature_state_ports
+    from .native_inventory_plan import direct_transfer_methods
+
+    rows = grounded_actions(bindings)
+    if not rows:
+        return project, ()
+    owner, methods = feature_state_api(context)
+    ports = list(feature_state_ports(rows, bindings, methods))
+    transfers, helpers = direct_transfer_methods(bindings, rows, owner, methods)
+    return bind_feature_operations(payload, bindings, project, rows, owner, ports, transfers), helpers
+
+
 def _feature_inputs(spec, context, package, name, original_requests):
     bindings = spec["bindings"]
     requirement = "\n".join(original_requests) or spec["requirement"]
@@ -573,7 +587,8 @@ def _feature_inputs(spec, context, package, name, original_requests):
         row["registry_path"] for row in json.loads(bindings.get("content_owner_classes_json") or "[]")
         if row.get("registry_path")
     ))
-    return payload, project, content
+    project, helpers = _feature_operations(payload, bindings, context, project)
+    return payload, project, content, helpers
 
 
 def compose_direct_feature_source(router, spec, context, *, package, name,
@@ -590,19 +605,26 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     }}
     compile_context = {**context, "host_direct_feature_source": True}
 
+    payload, project, content, helpers = _feature_inputs(spec, context, package, name, original_requests)
+
+    from .feature_operations import assemble_feature, scoped_evidence
+
+    def assemble(source):
+        return assemble_feature(source, helpers)
+
     def verify(source):
-        _verify_full_source(source, compile_spec, compile_context, package=package,
+        _verify_full_source(assemble(source), compile_spec, compile_context, package=package,
                             name=name, source_context=source_context)
 
-    payload, project, content = _feature_inputs(spec, context, package, name, original_requests)
     symbols = context.get("symbols") or {}
     index = FileAPIEvidence(symbols, target_path=spec["target_path"], owner=package + "." + name)
     callbacks = callback_interfaces(symbols, side=spec.get("side", "COMMON"))
     def evidence(source, diagnostic):
-        return _diagnostic_api_evidence(context, source, diagnostic, index=index)
+        records = _diagnostic_api_evidence(context, source, diagnostic, index=index)
+        return scoped_evidence(records, payload)
 
-    source = author_unit(router, payload, project, content, callbacks, index, verify, evidence,
-                         _CONTEXT_TOKEN_GUARD)
+    source = assemble(author_unit(router, payload, project, content, callbacks, index, verify, evidence,
+                                  _CONTEXT_TOKEN_GUARD))
     record_authored_source_calls(context["project_root"], spec["target_path"],
                                  source, source_kind="direct")
     return source

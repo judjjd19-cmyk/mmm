@@ -486,10 +486,7 @@ def materialize_authored_execution_scaffold(
         raw_state = design.get("_production_state_section")
         if not isinstance(raw_state, Mapping) or not raw_state:
             raise ValueError("AUTHORED_TYPED_STATE_AUTHORITY_MISSING")
-        state_path = (
-            f"src/main/java/{package_name.replace('.', '/')}/"
-            "AuthoredStateModel.java"
-        )
+        state_path = f"src/main/java/{package_name.replace('.', '/')}/AuthoredStateModel.java"
         state_target = root / state_path
         replace_state = False
         if state_target.exists():
@@ -499,8 +496,10 @@ def materialize_authored_execution_scaffold(
             if "// MMM:TYPED_PLAN_STATE_OWNER" not in current_state:
                 raise ValueError("AUTHORED_TYPED_STATE_OWNERSHIP_CONFLICT")
             replace_state = True
+        scope = design.get("authored_plan", {}).get("request_scope", {})
         state_source = render_production_state_java(
             raw_state,
+            lifecycle_fields=tuple(scope.get("clock_owned_state_policies", {})),
             package_name=package_name,
         )
         write_text_files(

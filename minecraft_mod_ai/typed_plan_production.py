@@ -1444,9 +1444,8 @@ def validate_typed_plan_generation_contract(
             + package_name.replace(".", "/")
             + "/AuthoredStateModel.java"
         ] = render_production_state_java(
-            raw_state,
-            package_name=package_name,
-            ui_deliveries=named_ui,
+            raw_state, package_name=package_name, ui_deliveries=named_ui,
+            lifecycle_fields=tuple(config.get("typed_clock_state_policies", {})),
         )
         files.update(_state_lifecycle_files(package_name,
             config.get("typed_clock_state_policies", {}), structured))
@@ -1783,9 +1782,8 @@ def generate_typed_plan_module(
             marker="// MMM:TYPED_PLAN_STATE_OWNER",
         )
         files[state_path] = render_production_state_java(
-            raw_state,
-            package_name=package_name,
-            ui_deliveries=named_ui,
+            raw_state, package_name=package_name, ui_deliveries=named_ui,
+            lifecycle_fields=tuple(config.get("typed_clock_state_policies", {})),
         )
         lifecycle = _state_lifecycle_files(package_name,
             config.get("typed_clock_state_policies", {}), structured)
