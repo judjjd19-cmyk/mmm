@@ -139,6 +139,19 @@ class FileAPIEvidence:
                     self.superclasses.add(resolved)
         locations = set(re.findall(r'\blocation:\s+(?:class|interface|enum)\s+([\w.$]+)', diagnostic))
         locations.update(re.findall(r'\blocation:\s+variable\s+[\w$]+\s+of type\s+([\w.$]+)', diagnostic))
+        return self._diagnostic_owners(selected, locations, imports)
+
+    def _diagnostic_owners(self, selected, locations, imports):
+        # An inferred lambda parameter or chained result need never be spelled
+        # in source. javac's receiver is authoritative when resolvable.
+        for loc in locations:
+            owner = imports.get(loc, loc)
+            if self._accessible(owner):
+                selected.add(owner)
+                continue
+            matches = [name for name in self.simple.get(loc, ()) if self._accessible(name)]
+            if len(matches) == 1:
+                selected.add(matches[0])
         return sorted(selected, key=lambda name: (
             not any(name == loc or name.endswith('.' + loc) for loc in locations), name))
 
