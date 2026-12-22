@@ -192,7 +192,7 @@ def _pack_rows(payload, room, **groups):
             break
 
 
-def _feature_payload(task, project, content, events, repair, room, guard):
+def _feature_payload(task, project, content, events, repair, actions, room, guard):
     payload = dict(task)
     candidate, diagnostic, records = repair or (None, "", ())
     if candidate:
@@ -200,7 +200,7 @@ def _feature_payload(task, project, content, events, repair, room, guard):
         if size <= room - guard // 2:
             payload["candidate"] = candidate
             room -= size
-    _pack_rows(payload, room, compiler_feedback=diagnostic.splitlines(),
+    _pack_rows(payload, room, compiler_feedback=diagnostic.splitlines(), gameplay_actions=actions,
                target_signatures=_repair_signatures(records), project_content=content,
                project_dependencies=project, fabric_callbacks=events)
     return payload
@@ -221,9 +221,13 @@ def feature_messages(router, instruction, task, schema, project, content, events
         return count("coder", turn, response_format="json", response_schema=schema,
                      enable_tools=False)
 
+    # Budget full action records alongside real API signatures. A large
+    # worksheet must leave room for the generated code and repair schema.
+    task = dict(task)
+    actions = task.pop("gameplay_actions", ())
     count = getattr(router, "input_context_accounting", None)
     usage = measure(messages(task)) if callable(count) else None
-    evidence = task, project, content, events, repair
+    evidence = task, project, content, events, repair, actions
     if usage is None:
         return messages(_feature_payload(*evidence, 16384, guard))
     reserve = usage.context_tokens // 3 + guard

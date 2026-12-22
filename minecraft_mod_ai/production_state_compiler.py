@@ -121,6 +121,7 @@ def render_production_state_java(
     symbol: str = "AuthoredStateModel",
     ui_deliveries: Mapping[str, Any] | None = None,
     placed_fields: Sequence[str] = (),
+    lifecycle_fields: Sequence[str] = (),
 ) -> str:
     """Render one complete state owner class from canonical structured authority."""
 
@@ -181,7 +182,7 @@ def render_production_state_java(
         raise ValueError("PRODUCTION_STATE_HOST_COMPILER_EMPTY")
 
     from .host_typed_state_access import render_typed_state_accessors
-    accessors = render_typed_state_accessors(specification["variables"])
+    accessors = render_typed_state_accessors(specification["variables"], lifecycle_fields=lifecycle_fields)
     if accessors:
         members.append(accessors)
     if ui_deliveries:

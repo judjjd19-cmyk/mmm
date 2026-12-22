@@ -13,7 +13,12 @@ from .native_inventory_transaction import HOST_METHODS as _INVENTORY_HOST_METHOD
 _HOST_STATE_INTERNALS = frozenset({"exchangeInventory", "getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "runPlacedState", "activePlacedStateIdentity"}) | _INVENTORY_HOST_METHODS
 
 
-def render_typed_state_accessors(variables) -> str:
+def _writer_visibility(name, lifecycle_fields):
+    # Lifecycle and state classes share a package. A feature is a consumer.
+    return "" if name in lifecycle_fields else "public "
+
+
+def render_typed_state_accessors(variables, *, lifecycle_fields=()) -> str:
     """Lower already validated state names/types/defaults through the same IR ABI."""
     from .structured_state_runtime import _default_value
     from .typed_plan_java import _java_type, _state_read
@@ -35,7 +40,8 @@ def render_typed_state_accessors(variables) -> str:
 }}
 
 """ if global_owner else "")
-        no_context_write = (f"""public static synchronized void writeState_{name}({java_type} value) {{
+        visibility = _writer_visibility(name, lifecycle_fields)
+        no_context_write = (f"""{visibility}static synchronized void writeState_{name}({java_type} value) {{
     setState({literal}, value);
 }}
 
@@ -46,7 +52,7 @@ def render_typed_state_accessors(variables) -> str:
     return {_state_read(kind, 'value')};
 }}
 
-{no_context_write}public static synchronized void writeState_{name}({java_type} value, {context_type} context) {{
+{no_context_write}{visibility}static synchronized void writeState_{name}({java_type} value, {context_type} context) {{
     setState({literal}, value, context);
 }}""")
     return "\n\n".join(members)
@@ -292,6 +298,25 @@ def behavior_state_permissions(behavior):
             permitted["readState_"].add(name)
 
     return permitted
+
+
+def feature_state_ports(rows, bindings, methods):
+    from .structured_state_runtime import CALLBACK_STATE_GLOBAL_SCOPES
+    section = json.loads(bindings.get("shared_state_contract_json") or "{}")
+    permissions = [behavior_state_permissions(row) for row in rows]
+    for var in section.get("specification", {}).get("variables", ()):
+        name, scope = var["name"], var["owner"]
+        if not any(name in p["readState_"] for p in permissions):
+            continue
+        if "readState_" + name not in methods:
+            continue
+        writable = ("writeState_" + name in methods and
+                    any(name in p["writeState_"] for p in permissions))
+        port = {"name": name, "type": var["type"], "access": "read/write" if writable else "read only",
+                "domain": var.get("domain"), "default": var.get("default")}
+        if scope not in CALLBACK_STATE_GLOBAL_SCOPES:
+            port["context_key"] = "player" if scope == "custom_team" else scope
+        yield port
 
 
 def scoped_behavior_state_contracts(contracts, behavior):

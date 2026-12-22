@@ -207,3 +207,83 @@ def test_atomic_exchange_is_available_only_with_the_rendered_host_api():
     assert not context(False)
     assert "exchangeInventory" in context(True)["inventory_exchange"]
     assert "runInventoryCallback" in context(True)["inventory_staging"]
+
+
+def test_feature_calls_follow_grounded_actions_across_compiler_edits(monkeypatch, tmp_path):
+    from minecraft_mod_ai import construction_file_author as author
+    from minecraft_mod_ai.construction_context import java_source_units
+    from minecraft_mod_ai.host_typed_state_access import render_typed_state_accessors
+    from minecraft_mod_ai.native_inventory_plan import BINDING, _receipt
+    from minecraft_mod_ai.native_inventory_transaction import MEMBERS
+
+    variables = [
+        dict(name="mode", type="string", owner="server", default="ON", domain="ON | OFF"),
+        dict(name="charge", type="int", owner="block", default="0", domain="int >= 0"),
+    ]
+    accessors = render_typed_state_accessors(variables, lifecycle_fields=("mode",))
+    state = "package demo; public class AuthoredStateModel {\n" + accessors + MEMBERS + "\n}"
+    rows = [
+        dict(behavior_id="start", requirement_id="power", trigger="use", effects="Insert a cell",
+             state_reads=["mode"], state_writes=["charge"], runtime_state_writes=["player.inventory"]),
+        dict(behavior_id="progress", requirement_id="power", trigger="tick", effects="Drain charge",
+             state_reads=["mode", "charge"], state_writes=["charge"]),
+        dict(behavior_id="return", requirement_id="power", trigger="release", effects="Return the empty cell",
+             state_reads=["charge"], runtime_state_writes=["player.inventory"]),
+    ]
+    plans = {"start": _receipt(rows[0], ["consume_held"]),
+             "return": _receipt(rows[2], ["grant_inventory"], delivery="overflow_drop")}
+    bindings = {"request_feature_entrypoint": True, BINDING: json.dumps(plans),
+                "construction_behaviors_json": json.dumps(rows), "placed_state_model_owner": "demo.AuthoredStateModel",
+                "shared_state_contract_json": json.dumps({"specification": {"variables": variables}})}
+    spec = {"target_path": "src/main/java/demo/generated/Power.java", "bindings": bindings,
+            "requirement": "Use rechargeable power cells."}
+    context = {"target": {}, "project_root": tmp_path, "symbols": {},
+               "source_pages": {"AuthoredStateModel.java": java_source_units(state)}}
+    attempts = []
+
+    def verify(source, *_args, **_kwargs):
+        attempts.append(source)
+        if len(attempts) == 1:
+            line = next(i for i, row in enumerate(source.splitlines(), 1) if "Bad.call" in row)
+            raise ValueError(f"Power.java:{line}: error: cannot find symbol")
+
+    def generate(_role, messages, **_kwargs):
+        task = json.loads(messages[1]["content"])
+        start, progress, release = task["gameplay_actions"]
+        assert progress["effects"] == "Drain charge"
+        assert "InteractionHand" in start["call"] and "outputs" not in start["call"]
+        assert "outputs" in release["call"] and "inputs" not in release["call"]
+        assert "exchangeInventory" not in str(task)
+        assert "writeState_mode" not in str(task)
+        assert "writeState_charge" in str(task["project_dependencies"])
+        assert task["shared_state"]["fields"][1]["context_key"] == "block"
+        if attempts:
+            assert list(task["repair_regions"]) == ["region_1"]
+            return {"region_1": "Hooks.install();"}
+        return {"initializer_body": "Bad.call();", "members": ""}
+
+    monkeypatch.setattr(author, "_verify_full_source", verify)
+    result = author.compose_direct_feature_source(
+        SimpleNamespace(generate_structured_data=generate), spec, context, package="demo.generated",
+        name="Power", original_requests=["Use cells to power a machine."])
+    assert result == attempts[-1] == attempts[0].replace("Bad.call()", "Hooks.install()")
+    assert result.count("stageHeldConsume(") == result.count("stageInventoryGrantOrDrop(") == 1
+    assert "stageInventoryConsume(" not in result
+    assert result.count("commitInventoryStage()\n            && finish.getAsBoolean()") == 2
+
+
+def test_transfer_shapes_reuse_implementation_and_require_materialized_abi():
+    from minecraft_mod_ai.native_inventory_plan import BINDING, _receipt, direct_transfer_methods
+    from minecraft_mod_ai.native_inventory_transaction import HOST_METHODS
+
+    owner = "demo.AuthoredStateModel"
+    rows = [dict(behavior_id=name, requirement_id="trade", effects=name) for name in ("sell", "buy")]
+    plans = {r["behavior_id"]: _receipt(r, ["consume_inventory", "grant_inventory"],
+                                      delivery="inventory_only") for r in rows}
+    bindings = {BINDING: json.dumps(plans), "placed_state_model_owner": owner}
+    calls, (body,) = direct_transfer_methods(bindings, rows, owner, HOST_METHODS)
+    assert calls["sell"]["call"] == calls["buy"]["call"]
+    assert body.index("stageInventoryConsume") < body.index("stageInventoryGrant(") < body.index("commitInventoryStage")
+    assert direct_transfer_methods(bindings, rows, owner, HOST_METHODS - {"stageInventoryGrant"}) == ({}, ())
+    rows[0]["effects"] = "Inspect the offer"
+    assert "sell" not in direct_transfer_methods(bindings, rows, owner, HOST_METHODS)[0]

@@ -244,6 +244,79 @@ def feature_inventory_bindings(plan, requirements):
             if r["operations"] and r["requirement_id"] in requirements}
 
 
+_STACKS = "java.util.List<net.minecraft.world.item.ItemStack>"
+_PLAYER = "net.minecraft.world.entity.player.Player"
+_HAND = "net.minecraft.world.InteractionHand"
+
+
+def _direct_operands(plan):
+    for op in plan["operations"]:
+        if op == "consume_held":
+            yield [_HAND + " hand", "int heldCount"], "stageHeldConsume", "hand, heldCount"
+        elif op == "consume_inventory":
+            if plan.get("slot_selection"):
+                yield [_STACKS + " inputs", "java.util.List<Integer> slots"], "stageSelectedInventoryConsume", "inputs, slots"
+            else:
+                yield [_STACKS + " inputs"], "stageInventoryConsume", "inputs"
+        elif op == "grant_inventory":
+            yield [_STACKS + " outputs"], _grant_method(plan), "outputs"
+
+
+def _direct_transfer(plan, owner, methods, number):
+    """Never encode a missing operand as a request for zero items."""
+    params = [_PLAYER + " actor"]
+    stages = []
+    for arguments, method, values in _direct_operands(plan):
+        if method not in methods:
+            return None
+        params.extend(arguments)
+        stages.append(f"{owner}.{method}({values})")
+    if not stages or not {"runInventoryCallback", "commitInventoryStage"} <= methods:
+        return None
+    params.append("java.util.function.BooleanSupplier finish")
+    signature = f"boolean applyTransfer{number}(" + ", ".join(params) + ")"
+    stages.extend([owner + ".commitInventoryStage()", "finish.getAsBoolean()"])
+    body = "\n            && ".join(stages)
+    return signature, (f"private static {signature} {{\n"
+                       f"    return {owner}.runInventoryCallback(actor, () ->\n"
+                       f"            {body});\n}}")
+
+
+def _direct_plan(row, contracts):
+    plan = contracts.get(row.get("behavior_id"))
+    if not plan or plan.get("conversion"):
+        # Conversion tables have their own authoritative input/output producer.
+        return None
+    ops = plan["operations"]
+    _validate_ops(ops)
+    if plan != _receipt(row, ops, plan.get("slot_selection"), plan.get("delivery")):
+        return None
+    return plan
+
+
+def direct_transfer_methods(bindings, rows, owner, methods):
+    """Share one implementation per distinct set of native operand types."""
+    contracts = json.loads(bindings.get(BINDING) or "{}")
+    transfers, helpers = {}, {}
+    if owner != bindings.get("placed_state_model_owner") or not owner:
+        return transfers, ()
+    for row in rows:
+        plan = _direct_plan(row, contracts)
+        if not plan:
+            continue
+        key = tuple(plan["operations"]), plan.get("delivery"), bool(plan.get("slot_selection"))
+        if key not in helpers:
+            compiled = _direct_transfer(plan, owner, methods, len(helpers) + 1)
+            if not compiled:
+                continue
+            helpers[key] = compiled
+        call, _ = helpers[key]
+        transfers[row["behavior_id"]] = {"inventory": plan["operations"], "call": call}
+        if plan.get("delivery"):
+            transfers[row["behavior_id"]]["delivery"] = plan["delivery"]
+    return transfers, tuple(code for _, code in helpers.values())
+
+
 def resolve_inventory_bindings(bindings, behaviors, state_contracts):
     data = json.loads(bindings.get(BINDING) or "{}")
     if not data:
