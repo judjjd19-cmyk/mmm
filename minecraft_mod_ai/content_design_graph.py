@@ -465,7 +465,7 @@ def _materialize_authored_resource_definitions(
 
 from .complete_spec import ProductionModule
 from .content_design_contract import (
-    CONTENT_FACT_TO_PRODUCTION_KIND,
+    CONTENT_FACT_TO_PRODUCTION_KIND, content_property_inputs,
     REGISTRY_TAG_KIND_TO_TARGET_FACT_TYPE,
     fact_type_for_content_kind,
     resource_definition_kind_for_data_resource,
@@ -1311,7 +1311,6 @@ def compile_content_graph(
     for eid, node in entities.items():
         context = entity_contexts[eid]
         fact_type = capabilities[eid]
-        props = {}
         visual_properties = {
             "shape",
             "material",
@@ -1407,14 +1406,9 @@ def compile_content_graph(
             FactType.SMELTING_RECIPE: {"cooking_type", "experience", "cookingtime"},
             FactType.REGISTRY_TAG: set(),
         }[fact_type]
-        for prop in records(
-            "design/content_property",
-            {
-                **context,
-                "allowed_properties": sorted(allowed_properties),
-                "required_properties": sorted(required_properties),
-            },
-        ):
+        props, inputs = content_property_inputs(
+            fact_type, context, allowed_properties, required_properties)
+        for prop in records("design/content_property", inputs):
             key, value = prop["property"], prop["value"]
             if key in props:
                 raise SlotFillError(f"CONTENT_PROPERTY_DUPLICATE: {eid}.{key}")

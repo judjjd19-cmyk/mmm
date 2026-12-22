@@ -21,6 +21,7 @@ from .platform_backend_contract import (
     RESEARCH_SHARD_INTEGRATION_TYPE,
 )
 
+from .compiler_diagnostics import gradle_failure_summary
 from .runner import GradleRunner, production_gradle_cache_dir
 
 
@@ -365,7 +366,7 @@ def _compile_candidate(
         ).build(snapshot, run_gametest=False).to_dict()
         receipt["gradle_status"] = build.get("status")
         if build.get("status") != "PASS":
-            receipt["error"] = str(build.get("error") or "Gradle build did not pass")[:2000]
+            receipt["error"] = gradle_failure_summary(build) or "Gradle build did not pass"
             return receipt
         source_manifest = build.get("build_input_manifest_sha256")
         if not _is_sha256_ref(source_manifest):

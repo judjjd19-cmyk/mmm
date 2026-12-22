@@ -753,3 +753,19 @@ if __name__ == "__main__":
         assert not _has_compilable_generation_prefix(
             (research, host, gameplay), ("research",),
         )
+
+
+def test_progressive_error_survives_temporary_snapshot_removal(tmp_path, monkeypatch):
+    def build(root, **kwargs):
+        log = root / "gradle.log"
+        log.write_text("* What went wrong:\nArtifact resolution failed.\n* Try:\n", encoding="utf-8")
+        return SimpleNamespace(to_dict=lambda: {"status": "FAIL", "error": "Gradle build failed.",
+            "commands": [{"name": "build", "exit_code": 1, "log_path": str(log)}]})
+
+    monkeypatch.setattr(progressive_builds, "GradleRunner", lambda *a, **kw: SimpleNamespace(build=build))
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    result = progressive_builds._compile_candidate(snapshot, tmp_path, 1, ("first",), "example")
+    assert not snapshot.exists()
+    assert "Artifact resolution failed" in result["error"]
+    assert result["status"] == "FAILED"

@@ -8,11 +8,9 @@ from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from .feature_dependencies import feature_module_id as feature_module_id
+
 TYPED_UI_OWNER = "__typed_ui__"
-
-
-def feature_module_id(feature_id: str) -> str:
-    return "feature_" + re.sub(r"[^a-z0-9_]", "_", feature_id.casefold())
 
 
 def _runtime_records(sections):

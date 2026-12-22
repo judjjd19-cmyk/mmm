@@ -18,6 +18,7 @@ from .artifact_job import ArtifactJob
 from .authored_plan import AuthoredPlan
 from .authored_structured_design import active_concern_records
 from .complete_spec import ProductionModule
+from .feature_dependencies import feature_prerequisites
 from .implementation_identity import ExecutorType
 from .registered_leaf_binding import require_registered_leaf_binding
 from .request_runtime_records import feature_module_id, owner_records
@@ -415,10 +416,7 @@ def compile_request_feature_jobs(
         # This is a build-order/data-flow edge, never permission to invent
         # an event from a class name. Exact installed Java method signatures
         # are still inspected before a custom event producer can be created.
-        prerequisite_modules = [
-            item for item in content_modules
-            if item.module_id not in {feature_module_id(member) for member in member_ids}
-        ]
+        prerequisite_modules = list(feature_prerequisites(content_modules, member_ids))
         feature_producers = tuple(common_job_by_requirement[key] for key in group_dependencies[rid])
         producer_paths = _materialized_producer_paths(feature_producers)
         leaf = COMMON_LEAF

@@ -1,9 +1,8 @@
 """Host-owned Fabric play payload registration, not gameplay implementation.
 
-The semantic model can select a packet's field contract, never Java APIs,
-the registry identity, codec implementation or wire direction. All used
-native types/members come from the actual target classpath; the enclosing
-construction pipeline still compiles the entire generated source.
+Internal graph channels use a target-verified structured document. External
+layouts keep their ordered fields. Only legacy unbound packets need inference.
+The construction pipeline compiles the result against the target classpath.
 """
 from __future__ import annotations
 
@@ -11,6 +10,7 @@ import json
 import re
 from collections.abc import Mapping
 
+from .network_payload_contract import bind_internal_channel, packet_direction
 from .host_registry_contract import _member
 from .host_verified_particle_registry import _class, _field
 
@@ -40,18 +40,11 @@ _FIELD_CODECS = {
     "float": ("float", _CODECS, ("FLOAT",)),
     "double": ("double", _CODECS, ("DOUBLE",)),
     "string": ("String", _CODECS, ("STRING_UTF8",)),
+    "compound_tag": ("net.minecraft.nbt.CompoundTag", _CODECS, ("COMPOUND_TAG",)),
     "block_pos": ("net.minecraft.core.BlockPos", "net.minecraft.core.BlockPos", ("STREAM_CODEC",)),
     "identifier": (_IDENTIFIER, _IDENTIFIER, ("STREAM_CODEC",)),
     "uuid": ("java.util.UUID", "net.minecraft.core.UUIDUtil", ("STREAM_CODEC",)),
 }
-
-_DIRECTION = {
-    "serverbound": "serverbound", "client_to_server": "serverbound",
-    "client-to-server": "serverbound", "c2s": "serverbound",
-    "clientbound": "clientbound", "server_to_client": "clientbound",
-    "server-to-client": "clientbound", "s2c": "clientbound",
-}
-
 
 def _require_member(symbols, owner, name, parameters, returns, **kwargs):
     if not _member(symbols, owner, name, parameters, returns, **kwargs):
@@ -84,16 +77,6 @@ def _verified_codecs(symbols):
                 break
     if not result:
         raise ValueError("HOST_NETWORK_FIELD_CODECS_UNVERIFIED")
-    return result
-
-
-def _direction(config):
-    raw = config.get("direction")
-    key = raw.strip().casefold() if isinstance(raw, str) else ""
-    key = key.replace(" ", "_")
-    result = _DIRECTION.get(key)
-    if result is None:
-        raise ValueError("HOST_NETWORK_DIRECTION_UNRESOLVED: " + repr(raw))
     return result
 
 
@@ -179,7 +162,7 @@ def _semantic_fields(router, config, source, codecs):
                 )},
                 {"role": "user", "content": json.dumps({
                     "packet": config.get("packet_name"),
-                    "direction": _direction(config),
+                    "direction": packet_direction(config),
                     "obligations": obligations,
                     "source": source,
                 }, ensure_ascii=False)},
@@ -224,7 +207,9 @@ def verified_network_payload_source(router, spec, contract, symbols, *,
         raise ValueError("HOST_NETWORK_PAYLOAD_CONFIG_INVALID")
     if config.get("protocol_phase", "play") != "play":
         raise ValueError("HOST_NETWORK_PAYLOAD_PHASE_UNSUPPORTED")
-    direction = _direction(config)
+    # Direct execution of an older canonical job can bypass graph lowering.
+    config = bind_internal_channel(config)
+    direction = packet_direction(config)
     registry_method = direction + "Play"
     codecs = _verified_codecs(symbols)
     _require_member(symbols, _REGISTRY, registry_method, (), (_REGISTRY,), static=True)
