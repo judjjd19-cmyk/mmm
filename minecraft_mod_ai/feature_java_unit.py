@@ -154,20 +154,25 @@ def _statement_regions(body, lines, raw, signature):
     return result
 
 
+def _nested_members(body, lines):
+    members = [item for child in body.named_children
+               for item in (child.named_children if child.type == "enum_body_declarations" else [child])
+               if item.type.endswith("_declaration")]
+    grouped = defaultdict(list)
+    for line in lines:
+        matches = [child for child in members if _contains(child, line)]
+        if len(matches) != 1:
+            return {}
+        grouped[matches[0]].append(line)
+    return grouped
+
+
 def _member_regions(node, raw, lines):
     """Descend a nested type only when every error maps to a concrete member."""
     if node.type in {"class_declaration", "record_declaration", "enum_declaration", "interface_declaration"}:
-        body = node.child_by_field_name("body")
-        members = [item for child in body.named_children
-                   for item in (child.named_children if child.type == "enum_body_declarations" else [child])
-                   if item.type.endswith("_declaration")]
-        grouped = defaultdict(list)
-        for line in lines:
-            member = next((child for child in members if _contains(child, line)), None)
-            if member is None:
-                return [Region(node.start_byte, node.end_byte, "declaration")]
-            grouped[member].append(line)
-        return [part for member, issues in grouped.items() for part in _member_regions(member, raw, issues)]
+        grouped = _nested_members(node.child_by_field_name("body"), lines)
+        if grouped:
+            return [part for member, issues in grouped.items() for part in _member_regions(member, raw, issues)]
     return _leaf_regions(node, raw, lines)
 
 
