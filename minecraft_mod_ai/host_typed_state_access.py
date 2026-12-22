@@ -10,7 +10,7 @@ from .construction_type_contracts import class_simple_name
 
 from .native_inventory_transaction import HOST_METHODS as _INVENTORY_HOST_METHODS
 
-_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "runPlacedState", "activePlacedStateIdentity"}) | _INVENTORY_HOST_METHODS
+_HOST_STATE_INTERNALS = frozenset({"exchangeInventory", "getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "runPlacedState", "activePlacedStateIdentity"}) | _INVENTORY_HOST_METHODS
 
 
 def render_typed_state_accessors(variables) -> str:

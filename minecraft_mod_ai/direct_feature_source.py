@@ -123,10 +123,27 @@ def support_plan_instruction(direct_feature):
     )
 
 
-def feature_callbacks(events):
-    """Show the callable Fabric surface, without expanding the classpath."""
+def _callback_constants(index, owner):
+    from .construction_type_contracts import inspected_subtype
+
+    if index is None or not index._accessible(owner):
+        return ""
+    names = [row["name"] for _, row in index._member_options(owner)
+             if row["kind"] == "FIELD" and row.get("access", 0) & 0x19 == 0x19
+             and row["owner"] == owner and inspected_subtype(index.type_symbols, row["return_type"], owner)]
+    return " (constants: " + ", ".join(names) + ")" if names else ""
+
+
+def _callback_results(events, index):
+    return {owner: _callback_constants(index, owner) for owner in
+            dict.fromkeys(event["return_type"] for event in events)}
+
+
+def feature_callbacks(events, *, index=None):
+    """Pair each callback signature with real assignable result constants."""
+    results = _callback_results(events, index)
     return [f"{event['event_owner']}.{event['event_field']}.register: "
-            f"({', '.join(event['parameters'])}) -> {event['return_type']}"
+            f"({', '.join(event['parameters'])}) -> {event['return_type']}{results[event['return_type']]}"
             for event in events]
 
 

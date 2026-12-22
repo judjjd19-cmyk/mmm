@@ -105,7 +105,19 @@ def _candidates(simple, index, scope):
         name for name in index.simple.get(simple, ()) if index._accessible(name)})
 
 
-def resolve_imports(source, index, *, scope=None):
+def _unique_import(simple, candidates, unresolved):
+    if len(candidates) <= 1:
+        return candidates
+    if unresolved is None:
+        raise ValueError("JAVA_HOST_IMPORT_AMBIGUOUS: " + simple + ": " +
+                         ", ".join(candidates))
+    # The authoring path can qualify individual references after javac
+    # locates the unresolved uses. Never import a guess or a JDK fallback.
+    unresolved[simple] = candidates
+    return None
+
+
+def resolve_imports(source, index, *, scope=None, unresolved=None):
     """Use a feature's explicit dependency and callback scope before global lookup."""
     if re.search(r"(?m)^\s*import\s", source):
         raise ValueError("JAVA_HOST_IMPORTS_MUST_BE_HOST_OWNED")
@@ -122,9 +134,9 @@ def resolve_imports(source, index, *, scope=None):
         # Types in this package or nested inside this owner need no imports.
         if package + "." + simple in candidates or owner + "." + simple in candidates:
             continue
-        if len(candidates) > 1:
-            raise ValueError("JAVA_HOST_IMPORT_AMBIGUOUS: " + simple + ": " +
-                             ", ".join(candidates))
+        candidates = _unique_import(simple, candidates, unresolved)
+        if candidates is None:
+            continue
         if len(candidates) == 1:
             # Java packages are NOT hierarchical visibility scopes:
             # example.generated.Widget is NOT in package example.
