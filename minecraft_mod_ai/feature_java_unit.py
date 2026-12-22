@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import chain
 
 from .host_java_imports import resolve_imports
-from .java_member_diagnostics import _target_errors, _host_declared_neighbor_signatures
+from .java_member_diagnostics import CompilerProgress, _target_errors, _host_declared_neighbor_signatures
 from .java_region_parser import _parse
 from .token_budgeted_text import token_budgeted_text
 
@@ -116,6 +117,22 @@ def _callback_scope(body, line):
     return scope
 
 
+def _visible_locals(scope, start):
+    """Describe local declarations preceding an edit in its enclosing blocks."""
+    names = []
+    while scope is not None and scope.type != "method_declaration":
+        if scope.type == "block":
+            for child in scope.named_children:
+                if child.start_byte >= start:
+                    break
+                if child.type == "local_variable_declaration":
+                    kind = child.child_by_field_name("type").text.decode()
+                    names.extend(kind + " " + n.child_by_field_name("name").text.decode()
+                                 for n in child.named_children if n.type == "variable_declarator")
+        start, scope = scope.start_byte, scope.parent
+    return " / locals: " + ", ".join(names) if names else ""
+
+
 def _statement_regions(body, lines, raw, signature):
     scopes = defaultdict(list)
     for line in lines:
@@ -127,7 +144,8 @@ def _statement_regions(body, lines, raw, signature):
             start = raw.rfind(b"\n", 0, scope.parent.start_byte) + 1
             header += " / " + raw[start:scope.start_byte].decode().strip()
         for group in _statement_groups(scope, issues):
-            spans.append(Region(group[0].start_byte, group[-1].end_byte, "statements", header))
+            start = group[0].start_byte
+            spans.append(Region(start, group[-1].end_byte, "statements", header + _visible_locals(scope, start)))
     # A failed enclosing invocation already owns its nested callback edits.
     result = []
     for span in sorted(spans, key=lambda r: (r.start, -r.end)):
@@ -137,6 +155,23 @@ def _statement_regions(body, lines, raw, signature):
 
 
 def _member_regions(node, raw, lines):
+    """Descend a nested type only when every error maps to a concrete member."""
+    if node.type in {"class_declaration", "record_declaration", "enum_declaration", "interface_declaration"}:
+        body = node.child_by_field_name("body")
+        members = [item for child in body.named_children
+                   for item in (child.named_children if child.type == "enum_body_declarations" else [child])
+                   if item.type.endswith("_declaration")]
+        grouped = defaultdict(list)
+        for line in lines:
+            member = next((child for child in members if _contains(child, line)), None)
+            if member is None:
+                return [Region(node.start_byte, node.end_byte, "declaration")]
+            grouped[member].append(line)
+        return [part for member, issues in grouped.items() for part in _member_regions(member, raw, issues)]
+    return _leaf_regions(node, raw, lines)
+
+
+def _leaf_regions(node, raw, lines):
     body = node.child_by_field_name("body")
     if node.type != "method_declaration" or body is None:
         return [Region(node.start_byte, node.end_byte, "declaration")]
@@ -192,15 +227,35 @@ def replace_regions(unit, compiled, regions, answer):
     return raw.decode()
 
 
+def _project_types(index, owners):
+    """Use the resolved public signatures of the actual materialized dependencies."""
+    from .java_operation_ir import parameter_types
+
+    for owner in owners:
+        for key in index.members.get(owner, ()):
+            row = index.symbols[key]
+            if (row.get("provenance") == "materialized_source" and row.get("static")
+                    and row.get("access", 0) & 1):
+                yield row["return_type"]
+                yield from parameter_types(row)
+
+
+def _event_types(events):
+    for event in events:
+        yield event["event_owner"]
+        yield from event["parameters"]
+        yield event["return_type"]
+
+
 def feature_scope(index, project, events):
     scope = defaultdict(set)
-    for row in project:
-        owner = row.partition(" :: ")[0]
+    owners = {row.partition(" :: ")[0] for row in project}
+    for owner in owners:
         scope[owner.rsplit(".", 1)[-1]].add(owner)
-    for event in events:
-        for owner in (event["event_owner"], *event["parameters"], event["return_type"]):
-            if index._accessible(owner):
-                scope[owner.rsplit(".", 1)[-1]].add(owner)
+    for name in chain(_project_types(index, owners), _event_types(events)):
+        owner = name.split("[", 1)[0]
+        if index._accessible(owner):
+            scope[owner.rsplit(".", 1)[-1]].add(owner)
     return scope
 
 
@@ -226,20 +281,19 @@ def _propose(router, task, inputs, guard, unit, source, regions, repair):
 def author_unit(router, task, project, content, callbacks, index, verify, evidence, guard):
     from .direct_feature_source import feature_callbacks
 
-    events = feature_callbacks(callbacks)
+    events = feature_callbacks(callbacks, index=index)
     scope = feature_scope(index, project, callbacks)
     regions, repair = {}, None
     unit = source = ""
-    # A malformed initial answer is not a compiler repair. Permit one
-    # structural correction. Further compiler turns must strictly reduce
-    # the outstanding target errors, so an unchanged failure cannot loop.
     syntax_repaired = False
-    previous_errors = None
+    progress = CompilerProgress()
+    filename = task["class"] + ".java"
     while True:
         proposed = _propose(router, task, (project, content, events), guard,
                             unit, source, regions, repair)
         try:
-            compiled = resolve_imports(proposed, index, scope=scope)
+            unresolved = {}
+            compiled = resolve_imports(proposed, index, scope=scope, unresolved=unresolved)
         except ValueError as exc:
             if syntax_repaired:
                 raise
@@ -253,12 +307,11 @@ def author_unit(router, task, project, content, callbacks, index, verify, eviden
             return source
         except (RuntimeError, ValueError) as exc:
             diagnostic = str(exc)
-            filename = task["class"] + ".java"
-            errors = len(list(_target_errors(diagnostic, filename)))
-            if previous_errors is not None and (not errors or errors >= previous_errors):
+            if not progress.advance(diagnostic, filename):
                 raise
-            previous_errors = errors
             regions, feedback = repair_regions(source, diagnostic, filename)
+            if unresolved:
+                feedback = "Qualify ambiguous types at their uses: " + str(unresolved) + "\n" + feedback
             candidate = (_host_declared_neighbor_signatures(source, selected_name="")
                          if regions else source)
             repair = (candidate, feedback, evidence(source, diagnostic))

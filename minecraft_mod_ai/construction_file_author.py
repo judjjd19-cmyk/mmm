@@ -532,6 +532,26 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
         target_path=spec["target_path"], sources=compiled_sources)
 
 
+def _inventory_api(project):
+    """Describe the transaction boundary only for materialized host operations."""
+    api = {}
+    for row in project:
+        owner, _, signature = row.partition(" :: ")
+        if owner.rsplit(".", 1)[-1] != "AuthoredStateModel":
+            continue
+        if " exchangeInventory(" in signature:
+            api["inventory_exchange"] = (
+                owner + ".exchangeInventory(player, inputs, outputs) consumes and grants once, "
+                "or rolls back on failure. Supply nonempty ItemStack lists. Use the boolean result. "
+                "Do not wrap it in another transaction or grant the output separately.")
+        if " runInventoryCallback(" in signature:
+            api["inventory_staging"] = (
+                "For multi-step transfers, stage operations only inside " + owner +
+                ".runInventoryCallback(player, () -> { ... }). Check each result, then return "
+                "commitInventoryStage() from that operation. The host syncs final slots.")
+    return api
+
+
 def _feature_inputs(spec, context, package, name, original_requests):
     bindings = spec["bindings"]
     requirement = "\n".join(original_requests) or spec["requirement"]
@@ -548,6 +568,7 @@ def _feature_inputs(spec, context, package, name, original_requests):
                    if k in context["target"]},
     }
     project = _read_materialized_context(context, target_path=spec["target_path"])
+    payload.update(_inventory_api(project))
     content = list(dict.fromkeys(
         row["registry_path"] for row in json.loads(bindings.get("content_owner_classes_json") or "[]")
         if row.get("registry_path")

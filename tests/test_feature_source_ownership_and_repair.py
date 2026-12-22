@@ -118,3 +118,92 @@ def test_archived_owners_are_rebuilt_once_without_counting_client_units():
     assert _has_stale_owners(design, authored, ())
     units[0]["requirement_ids"].extend(units.pop(1)["requirement_ids"])
     assert not _has_stale_owners(design, authored, ())
+
+
+def test_project_signature_resolves_visible_types_but_conflicts_stay_explicit():
+    from minecraft_mod_ai.feature_java_unit import feature_scope
+    from minecraft_mod_ai.host_java_imports import resolve_imports
+
+    types = ("engine.Widget", "codec.Widget", "alpha.Token", "beta.Token", "app.Assets")
+    symbols = {name: {"kind": "CLASS", "owner": name, "access": 1} for name in types}
+    symbols["asset"] = {"owner": "app.Assets", "kind": "FIELD", "return_type": "engine.Widget",
+                        "provenance": "materialized_source", "static": True, "access": 9}
+    symbols["hidden"] = dict(symbols["asset"], return_type="codec.Widget", access=10)
+    index = FileAPIEvidence(symbols, target_path="src/main/java/demo/Lights.java", owner="demo.Lights")
+    scope = feature_scope(index, ["app.Assets :: static Widget LIGHT"], ())
+    unresolved = {}
+    source = "package demo; class Lights { Widget lamp; Token token; }"
+    compiled = resolve_imports(source, index, scope=scope, unresolved=unresolved)
+    assert "import engine.Widget;" in compiled and "codec" not in compiled
+    assert unresolved == {"Token": ["alpha.Token", "beta.Token"]}
+    assert ".Token;" not in compiled
+
+
+def test_compiler_tracks_resolved_faults_across_growth_and_rejects_cycles():
+    from minecraft_mod_ai.java_member_diagnostics import CompilerProgress
+
+    def missing(name, line=8):
+        return f"Lights.java:{line}: error: cannot find symbol\n symbol: method {name}()"
+
+    progress = CompilerProgress()
+    assert progress.advance(missing("activate"), "Lights.java")
+    assert progress.advance(missing("power") + "\n" + missing("dim"), "Lights.java")
+    assert progress.advance(missing("dim"), "Lights.java")
+    assert not progress.advance(missing("activate", 28), "Lights.java")
+    assert not progress.advance(missing("other"), "Lights.java")
+    assert not progress.advance(missing("dim", 6), "Lights.java")
+
+
+def test_nested_listener_retains_record_components_and_visible_local_context():
+    from minecraft_mod_ai.java_member_diagnostics import _host_declared_neighbor_signatures
+
+    source = """class Lights {
+    record Lamp(int watts) {}
+    static class Listeners {
+        static void install() {
+            Hook.listen(signal -> {
+                Lamp lamp = signal.selected();
+                signal.set(lamp.power());
+            });
+        }
+        static void untouched() {}
+    }
+}"""
+    regions, _ = repair_regions(source, "Lights.java:7: error: cannot find symbol", "Lights.java")
+    selected, = regions.values()
+    assert selected.describe(source.encode())["code"] == "signal.set(lamp.power());"
+    assert "Lamp lamp" in selected.signature
+    assert "record Lamp(int watts)" in _host_declared_neighbor_signatures(source, selected_name="")
+    repaired = replace_regions(source, source, regions, {"region_1": "signal.set(lamp.watts());"})
+    assert repaired == source.replace("lamp.power()", "lamp.watts()")
+
+
+def test_callback_result_constants_are_inspected_and_assignable():
+    from minecraft_mod_ai.direct_feature_source import feature_callbacks
+
+    types = ("demo.Result", "demo.Accepted", "demo.Other")
+    symbols = {name: {"kind": "CLASS", "owner": name, "access": 1} for name in types}
+    symbols["demo.Accepted"]["superclass"] = "demo.Result"
+    for name, kind in [("OK", "demo.Accepted"), ("UNRELATED", "demo.Other")]:
+        symbols[name] = {"kind": "FIELD", "name": name, "owner": "demo.Result",
+                         "return_type": kind, "access": 25, "static": True}
+    index = FileAPIEvidence(symbols, target_path="src/main/java/demo/Lights.java", owner="demo.Lights")
+    callback = dict(event_owner="demo.Trigger", event_field="USE", parameters=[], return_type="demo.Result")
+    entry, = feature_callbacks([callback], index=index)
+    assert "constants: OK" in entry and "UNRELATED" not in entry
+
+
+def test_atomic_exchange_is_available_only_with_the_rendered_host_api():
+    from minecraft_mod_ai.construction_context import java_source_units
+    from minecraft_mod_ai.construction_file_author import _inventory_api, _read_materialized_context
+    from minecraft_mod_ai.native_inventory_transaction import bind_inventory_runtime
+
+    def context(enabled):
+        path = "src/main/java/demo/AuthoredStateModel.java"
+        source = "package demo; public class AuthoredStateModel {\n" + bind_inventory_runtime("", enabled) + "\n}"
+        pages = {path: java_source_units(source, path=path)}
+        return _inventory_api(_read_materialized_context({"source_pages": pages}, target_path="Lights.java"))
+
+    assert not context(False)
+    assert "exchangeInventory" in context(True)["inventory_exchange"]
+    assert "runInventoryCallback" in context(True)["inventory_staging"]

@@ -241,6 +241,16 @@ public static boolean commitInventoryStage() {
     return true;
 }
 
+// A complete exchange owns its transaction and the final slot notification.
+// Callers only select the input and output stacks. Never grant the output twice.
+public static boolean exchangeInventory(
+        net.minecraft.world.entity.player.Player actor,
+        java.util.List<net.minecraft.world.item.ItemStack> inputs,
+        java.util.List<net.minecraft.world.item.ItemStack> outputs) {
+    return runInventoryCallback(actor, () ->
+            stageInventoryConsume(inputs) && stageInventoryGrant(outputs) && commitInventoryStage());
+}
+
 public static synchronized boolean runInventoryCallback(
         net.minecraft.world.entity.player.Player actor, java.util.function.BooleanSupplier operation) {
     if (!(actor instanceof net.minecraft.server.level.ServerPlayer player)) return false;

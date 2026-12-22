@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from .java_region_parser import _parse
 
@@ -111,7 +112,7 @@ def _host_declared_neighbor_signatures(source: str, *, selected_name: str) -> li
     declarations = []
 
     def visit(node):
-        if node.type in {"method_declaration", "constructor_declaration"}:
+        if node.type in {"method_declaration", "constructor_declaration", "record_declaration"}:
             body = node.child_by_field_name("body")
             if body is not None:
                 header = raw[node.start_byte:body.start_byte].decode("utf-8").strip()
@@ -127,3 +128,43 @@ def _host_declared_neighbor_signatures(source: str, *, selected_name: str) -> li
 
     visit(root)
     return declarations
+
+
+def _diagnostic_key(block):
+    """Ignore temporary paths, source coordinates, code excerpts and carets."""
+    header, *details = block.splitlines()
+    facts = ("symbol:", "location:", "required:", "found:", "reason:")
+    return (header.partition("error:")[2].strip(),
+            *(line.strip() for line in details if line.strip().startswith(facts)))
+
+
+class CompilerProgress:
+    """A finite frontier of original issues, including duplicate occurrences.
+
+    Resolving an original fault can expose several new ones. Between retirements
+    the error count must decrease. New diagnostics cannot refill the frontier.
+    """
+
+    def __init__(self):
+        self.remaining = None
+        self.previous = 0
+        self.seen = set()
+
+    def advance(self, diagnostic, filename):
+        current = Counter(_diagnostic_key(block) for _, block in _target_errors(diagnostic, filename))
+        state = frozenset(current.items())
+        if state in self.seen:
+            return False
+        if not current:
+            self.seen.add(state)
+            return self.remaining is None
+        if self.remaining is None:
+            self.remaining = current
+        else:
+            outstanding = self.remaining & current
+            if outstanding == self.remaining and current.total() >= self.previous:
+                return False
+            self.remaining = outstanding
+        self.seen.add(state)
+        self.previous = current.total()
+        return True
