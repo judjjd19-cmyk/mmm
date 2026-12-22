@@ -197,3 +197,70 @@ def test_fixed_planner_transport_preserves_observed_gameplay_feedback(tmp_path):
     assert not hasattr(journal, "generate_text")
     with pytest.raises(AttributeError, match="CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED"):
         journal.router.generate_text("coder", (), response_format="text")
+
+
+@pytest.mark.parametrize("label,previous,expected", [
+    ("server-to-client", "serverbound", "clientbound"),
+    ("C2S:", "clientbound", "serverbound"),
+    ("Client to server", "clientbound", "serverbound"),
+    ("Synchronize", "clientbound", "clientbound"),
+])
+def test_internal_channels_use_a_native_document_without_a_second_planner(label, previous, expected):
+    config, contract = spec(previous, {})
+    channel = {"channel": "routes", "packet_name": "route_table", "direction": previous,
+               "requirement_refs": ["navigation"],
+               "implementation_obligations": [label + " route IDs mapped to lists of waypoints."]}
+    # Restoring a precompiled graph and lowering a new design must agree.
+    bound = host.bind_internal_channel(channel)
+    assert bound["direction"] == expected
+    assert host.bind_internal_channel(bound) == bound
+    assert "payload_fields" not in channel
+    target = symbols()
+    tag = "net.minecraft.nbt.CompoundTag"
+    target[tag] = {**target[host._CODECS], "owner": tag, "name": "CompoundTag"}
+    key = host._CODECS + "#STRING_UTF8Lnet/minecraft/network/codec/StreamCodec;"
+    target[key.replace("STRING_UTF8", "COMPOUND_TAG")] = {**target[key], "name": "COMPOUND_TAG"}
+    results = []
+    for data in (channel, bound):
+        config["bindings"]["module_config_json"] = json.dumps(data)
+        results.append(host.verified_network_payload_source(
+            None, config, contract, target, package="demo", name="RouteTable"))
+    assert results[0] == results[1]
+    assert expected + "Play().register(TYPE, CODEC)" in results[0]
+    assert "record Payload(net.minecraft.nbt.CompoundTag field_data)" in results[0]
+    assert "COMPOUND_TAG.encode(" in results[0] and "COMPOUND_TAG.decode(" in results[0]
+    assert "TRUSTED_" not in results[0]
+    with pytest.raises(ValueError, match="HOST_NETWORK_PAYLOAD_FIELD_INVALID"):
+        host.verified_network_payload_source(None, config, contract, symbols(),
+                                            package="demo", name="RouteTable")
+
+
+def test_explicit_protocol_and_signal_are_preserved_and_conflicts_are_not_guessed():
+    config = dict(channel="protocol", packet_name="route", requirement_refs=["change"],
+                  implementation_obligations=["S2C: response", "C2S: update"], direction="serverbound")
+    for fields in ([], {"order": "int", "route": "string"}):
+        fixed = dict(config, payload_fields=fields)
+        assert host.bind_internal_channel(fixed) is fixed
+    with pytest.raises(ValueError, match="DIRECTION_CONFLICT"):
+        host.bind_internal_channel(config)
+    assert host.declared_direction(["Reply to a server-to-client message"]) is None
+
+
+def test_design_projects_only_missing_properties_and_preserves_unrelated_protocols():
+    from types import SimpleNamespace
+
+    from minecraft_mod_ai.content_design_contract import content_property_inputs
+    from minecraft_mod_ai.prompt_fact_types import FactType
+
+    obligations = ["Server-to-client shared navigation table"]
+    keys = {"channel", "packet_name", "direction"}
+    context = {"entity": {"implementation_obligations": obligations}}
+    known, inputs = content_property_inputs(FactType.NETWORK_PACKET, context, keys, keys)
+    assert known == {"direction": "clientbound"}
+    assert inputs["required_properties"] == inputs["allowed_properties"] == ["channel", "packet_name"]
+    item = {"kind": "networking", "config": dict(known, implementation_obligations=obligations,
+            requirement_refs=["navigation"], channel="nav", packet_name="routes")}
+    assert host.content_module_config(item, SimpleNamespace(minecraft_version="1.21.1")) == item["config"]
+    new = host.content_module_config(item, SimpleNamespace(minecraft_version="26.2"))
+    assert new["payload_fields"] == [{"name": "data", "type": "compound_tag"}]
+    assert "payload_fields" not in item["config"]

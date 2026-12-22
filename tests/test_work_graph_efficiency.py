@@ -158,3 +158,21 @@ def test_system_modules_with_different_pack_writers_never_coalesce() -> None:
         ("system", ["gui", "networking"]),
         ("system", ["party", "guild"]),
     ]
+
+
+def test_batching_does_not_turn_independent_modules_into_gameplay_prerequisites(monkeypatch):
+    monkeypatch.setenv("MMM_PROGRESSIVE_BUILDS", "0")
+    modules = (
+        ProductionModule("base", "item"),
+        ProductionModule("other", "item"),
+        ProductionModule("part", "item", depends_on=("base",)),
+        ProductionModule("side", "item", depends_on=("base",)),
+        ProductionModule("build", "integration", {"integration_type": "artifact_graph_owned"},
+                         depends_on=("part",)),
+    )
+    shards = list(work_graph._module_shards(
+        modules, policy=SimpleNamespace(entity_shard_size=24, java_shard_size=48),
+        artifact_owners=frozenset(m.module_id for m in modules)))
+    groups = {module.module_id: i for i, (_, members) in enumerate(shards) for module in members}
+    assert groups["base"] == groups["part"]
+    assert groups["base"] not in {groups["other"], groups["side"], groups["build"]}

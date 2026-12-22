@@ -16,6 +16,7 @@ from .complete_spec import (
     ProductionModule,
     complete_proposal_from_parts,
 )
+from .host_verified_network_payload import content_module_config
 from .host_target_binding import bind_existing_project, bind_platform
 from .spec import ModSpec, Proposal, ProposalStatus
 from .spec_identity import canonical_spec_id
@@ -689,9 +690,7 @@ def _compile_content_artifact_graph(
     parsed_modules: list[ProductionModule] = []
     for index, item in enumerate(raw_modules):
         if not isinstance(item, Mapping):
-            raise ValueError(
-                f"CONTENT_DESIGN_INVALID: modules[{index}] must be an object"
-            )
+            raise ValueError(f"CONTENT_DESIGN_INVALID: modules[{index}] must be an object")
         if set(item) != module_fields:
             raise ValueError(
                 f"CONTENT_MODULE_FIELDS_INVALID: modules[{index}] "
@@ -717,7 +716,7 @@ def _compile_content_artifact_graph(
         module = ProductionModule(
             module_id=item["module_id"],
             kind=item["kind"],
-            config=deepcopy(dict(item["config"])),
+            config=content_module_config(item, adapter),
             depends_on=tuple(item["depends_on"]),
             required_gates=tuple(item["required_gates"]),
         )

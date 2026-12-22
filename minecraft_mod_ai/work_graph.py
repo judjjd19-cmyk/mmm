@@ -24,6 +24,7 @@ from .production_routing_contract import (
     compile_production_routing,
 )
 from .production_checkpoint_policy import production_implementation_fingerprint
+from .feature_dependencies import feature_consumers, is_integration
 from .scale_policy import ScalePolicy
 from .spec import canonical_json
 
@@ -1220,7 +1221,8 @@ def _module_shards(
 
     groups: list[dict[str, Any]] = []
     module_group: dict[str, int] = {}
-    open_by_key: dict[tuple[str, str, frozenset[int]], int] = {}
+    open_by_key = {}
+    consumers = feature_consumers(modules)
 
     def shard_size_for(stage: str) -> int:
         from .progressive_builds import progressive_builds_enabled
@@ -1266,13 +1268,9 @@ def _module_shards(
         # leaving the prerequisite source missing at callback preflight.
         # This preserves the module dependency rather than claiming the
         # still-unimplemented producer is available.
-        if (
-            module.kind == "integration"
-            and isinstance(module.config, dict)
-            and module.config.get("integration_type") == "artifact_graph_owned"
-        ):
+        if is_integration(module):
             shard_size = 1
-        batch_key = _module_batch_key(module, stage)
+        batch_key = (_module_batch_key(module, stage), consumers[module.module_id])
         dependency_groups = {module_group[dependency] for dependency in module.depends_on}
 
         if stage == "host" and _is_typed_host_module(module):
@@ -1303,7 +1301,7 @@ def _module_shards(
             group = groups[index]
             if (
                 group.get("sealed")
-                or group['stage'] != stage
+                or (group['stage'], group['batch_key']) != (stage, batch_key)
                 or len(group['members']) >= shard_size
             ):
                 continue
@@ -1321,7 +1319,7 @@ def _module_shards(
                     'members': [],
                     'external_groups': external_groups,
                     'first_order': len(module_group),
-                    'sealed': False,
+                    'sealed': is_integration(module),
                 }
             )
             open_by_key[(stage, batch_key, frozenset(external_groups))] = chosen
@@ -1332,7 +1330,7 @@ def _module_shards(
 
         group_key = (
             str(group['stage']),
-            str(group.get('batch_key', '')),
+            group['batch_key'],
             frozenset(group['external_groups']),
         )
         if len(group['members']) >= shard_size:

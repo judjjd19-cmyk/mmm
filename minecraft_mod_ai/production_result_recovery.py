@@ -35,9 +35,10 @@ def rebuild_incompatible_java_graph(proposal):
             raise
         print("RECOVERY_RECOMPILE_SOURCE_SIDES:", exc, flush=True)
     else:
-        if not isinstance(authored, dict) or not _has_stale_owners(proposal.game_design, authored, jobs):
+        reason = _graph_rebuild_reason(proposal, authored, jobs)
+        if not reason:
             return proposal
-        print("RECOVERY_RECOMPILE_INTERACTION_OWNERS", flush=True)
+        print(reason, flush=True)
 
     from .authored_plan import AuthoredPlan
     from .authored_production import lower_bound_authored_plan
@@ -59,6 +60,27 @@ def rebuild_incompatible_java_graph(proposal):
         existing_input_sha256=proposal.existing_input_sha256,
         external_runtime_required=proposal.external_runtime_required,
     )
+
+
+def _graph_rebuild_reason(proposal, authored, jobs):
+    if not isinstance(authored, dict):
+        return None
+    if _unbound_channels(proposal):
+        return "RECOVERY_RECOMPILE_CHANNELS"
+    if _has_stale_owners(proposal.game_design, authored, jobs):
+        return "RECOVERY_RECOMPILE_INTERACTION_OWNERS"
+    return None
+
+
+def _unbound_channels(proposal):
+    from .host_verified_network_payload import bind_internal_channel
+
+    for module in getattr(proposal, "modules", ()):
+        if (module.kind == "networking"
+                and str(proposal.base_proposal.spec.platform.minecraft_version).startswith("26.")
+                and bind_internal_channel(module.config) != module.config):
+            return True
+    return False
 
 
 def _has_stale_owners(design, authored, jobs):

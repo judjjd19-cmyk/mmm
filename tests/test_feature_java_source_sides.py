@@ -95,3 +95,21 @@ def test_archived_cross_side_edges_are_checked_before_dispatch(feature_graph, ed
         # Without a sealed authored plan an invalid graph cannot be reconstructed.
         with pytest.raises(JavaSourceSideMismatch):
             rebuild_incompatible_java_graph(snapshot)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_transport_order_matches_declared_feature_consumption(feature_graph, linked):
+    adapter, plan, _ = feature_graph
+    packet = next(j for j in expand_facts_to_jobs(
+        [PromptFact(fact_id="links", fact_type=FactType.NETWORK_PACKET, subject="links")],
+        mod_id="farm", package_name="example.farm", version_context=adapter.version_context,
+    ) if j.canonical_leaf == "minecraft/network_payload/registration")
+    module = ProductionModule("links", "networking", {"requirement_refs": ["plant" if linked else "display"]})
+    modules, (feature,) = compile_request_feature_jobs(
+        plan, adapter=adapter, mod_id="farm", package_name="example.farm",
+        content_modules=(module,), content_jobs=(packet,))
+    assert ("links" in modules[0].depends_on) == linked
+    assert (packet.job_id in approved_source_job_edges([packet, feature])[feature.job_id]) == linked
+    for key in ("content_dependency_paths_json", "required_content_source_paths_json"):
+        paths = json.loads(specification(feature)["bindings"][key])
+        assert (specification(packet)["target_path"] in paths) == linked

@@ -266,3 +266,15 @@ __all__ = [
     "relation_type_supported_for_content_pair",
     "resource_definition_kind_for_data_resource",
 ]
+
+
+def content_property_inputs(fact_type, context, allowed, required):
+    """Ask once for each property. A declared endpoint already fixes direction."""
+    known = {}
+    if fact_type == FactType.NETWORK_PACKET:
+        from .host_verified_network_payload import declared_direction
+        direction = declared_direction(context["entity"]["implementation_obligations"])
+        if direction:
+            known["direction"] = direction
+    return known, {**context, "allowed_properties": sorted(allowed - known.keys()),
+                   "required_properties": sorted(required - known.keys())}
