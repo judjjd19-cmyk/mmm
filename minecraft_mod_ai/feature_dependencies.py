@@ -1,6 +1,10 @@
 """Keep the source dependency graph intact across module lowering and batching."""
 
-from .request_runtime_records import feature_module_id
+import re
+
+
+def feature_module_id(feature_id: str) -> str:
+    return "feature_" + re.sub(r"[^a-z0-9_]", "_", feature_id.casefold())
 
 
 def is_integration(module):

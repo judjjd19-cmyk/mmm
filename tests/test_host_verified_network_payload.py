@@ -3,6 +3,7 @@ import json
 import pytest
 
 from minecraft_mod_ai import host_verified_network_payload as host
+from minecraft_mod_ai import network_payload_contract as protocol
 
 
 def symbols():
@@ -211,9 +212,9 @@ def test_internal_channels_use_a_native_document_without_a_second_planner(label,
                "requirement_refs": ["navigation"],
                "implementation_obligations": [label + " route IDs mapped to lists of waypoints."]}
     # Restoring a precompiled graph and lowering a new design must agree.
-    bound = host.bind_internal_channel(channel)
+    bound = protocol.bind_internal_channel(channel)
     assert bound["direction"] == expected
-    assert host.bind_internal_channel(bound) == bound
+    assert protocol.bind_internal_channel(bound) == bound
     assert "payload_fields" not in channel
     target = symbols()
     tag = "net.minecraft.nbt.CompoundTag"
@@ -240,10 +241,10 @@ def test_explicit_protocol_and_signal_are_preserved_and_conflicts_are_not_guesse
                   implementation_obligations=["S2C: response", "C2S: update"], direction="serverbound")
     for fields in ([], {"order": "int", "route": "string"}):
         fixed = dict(config, payload_fields=fields)
-        assert host.bind_internal_channel(fixed) is fixed
+        assert protocol.bind_internal_channel(fixed) is fixed
     with pytest.raises(ValueError, match="DIRECTION_CONFLICT"):
-        host.bind_internal_channel(config)
-    assert host.declared_direction(["Reply to a server-to-client message"]) is None
+        protocol.bind_internal_channel(config)
+    assert protocol.declared_direction(["Reply to a server-to-client message"]) is None
 
 
 def test_design_projects_only_missing_properties_and_preserves_unrelated_protocols():
@@ -260,7 +261,7 @@ def test_design_projects_only_missing_properties_and_preserves_unrelated_protoco
     assert inputs["required_properties"] == inputs["allowed_properties"] == ["channel", "packet_name"]
     item = {"kind": "networking", "config": dict(known, implementation_obligations=obligations,
             requirement_refs=["navigation"], channel="nav", packet_name="routes")}
-    assert host.content_module_config(item, SimpleNamespace(minecraft_version="1.21.1")) == item["config"]
-    new = host.content_module_config(item, SimpleNamespace(minecraft_version="26.2"))
+    assert protocol.content_module_config(item, SimpleNamespace(minecraft_version="1.21.1")) == item["config"]
+    new = protocol.content_module_config(item, SimpleNamespace(minecraft_version="26.2"))
     assert new["payload_fields"] == [{"name": "data", "type": "compound_tag"}]
     assert "payload_fields" not in item["config"]

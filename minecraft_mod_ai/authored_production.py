@@ -16,7 +16,7 @@ from .complete_spec import (
     ProductionModule,
     complete_proposal_from_parts,
 )
-from .host_verified_network_payload import content_module_config
+from .network_payload_contract import content_module_config
 from .host_target_binding import bind_existing_project, bind_platform
 from .spec import ModSpec, Proposal, ProposalStatus
 from .spec_identity import canonical_spec_id

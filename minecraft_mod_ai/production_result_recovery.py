@@ -73,7 +73,7 @@ def _graph_rebuild_reason(proposal, authored, jobs):
 
 
 def _unbound_channels(proposal):
-    from .host_verified_network_payload import bind_internal_channel
+    from .network_payload_contract import bind_internal_channel
 
     for module in getattr(proposal, "modules", ()):
         if (module.kind == "networking"

@@ -272,7 +272,7 @@ def content_property_inputs(fact_type, context, allowed, required):
     """Ask once for each property. A declared endpoint already fixes direction."""
     known = {}
     if fact_type == FactType.NETWORK_PACKET:
-        from .host_verified_network_payload import declared_direction
+        from .network_payload_contract import declared_direction
         direction = declared_direction(context["entity"]["implementation_obligations"])
         if direction:
             known["direction"] = direction
