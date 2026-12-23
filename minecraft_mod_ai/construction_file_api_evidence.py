@@ -14,6 +14,24 @@ from .java_operation_ir import parameter_types
 from .java_authoring_api import scoped_body_api_records as scoped_body_api_records
 
 
+def _method_uses(source):
+    """Read calls and method references even from incomplete compiler input."""
+    from .java_region_parser import _parser, _walk_named
+
+    if not source:
+        return
+    tree = _parser().parse(source.encode())
+    for node in _walk_named(tree.root_node):
+        if node.type == "method_invocation":
+            name = node.child_by_field_name("name")
+            if name:
+                yield name.text.decode()
+        elif node.type == "method_reference" and node.named_children:
+            name = node.named_children[-1]
+            if name.type == "identifier":
+                yield name.text.decode()
+
+
 def prompt_symbol_record(row):
     """Expose a Java contract, not the host's complete bytecode-index record.
 
@@ -219,11 +237,12 @@ class FileAPIEvidence:
                 not factory, member_name != 'build', member_name != 'register',
                 row.get('kind') == 'FIELD', member_name, member_key)
 
-    def _selected_members(self, name, used, missing):
+    def _selected_members(self, name, used, missing, calls=()):
+        inherited = missing.union(calls)
         # Preserve referenced names and factory/build roles before incidental overloads.
         options = [(key, row) for key, row in self._member_options(name, subclass=name in self.superclasses)
                    if name == 'java.lang.Object' or row.get('owner') != 'java.lang.Object'
-                   or row.get('name') in missing]
+                   or row.get('name') in inherited]
         options.sort(key=lambda item: self._rank_member(name, used, missing, item))
         covered, representatives = set(), []
         for item in options:
@@ -304,8 +323,8 @@ class FileAPIEvidence:
         return {'target_api': declarations, 'class_members': records, 'source': [],
                 'typed_input_producers': []}
 
-    def _repair_members(self, name, used, missing, requested):
-        options, chosen = self._selected_members(name, used, missing)
+    def _repair_members(self, name, used, missing, requested, calls):
+        options, chosen = self._selected_members(name, used, missing, calls)
         absent = requested - {row.get("name") for _, row in options}
         if not absent:
             return options, chosen, absent
@@ -345,6 +364,7 @@ class FileAPIEvidence:
         answer, seen, builder_inputs = [], set(), set()
         used = set(re.findall(r'\b[A-Za-z_$][\w$]*', source + '\n' + diagnostic + '\n' + intent))
         missing = set(re.findall(r'\bsymbol:\s+(?:method|variable|class)\s+([\w$]+)', diagnostic))
+        calls = set(_method_uses(source))
         missing_at = defaultdict(set)
         for member, location in re.findall(
                 r'\bsymbol:\s+(?:method|variable)\s+([\w$]+)'
@@ -360,7 +380,7 @@ class FileAPIEvidence:
             declaration = self.symbols[self.classes[name]]
             owner_missing = set().union(*(names for location, names in missing_at.items()
                 if name == location or name.endswith('.' + location)))
-            options, chosen, absent = self._repair_members(name, used, missing, owner_missing)
+            options, chosen, absent = self._repair_members(name, used, missing, owner_missing, calls)
             record = self._class_record(name, declaration, options, chosen)
             if absent:
                 record['unavailable_requested_members'] = sorted(absent)

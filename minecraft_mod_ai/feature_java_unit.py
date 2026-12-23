@@ -8,7 +8,7 @@ from itertools import chain
 
 from .host_java_imports import resolve_imports
 from .java_member_diagnostics import CompilerProgress, _target_errors, _host_declared_neighbor_signatures
-from .java_region_parser import _parse
+from .java_region_parser import _parse, _walk_named
 from .token_budgeted_text import token_budgeted_text
 
 
@@ -242,12 +242,6 @@ def repair_regions(source, diagnostic, filename):
     return regions, "\n".join(feedback)
 
 
-def _walk(node):
-    yield node
-    for child in node.named_children:
-        yield from _walk(child)
-
-
 def _enclosing(node, *kinds):
     while node and node.type not in kinds:
         node = node.parent
@@ -343,7 +337,7 @@ def _parameter_edits(raw, nodes, node):
 def _binding_regions(source, diagnostic, filename):
     """Replan a stalled edit against the accepted tree, never the rejected bytes."""
     raw, root = _parse(source)
-    nodes = list(_walk(root))
+    nodes = list(_walk_named(root))
     spans = {}
     for line, block in _target_errors(diagnostic, filename):
         arg = _bad_argument(nodes, line, block)
@@ -432,7 +426,7 @@ def _used_events(source, events):
     """Budget inspected signatures for existing registrations before unrelated events."""
     _, root = _parse(source)
     receivers = set()
-    for node in _walk(root):
+    for node in _walk_named(root):
         if node.type == "method_invocation" and node.child_by_field_name("name").text == b"register":
             receiver = node.child_by_field_name("object")
             if receiver:
