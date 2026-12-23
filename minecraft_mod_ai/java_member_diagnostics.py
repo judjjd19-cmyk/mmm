@@ -101,6 +101,14 @@ class MemberRepairBudget:
         return True
 
 
+_TYPE_DECLARATIONS = {
+    "class_declaration",
+    "interface_declaration",
+    "enum_declaration",
+    "record_declaration",
+}
+
+
 def _host_declared_neighbor_signatures(source: str, *, selected_name: str) -> list[str]:
     """Expose the actual generated owner ABI to a *single-member* compiler fix.
 
@@ -111,20 +119,28 @@ def _host_declared_neighbor_signatures(source: str, *, selected_name: str) -> li
     raw, root = _parse(source)
     declarations = []
 
-    def visit(node):
+    def visit(node, enclosing: tuple[str, ...] = ()):
+        prefix = ".".join(enclosing[1:])
         if node.type in {"method_declaration", "constructor_declaration", "record_declaration"}:
             body = node.child_by_field_name("body")
             if body is not None:
                 header = raw[node.start_byte:body.start_byte].decode("utf-8").strip()
                 if header != selected_name:
-                    declarations.append(header)
+                    declarations.append(f"{prefix}: {header}" if prefix else header)
         elif node.type == "field_declaration":
-            declarations.append(
-                raw[node.start_byte:node.end_byte].decode("utf-8").strip()
-            )
+            header = raw[node.start_byte:node.end_byte].decode("utf-8").strip()
+            declarations.append(f"{prefix}: {header}" if prefix else header)
         if node.type not in {"method_declaration", "constructor_declaration"}:
+            next_enclosing = enclosing
+            if node.type in _TYPE_DECLARATIONS:
+                name_node = node.child_by_field_name("name")
+                if name_node is not None:
+                    next_enclosing = (
+                        *enclosing,
+                        raw[name_node.start_byte:name_node.end_byte].decode("utf-8"),
+                    )
             for child in node.named_children:
-                visit(child)
+                visit(child, next_enclosing)
 
     visit(root)
     return declarations
@@ -138,17 +154,41 @@ def _diagnostic_key(block):
             *(line.strip() for line in details if line.strip().startswith(facts)))
 
 
+_SYNTAX_ERROR_MARKERS = (
+    "expected",
+    "not a statement",
+    "illegal start of",
+    "reached end of file while parsing",
+    "unclosed ",
+    "orphaned ",
+    "'else' without 'if'",
+    "'catch' without 'try'",
+    "invalid method declaration",
+)
+
+
+def _is_syntax_only(current: Counter) -> bool:
+    return bool(current) and all(
+        len(key) == 1 and any(marker in key[0] for marker in _SYNTAX_ERROR_MARKERS)
+        for key in current
+    )
+
+
 class CompilerProgress:
     """A finite frontier of original issues, including duplicate occurrences.
 
     Resolving an original fault can expose several new ones. Between retirements
     the error count must decrease. New diagnostics cannot refill the frontier.
+    Parse-only errors mask semantic diagnostics in javac, so they do not wipe
+    the semantic frontier or overwrite its error count.
     """
 
     def __init__(self):
         self.remaining = None
         self.previous = 0
         self.seen = set()
+        self.syntax_masked = False
+        self.syntax_previous = 0
 
     def advance(self, diagnostic, filename):
         current = Counter(_diagnostic_key(block) for _, block in _target_errors(diagnostic, filename))
@@ -158,6 +198,14 @@ class CompilerProgress:
         if not current:
             self.seen.add(state)
             return self.remaining is None
+        if _is_syntax_only(current):
+            if self.syntax_masked and current.total() >= self.syntax_previous:
+                return False
+            self.syntax_masked = True
+            self.syntax_previous = current.total()
+            self.seen.add(state)
+            return True
+        self.syntax_masked = False
         if self.remaining is None:
             self.remaining = current
         else:

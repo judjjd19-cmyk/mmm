@@ -174,8 +174,48 @@ def test_nested_listener_retains_record_components_and_visible_local_context():
     assert selected.describe(source.encode())["code"] == "signal.set(lamp.power());"
     assert "Lamp lamp" in selected.signature
     assert "record Lamp(int watts)" in _host_declared_neighbor_signatures(source, selected_name="")
+    assert "Listeners: static void install()" in _host_declared_neighbor_signatures(source, selected_name="")
     repaired = replace_regions(source, source, regions, {"region_1": "signal.set(lamp.watts());"})
     assert repaired == source.replace("lamp.power()", "lamp.watts()")
+
+
+def test_host_declared_neighbor_signatures_qualifies_nested_type_members():
+    from minecraft_mod_ai.java_member_diagnostics import _host_declared_neighbor_signatures
+
+    source = """class FeatureCallback {
+    public void onInitialize() {}
+    static final class SeasonalCropRegistry {
+        static final String SPRING = "spring";
+        static final class Crop {
+            Crop(String season) {}
+        }
+        static void install(Object server) {}
+    }
+}"""
+    sigs = _host_declared_neighbor_signatures(source, selected_name="")
+    assert "public void onInitialize()" in sigs
+    assert "SeasonalCropRegistry: static void install(Object server)" in sigs
+    assert 'SeasonalCropRegistry: static final String SPRING = "spring";' in sigs
+    assert "SeasonalCropRegistry.Crop: Crop(String season)" in sigs
+    assert "static void install(Object server)" not in sigs
+
+
+def test_compiler_progress_preserves_frontier_across_syntax_only_error():
+    from minecraft_mod_ai.java_member_diagnostics import CompilerProgress
+
+    def missing(name, line=8):
+        return f"Kitchen.java:{line}: error: cannot find symbol\n symbol: method {name}()"
+
+    progress = CompilerProgress()
+    assert progress.advance(missing("a", 10) + "\n" + missing("b", 20), "Kitchen.java")
+    # Parse-only error masks semantic diagnostics; must not wipe semantic frontier.
+    assert progress.advance("Kitchen.java:195: error: not a statement", "Kitchen.java")
+    # Consecutive non-shrinking syntax error still stops.
+    assert not progress.advance("Kitchen.java:196: error: ';' expected", "Kitchen.java")
+    # Once syntax error is resolved, newly revealed semantic errors can proceed if an original fault was retired.
+    revealed = "\n".join([missing("b", 20), missing("c", 30), missing("d", 40)])
+    assert progress.advance(revealed, "Kitchen.java")
+    assert progress.advance(missing("c", 30) + "\n" + missing("d", 40), "Kitchen.java")
 
 
 def test_callback_result_constants_are_inspected_and_assignable():
