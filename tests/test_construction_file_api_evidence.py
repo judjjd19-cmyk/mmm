@@ -385,6 +385,22 @@ def test_object_members_are_only_included_when_the_source_references_them():
     assert next(row for row in builder['members'] if row['name'] == 'toString')['owner'] == root
 
 
+def test_method_evidence_ignores_incidental_names_and_preserves_references_in_broken_source():
+    from minecraft_mod_ai.construction_file_api_evidence import _method_uses
+
+    source = """class Partial {
+        String sample = "text.fake()";
+        void declared() {
+            int local = 0; // object.comment()
+            execute(target::apply);
+            target.update();
+            broken(
+    """
+    assert set(_method_uses(source)) & {
+        "fake", "declared", "local", "comment", "execute", "apply", "update"
+    } == {"execute", "apply", "update"}
+
+
 def test_registry_leaf_targets_real_registry_method_not_jdi_implementors():
     """The production registry responsibility must not become a JDI inspection request."""
     from minecraft_mod_ai.construction_file_author import _file_api_intent
