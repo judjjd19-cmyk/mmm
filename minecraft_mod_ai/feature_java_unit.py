@@ -1,6 +1,7 @@
 """Build a Fabric feature from executable fragments and repair javac-owned ranges."""
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import chain
@@ -241,6 +242,132 @@ def repair_regions(source, diagnostic, filename):
     return regions, "\n".join(feedback)
 
 
+def _walk(node):
+    yield node
+    for child in node.named_children:
+        yield from _walk(child)
+
+
+def _enclosing(node, *kinds):
+    while node and node.type not in kinds:
+        node = node.parent
+    return node
+
+
+def _missing_expression(nodes, line, block):
+    match = re.search(r"(?m)^\s*symbol:\s+variable\s+([\w$]+)\s*$", block)
+    if not match:
+        return None
+    hits = [n for n in nodes if n.type == "identifier" and _contains(n, line)
+            and n.text == match[1].encode()]
+    if len(hits) != 1:
+        return None
+    node, = hits
+    parent = node.parent
+    if parent.type in {"method_invocation", "field_access"}:
+        if parent.child_by_field_name("object") != node:
+            return None
+        return parent
+    return node
+
+
+def _bad_argument(nodes, line, block):
+    """Narrow a unique javac argument mismatch. Leave ambiguous signatures alone."""
+    call = re.search(r"error: method ([\w$]+) in .* cannot be applied", block)
+    mismatch = re.search(r"argument mismatch; (\S+) cannot be converted to (\S+)", block)
+    required = re.search(r"required:\s*([^\n<>]+)", block)
+    if not (call and mismatch and required):
+        return None
+    calls = [n for n in nodes if n.type == "method_invocation"
+             and n.child_by_field_name("name").text == call[1].encode()
+             and _contains(n.child_by_field_name("name"), line)]
+    if len(calls) != 1:
+        return None
+    types = [t.strip() for t in required[1].split(",")]
+    args = [a for a in calls[0].child_by_field_name("arguments").named_children
+            if not a.type.endswith("_comment")]
+    if len(types) == len(args) and types.count(mismatch[2]) == 1:
+        return args[types.index(mismatch[2])]
+    return None
+
+
+def _binding_context(raw, node):
+    method = _enclosing(node, "method_declaration")
+    header = ""
+    if method:
+        body = method.child_by_field_name("body")
+        header = raw[method.start_byte:body.start_byte if body else method.end_byte].decode().strip()
+    callback = _enclosing(node, "lambda_expression", "method_declaration")
+    if callback and callback.type == "lambda_expression":
+        start = raw.rfind(b"\n", 0, callback.start_byte) + 1
+        header += " / " + raw[start:callback.child_by_field_name("body").start_byte].decode().strip()
+    return header + _visible_locals(node.parent, node.start_byte)
+
+
+def _local_calls(nodes, method):
+    """Require one local declaration and a closed set of direct call sites."""
+    name = method.child_by_field_name("name").text
+    calls = []
+    for node in nodes:
+        if node.type == "method_reference" and node.named_children[-1].text == name:
+            return []
+        if node.type not in {"method_declaration", "method_invocation"} or node == method:
+            continue
+        if node.child_by_field_name("name").text != name:
+            continue
+        if (node.type == "method_declaration" or node.child_by_field_name("object")
+                or _enclosing(node, "class_body", "enum_body", "interface_body") != method.parent):
+            return []
+        calls.append(node)
+    return calls
+
+
+def _parameter_edits(raw, nodes, node):
+    method = _enclosing(node, "method_declaration")
+    if not method or not method.child_by_field_name("body"):
+        return
+    modifiers = next((n for n in method.named_children if n.type == "modifiers"), None)
+    if not modifiers or not any(n.type in {"static", "private"} for n in modifiers.children):
+        return
+    calls = _local_calls(nodes, method)
+    if not calls:
+        return
+    params = method.child_by_field_name("parameters")
+    yield Region(params.start_byte, params.end_byte, "parameters", _binding_context(raw, params))
+    for call in calls:
+        args = call.child_by_field_name("arguments")
+        signature = _binding_context(raw, call) + " / call " + call.child_by_field_name("name").text.decode()
+        yield Region(args.start_byte, args.end_byte, "arguments", signature)
+
+
+def _binding_regions(source, diagnostic, filename):
+    """Replan a stalled edit against the accepted tree, never the rejected bytes."""
+    raw, root = _parse(source)
+    nodes = list(_walk(root))
+    spans = {}
+    for line, block in _target_errors(diagnostic, filename):
+        arg = _bad_argument(nodes, line, block)
+        expr = arg or _missing_expression(nodes, line, block)
+        if not expr:
+            return {}, ""
+        context = _binding_context(raw, expr) + " / " + source.splitlines()[line - 1].strip()
+        region = Region(expr.start_byte, expr.end_byte, "expression", context)
+        spans.setdefault(region, []).append(block.split(filename + ":", 1)[-1])
+        if arg:
+            for edit in _parameter_edits(raw, nodes, expr):
+                spans.setdefault(edit, [])
+    regions, feedback = {}, []
+    end = 0
+    for span in sorted(spans, key=lambda r: r.start):
+        if span.start < end:
+            return {}, ""
+        end = span.end
+        key = f"region_{len(regions) + 1}"
+        regions[key] = span
+        feedback.extend(key + " " + block for block in spans[span])
+    return regions, "\n".join(feedback)
+
+
 def replace_regions(unit, compiled, regions, answer):
     # The host only inserted imports before the outer class. Translate the
     # parser's byte offsets back to the original unit, retaining no stale imports.
@@ -285,6 +412,40 @@ def feature_scope(index, project, events):
     return scope
 
 
+def _binding_plan(regions):
+    return any(span.kind == "expression" for span in regions.values())
+
+
+def _instructions(regions):
+    if not _binding_plan(regions):
+        return INSTRUCTION + (CORRECT if regions else CREATE)
+    return INSTRUCTION + CORRECT + (
+        " The previous edit stalled. Work from the restored code. Return only one Java "
+        "expression without a semicolon for each expression. Use exact declared fields "
+        "and respect key and value types. For parameters and arguments return complete "
+        "parenthesized lists. Pass caller values through helper parameters and update "
+        "every corresponding call together. Keep unchanged lists verbatim."
+    )
+
+
+def _used_events(source, events):
+    """Budget inspected signatures for existing registrations before unrelated events."""
+    _, root = _parse(source)
+    receivers = set()
+    for node in _walk(root):
+        if node.type == "method_invocation" and node.child_by_field_name("name").text == b"register":
+            receiver = node.child_by_field_name("object")
+            if receiver:
+                receivers.add(receiver.text.decode())
+
+    def unused(event):
+        target = event.partition(".register:")[0]
+        short = ".".join(target.rsplit(".", 2)[-2:])
+        return target not in receivers and short not in receivers
+
+    return sorted(events, key=unused)
+
+
 def _propose(router, task, inputs, guard, unit, source, regions, repair):
     from .direct_feature_source import feature_messages
 
@@ -292,9 +453,10 @@ def _propose(router, task, inputs, guard, unit, source, regions, repair):
     schema = feature_schema(regions)
     payload = dict(task)
     if regions:
+        events = _used_events(source, events)
         raw = source.encode()
         payload["repair_regions"] = {key: span.describe(raw) for key, span in regions.items()}
-    instruction = INSTRUCTION + (CORRECT if regions else CREATE)
+    instruction = _instructions(regions)
     messages = feature_messages(router, instruction, payload, schema,
                                 project, content, events, repair, guard=guard)
     answer = router.generate_structured_data(
@@ -304,19 +466,44 @@ def _propose(router, task, inputs, guard, unit, source, regions, repair):
     return initial_unit(task, answer)
 
 
+@dataclass
+class _AcceptedUnit:
+    unit: str = ""
+    source: str = ""
+    diagnostic: str = ""
+    repair: tuple | None = None
+
+    def plan(self, filename, unresolved, evidence):
+        regions, feedback = repair_regions(self.source, self.diagnostic, filename)
+        if unresolved:
+            feedback = "Qualify ambiguous types at their uses: " + str(unresolved) + "\n" + feedback
+        candidate = (_host_declared_neighbor_signatures(self.source, selected_name="")
+                     if regions else self.source)
+        self.repair = (candidate, feedback, evidence(self.source, self.diagnostic))
+        return regions, self.repair
+
+    def replan(self, filename, proposed, regions, diagnostic):
+        if proposed == self.unit or not regions or _binding_plan(regions):
+            return {}, None
+        if not any(_target_errors(diagnostic, filename)):
+            return {}, None
+        edits, feedback = _binding_regions(self.source, self.diagnostic, filename)
+        return edits, (self.repair[0], feedback, self.repair[2])
+
+
 def author_unit(router, task, project, content, callbacks, index, verify, evidence, guard):
     from .direct_feature_source import feature_callbacks
 
     events = feature_callbacks(callbacks, index=index)
     scope = feature_scope(index, project, callbacks)
     regions, repair = {}, None
-    unit = source = ""
+    accepted = _AcceptedUnit()
     syntax_repaired = False
     progress = CompilerProgress()
     filename = task["class"] + ".java"
     while True:
         proposed = _propose(router, task, (project, content, events), guard,
-                            unit, source, regions, repair)
+                            accepted.unit, accepted.source, regions, repair)
         try:
             unresolved = {}
             compiled = resolve_imports(proposed, index, scope=scope, unresolved=unresolved)
@@ -324,20 +511,17 @@ def author_unit(router, task, project, content, callbacks, index, verify, eviden
             if syntax_repaired:
                 raise
             syntax_repaired = True
-            # Invalid edits cannot replace the last parseable unit.
             repair = (proposed, str(exc), ())
             continue
-        unit, source = proposed, compiled
         try:
-            verify(source)
-            return source
+            verify(compiled)
+            return compiled
         except (RuntimeError, ValueError) as exc:
             diagnostic = str(exc)
-            if not progress.advance(diagnostic, filename):
-                raise
-            regions, feedback = repair_regions(source, diagnostic, filename)
-            if unresolved:
-                feedback = "Qualify ambiguous types at their uses: " + str(unresolved) + "\n" + feedback
-            candidate = (_host_declared_neighbor_signatures(source, selected_name="")
-                         if regions else source)
-            repair = (candidate, feedback, evidence(source, diagnostic))
+            if progress.advance(diagnostic, filename):
+                accepted = _AcceptedUnit(proposed, compiled, diagnostic)
+                regions, repair = accepted.plan(filename, unresolved, evidence)
+            else:
+                regions, repair = accepted.replan(filename, proposed, regions, diagnostic)
+                if not regions:
+                    raise

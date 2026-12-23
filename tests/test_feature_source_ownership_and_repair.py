@@ -403,3 +403,81 @@ def test_feature_payload_prioritizes_compiler_feedback_over_large_callbacks():
     assert len(payload["compiler_feedback"]) == 12
     assert payload["compiler_feedback"][-1].startswith("region_12 ")
     assert payload.get("fabric_callbacks")
+
+
+@pytest.mark.parametrize("improves", [True, False])
+def test_stalled_edits_restore_the_unit_and_expose_connected_scopes(improves):
+    task = {"class": "Lights", "package": "demo", "initializer": "ModInitializer"}
+    attempts = []
+    requests = []
+    callbacks = [dict(event_owner=f"demo.Unused{i}", event_field="HOOK",
+                      parameters=["demo.Item"], return_type="void") for i in range(300)]
+    callbacks.append(dict(event_owner="demo.Signals", event_field="ON",
+                          parameters=["demo.Color"], return_type="void"))
+
+    def generate(role, messages, **kwargs):
+        request = json.loads(messages[1]["content"])
+        requests.append(request)
+        if len(requests) == 1:
+            return {"initializer_body": '''Signals.ON.register(tint -> {
+    String label = "기본";
+    String id = missing.get(label);
+    emit(id);
+    emit(label);
+});''',
+                    "members": "static void emit(String id) {\n    render(id, 0);\n}"}
+        parts = request["repair_regions"]
+        assert request["fabric_callbacks"][0] == "demo.Signals.ON.register: (demo.Color) -> void"
+        if len(requests) == 2:
+            return {key: span["code"].replace("0", "tint").replace("emit(id);", "bad();")
+                    for key, span in parts.items()}
+        assert len(requests) == 3
+        assert "bad()" not in str(parts)
+        assert [part["code"] for part in parts.values()] == [
+            "missing.get(label)", "(id)", "(label)", "(String id)", "0"]
+        assert "tint ->" in parts["region_2"]["signature"]
+        assert "color" not in parts["region_5"]["signature"]
+        return dict(zip(parts, ["label" if improves else "missing.get(label)", "(id, tint)",
+                                "(label, tint)", "(String id, demo.Color color)", "color" if improves else "0"]))
+
+    def verify(source):
+        attempts.append(source)
+        errors = []
+        for line, text in enumerate(source.splitlines(), 1):
+            if "missing.get" in text or "bad();" in text:
+                errors.append(f"Lights.java:{line}: error: cannot find symbol\n  symbol:   variable missing")
+            if "render(id, 0)" in text or "render(id, tint)" in text:
+                errors.append(f"Lights.java:{line}: error: method render in class Lights "
+                              "cannot be applied to given types;\n  required: String,Color\n"
+                              "  found: String,int\n  reason: argument mismatch; int cannot be converted to Color")
+        if errors:
+            raise ValueError("\n".join(errors))
+
+    def run():
+        index = FileAPIEvidence({}, target_path="src/main/java/demo/Lights.java", owner="demo.Lights")
+        return author_unit(SimpleNamespace(generate_structured_data=generate), task, [], [], callbacks,
+                           index, verify, lambda *_: [], 2048)
+
+    if improves:
+        result = run()
+        assert "bad();" in attempts[1] and "bad();" not in result
+        assert "emit(id, tint);" in result and "emit(label, tint);" in result
+        assert "render(id, color);" in result
+    else:
+        with pytest.raises(ValueError, match="argument mismatch"):
+            run()
+    assert len(attempts) == 3
+
+
+@pytest.mark.parametrize("other", ["static void emit() {}", "Runnable task = Lights::emit;",
+                                    "void run() { other.emit(2); }", "class Inner { void emit() {} }"])
+def test_ambiguous_bindings_keep_declarations_and_callers_immutable(other):
+    from minecraft_mod_ai.feature_java_unit import _binding_regions
+
+    source = ("class Lights {\n  void run() { emit(1); }\n  static void emit(int id) {\n"
+              "    render(id);\n  }\n  " + other + "\n}")
+    regions, _ = _binding_regions(
+        source, "Lights.java:4: error: method render in class Lights cannot be applied to given types;\n"
+        "  required: Color\n  found: int\n  reason: argument mismatch; int cannot be converted to Color",
+        "Lights.java")
+    assert [part.describe(source.encode())["code"] for part in regions.values()] == ["id"]
