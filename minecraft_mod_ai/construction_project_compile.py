@@ -62,5 +62,24 @@ def verify_java_source_with_dependencies(source: str, *, context: dict,
                                 text=True, encoding='utf-8', errors='replace', timeout=120)
         if result.returncode:
             raise ValueError('JAVA_PROJECT_ANALYSIS_FAILED: ' +
-                             (result.stderr or result.stdout)[-14000:])
+                             _trim_javac_output(result.stderr or result.stdout))
     return companions
+
+
+def _trim_javac_output(text: str, limit: int = 14000) -> str:
+    """Keep leading root-cause compiler errors rather than tail-slicing them off."""
+    if len(text) <= limit:
+        return text
+    first_error = text.find(': error:')
+    start = text.rfind('\n', 0, first_error) + 1 if first_error != -1 else 0
+    body = text[start:]
+    if len(body) <= limit:
+        return body
+    lines = text.splitlines()
+    summary = lines[-1] if lines and lines[-1].strip().endswith((' error', ' errors')) else ''
+    reserve = len(summary) + 1 if summary else 0
+    head = body[:max(0, limit - reserve)]
+    cut = head.rfind('\n')
+    if cut > 0:
+        head = head[:cut]
+    return f'{head}\n{summary}' if summary and not head.endswith(summary) else head

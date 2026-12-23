@@ -287,3 +287,79 @@ def test_transfer_shapes_reuse_implementation_and_require_materialized_abi():
     assert direct_transfer_methods(bindings, rows, owner, HOST_METHODS - {"stageInventoryGrant"}) == ({}, ())
     rows[0]["effects"] = "Inspect the offer"
     assert "sell" not in direct_transfer_methods(bindings, rows, owner, HOST_METHODS)[0]
+
+
+def test_method_signature_error_on_opening_brace_line_selects_declaration():
+    source = (
+        "package demo;\n"
+        "public final class Crops {\n"
+        "    static String dishFor(String season, bad.pkg.RandomSource random) {\n"
+        "        return season;\n"
+        "    }\n"
+        "}\n"
+    )
+    regions, feedback = repair_regions(
+        source,
+        "Crops.java:3: error: package bad.pkg does not exist\n"
+        "    static String dishFor(String season, bad.pkg.RandomSource random) {\n",
+        "Crops.java",
+    )
+    (span,) = regions.values()
+    assert span.kind == "declaration"
+    assert "bad.pkg.RandomSource" in span.describe(source.encode())["code"]
+    assert "region_1 3:" in feedback
+
+
+def test_duplicate_local_variable_error_escalates_method_to_body_region():
+    source = (
+        "package demo;\n"
+        "public final class Crops {\n"
+        "    static void tick() {\n"
+        "        String current = \"spring\";\n"
+        "        String current = \"summer\";\n"
+        "        System.out.println(current);\n"
+        "    }\n"
+        "}\n"
+    )
+    regions, _ = repair_regions(
+        source,
+        "Crops.java:5: error: variable current is already defined in method tick()\n"
+        "        String current = \"summer\";\n",
+        "Crops.java",
+    )
+    (span,) = regions.values()
+    assert span.kind == "body"
+    body_code = span.describe(source.encode())["code"]
+    assert '"spring"' in body_code and '"summer"' in body_code
+
+
+def test_trim_javac_output_preserves_leading_root_cause_errors_and_summary():
+    from minecraft_mod_ai.construction_project_compile import _trim_javac_output
+
+    first = "Crops.java:15: error: cannot infer type arguments for EnumMap<>\n    line15();\n"
+    middle = "".join(f"Crops.java:{i}: error: cascade {i}\n    call{i}();\n" for i in range(20, 420))
+    summary = "401 errors"
+    trimmed = _trim_javac_output(first + middle + summary, limit=500)
+    assert trimmed.startswith("Crops.java:15: error:")
+    assert trimmed.endswith(summary)
+    assert len(trimmed) <= 500
+
+
+def test_feature_payload_prioritizes_compiler_feedback_over_large_callbacks():
+    from minecraft_mod_ai.direct_feature_source import _feature_payload
+
+    diagnostic = "\n".join(f"region_{i} {i * 10}: error: bad call {i}" for i in range(1, 13))
+    callbacks = [f"net.fabricmc.fabric.api.event.Callback{i}.EVENT.register: (ServerLevel) -> void" for i in range(80)]
+    payload = _feature_payload(
+        {"requested_gameplay": "Grow seasonal crops."},
+        project=[],
+        content=[],
+        events=callbacks,
+        repair=(None, diagnostic, ()),
+        actions=[],
+        room=2400,
+        guard=256,
+    )
+    assert len(payload["compiler_feedback"]) == 12
+    assert payload["compiler_feedback"][-1].startswith("region_12 ")
+    assert payload.get("fabric_callbacks")

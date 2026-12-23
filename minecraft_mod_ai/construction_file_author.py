@@ -120,13 +120,16 @@ def _method_body(code: str, name: str) -> str | None:
     return None
 
 
-def _contains_unimplemented_source(source: str, code: str) -> bool:
+def _contains_unimplemented_source(source: str, code: str, *, parsed=None) -> bool:
     """Distinguish unfinished Java from literal text that happens to name it."""
     if re.search(r"\bUnsupportedOperationException\b", code):
         return True
     from .java_region_parser import _parser, _walk_named
-    encoded = source.encode("utf-8")
-    root = _parser().parse(encoded).root_node
+    if parsed is None:
+        encoded = source.encode("utf-8")
+        root = _parser().parse(encoded).root_node
+    else:
+        encoded, root = parsed
     return any(
         re.search(rb"\b(?:TODO|FIXME)\b", encoded[node.start_byte:node.end_byte])
         for node in _walk_named(root)
@@ -134,26 +137,27 @@ def _contains_unimplemented_source(source: str, code: str) -> bool:
     )
 
 
-def _check_identity(source: str, package: str, name: str, *, reject_placeholders=True) -> None:
-    code = _lexical_code(source)
+def _check_identity(source: str, package: str, name: str, *, reject_placeholders=True,
+                    code: str | None = None, parsed=None) -> None:
+    code = _lexical_code(source) if code is None else code
     package_decls = re.findall(r"(?m)^\s*package\s+([\w.]+)\s*;", code)
     if package_decls != [package]:
         raise ConstructionFileError("CONSTRUCTION_FILE_PACKAGE_MISMATCH")
     pattern = r"\bpublic\s+(?:(?:final|abstract)\s+)?class\s+" + re.escape(name) + r"\b"
     if not re.search(pattern, code):
         raise ConstructionFileError("CONSTRUCTION_FILE_PUBLIC_CLASS_MISMATCH")
-    if reject_placeholders and _contains_unimplemented_source(source, code):
+    if reject_placeholders and _contains_unimplemented_source(source, code, parsed=parsed):
         raise ConstructionFileError("CONSTRUCTION_FILE_UNIMPLEMENTED_PLACEHOLDER")
     if not re.search(r"\{[^}]*[;{]", code, re.DOTALL):
         raise ConstructionFileError("CONSTRUCTION_FILE_EMPTY_CLASS")
 
 
-def _check_concrete_entity(source: str, context: dict, name: str) -> None:
+def _check_concrete_entity(source: str, context: dict, name: str, *, code: str | None = None) -> None:
     """A generated ENTITY_EXISTS type must be instantiable, not a vacant shell."""
     contract = context.get("authoring_contract") or {}
     if contract.get("canonical_leaf") != "minecraft/entity/type":
         return
-    code = _lexical_code(source)
+    code = _lexical_code(source) if code is None else code
     declaration = re.search(
         r"\bclass\s+" + re.escape(name) +
         r"\s+extends\s+([A-Za-z_$][\w$.]*)\b", code,
@@ -169,11 +173,11 @@ def _check_concrete_entity(source: str, context: dict, name: str) -> None:
         raise ConstructionFileError("CONSTRUCTION_ENTITY_CONSTRUCTOR_REQUIRED")
 
 
-def _check_entrypoint(source: str, spec: dict) -> None:
+def _check_entrypoint(source: str, spec: dict, *, code: str | None = None) -> None:
     """Check the actual lifecycle body, not arbitrary comments/string matches."""
     if not spec.get('bindings', {}).get('request_feature_entrypoint'):
         return
-    code = _lexical_code(source)
+    code = _lexical_code(source) if code is None else code
     behaviors = json.loads(spec.get('bindings', {}).get('construction_behaviors_json') or '[]')
     method = 'onInitializeClient' if str(spec.get('side', '')).upper() == 'CLIENT' else 'onInitialize'
     interface = 'ClientModInitializer' if method.endswith('Client') else 'ModInitializer'
@@ -446,12 +450,13 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
                         source_context=()) -> None:
     # A placeholder and a nonexistent Minecraft API are two different failures.
     # Check structural identity first, then compile to capture concrete missing
-    # signatures. Only then reject semantic placeholders. Otherwise MiMo receives
-    # the same generic placeholder error and reproduces identical broken Java.
-    _check_identity(source, package, name, reject_placeholders=False)
-    _check_concrete_entity(source, context, name)
+    # signatures. Only then reject semantic placeholders. Otherwise the model
+    # receives the same generic placeholder error and repeats identical broken Java.
+    code = _lexical_code(source)
+    _check_identity(source, package, name, reject_placeholders=False, code=code)
+    _check_concrete_entity(source, context, name, code=code)
     from .java_region_parser import _parse
-    _parse(source)
+    parsed = _parse(source)
     classpath = context.get("java_classpath")
     if not classpath:
         raise ConstructionFileError("CONSTRUCTION_FILE_TARGET_CLASSPATH_REQUIRED")
@@ -476,8 +481,9 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
     compiled_sources = verify_java_source_with_dependencies(source, context=context,
         target_path=spec["target_path"], filename=name + ".java",
         source_context=source_context)
-    _check_identity(source, package, name)
-    _check_entrypoint(source, spec)
+    if _contains_unimplemented_source(source, code, parsed=parsed):
+        raise ConstructionFileError("CONSTRUCTION_FILE_UNIMPLEMENTED_PLACEHOLDER")
+    _check_entrypoint(source, spec, code=code)
     if spec.get("bindings", {}).get("source_presentation_entrypoint"):
         from .canonical_java_target_contract import assert_canonical_java_target
 
@@ -628,24 +634,6 @@ def compose_direct_feature_source(router, spec, context, *, package, name,
     record_authored_source_calls(context["project_root"], spec["target_path"],
                                  source, source_kind="direct")
     return source
-
-
-def _required_entrypoint_bindings(spec: dict, behavior_specs) -> dict:
-    client_side = str(spec.get("side", "")).upper() == "CLIENT"
-    return {
-        "required_registrations": [
-            {"behavior_id": str(row["behavior_id"]),
-             "method_name": "registerBehavior" + hashlib.sha256(
-                 str(row["behavior_id"]).encode("utf-8")).hexdigest()[:20],
-             "intent": row["intent"]}
-            for row in behavior_specs
-        ],
-        "required_entrypoint": {
-            "interface": ("net.fabricmc.api.ClientModInitializer" if client_side
-                          else "net.fabricmc.api.ModInitializer"),
-            "method": "onInitializeClient" if client_side else "onInitialize",
-        },
-    }
 
 
 def compose_complete_source(router, spec: dict, context: dict, *, package: str, name: str,

@@ -190,6 +190,7 @@ def _pack_rows(payload, room, **groups):
                 room -= cost
         if room <= 0:
             break
+    return room
 
 
 def _feature_payload(task, project, content, events, repair, actions, room, guard):
@@ -200,7 +201,11 @@ def _feature_payload(task, project, content, events, repair, actions, room, guar
         if size <= room - guard // 2:
             payload["candidate"] = candidate
             room -= size
-    _pack_rows(payload, room, compiler_feedback=diagnostic.splitlines(), gameplay_actions=actions,
+    if diagnostic:
+        feedback_budget = max(0, room * 2 // 3)
+        unused = _pack_rows(payload, feedback_budget, compiler_feedback=diagnostic.splitlines())
+        room -= feedback_budget - unused
+    _pack_rows(payload, room, gameplay_actions=actions,
                target_signatures=_repair_signatures(records), project_content=content,
                project_dependencies=project, fabric_callbacks=events)
     return payload

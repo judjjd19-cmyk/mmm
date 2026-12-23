@@ -223,7 +223,7 @@ class FileAPIEvidence:
         # Preserve referenced names and factory/build roles before incidental overloads.
         options = [(key, row) for key, row in self._member_options(name, subclass=name in self.superclasses)
                    if name == 'java.lang.Object' or row.get('owner') != 'java.lang.Object'
-                   or row.get('name') in used or row.get('name') in missing]
+                   or row.get('name') in missing]
         options.sort(key=lambda item: self._rank_member(name, used, missing, item))
         covered, representatives = set(), []
         for item in options:

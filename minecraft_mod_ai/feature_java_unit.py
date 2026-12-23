@@ -38,8 +38,10 @@ CORRECT = (
     "Correct only repair_regions. Each response key replaces the matching Java fragment "
     "exactly. Return only the selected statements for statement regions, method interiors "
     "without outer braces for body regions and entire declarations for declaration regions. "
-    "Preserve required behavior and visible local names. Other code "
-    "is retained by the host. Use compiler_feedback and verified target_signatures."
+    "For statement regions, parameters and locals listed in signature are already declared "
+    "above; reuse them and never re-declare them. Preserve required behavior and visible "
+    "local names. Other code is retained by the host. Use compiler_feedback and verified "
+    "target_signatures."
 )
 
 
@@ -160,38 +162,51 @@ def _statement_regions(body, lines, raw, signature):
     return result
 
 
-def _nested_members(body, lines):
+_LOCAL_SCOPE_ERRORS = (
+    "is already defined in",
+    "might not have been initialized",
+    "cannot assign a value to final variable",
+)
+
+
+def _has_local_scope_error(issues):
+    return any(marker in block for _, block in issues for marker in _LOCAL_SCOPE_ERRORS)
+
+
+def _nested_members(body, issues):
     members = [item for child in body.named_children
                for item in (child.named_children if child.type == "enum_body_declarations" else [child])
                if item.type.endswith("_declaration")]
     grouped = defaultdict(list)
-    for line in lines:
+    for line, block in issues:
         matches = [child for child in members if _contains(child, line)]
         if len(matches) != 1:
             return {}
-        grouped[matches[0]].append(line)
+        grouped[matches[0]].append((line, block))
     return grouped
 
 
-def _member_regions(node, raw, lines):
+def _member_regions(node, raw, issues):
     """Descend a nested type only when every error maps to a concrete member."""
     if node.type in {"class_declaration", "record_declaration", "enum_declaration", "interface_declaration"}:
-        grouped = _nested_members(node.child_by_field_name("body"), lines)
+        grouped = _nested_members(node.child_by_field_name("body"), issues)
         if grouped:
-            return [part for member, issues in grouped.items() for part in _member_regions(member, raw, issues)]
-    return _leaf_regions(node, raw, lines)
+            return [part for member, sub in grouped.items() for part in _member_regions(member, raw, sub)]
+    return _leaf_regions(node, raw, issues)
 
 
-def _leaf_regions(node, raw, lines):
+def _leaf_regions(node, raw, issues):
     body = node.child_by_field_name("body")
     if node.type != "method_declaration" or body is None:
         return [Region(node.start_byte, node.end_byte, "declaration")]
+    lines = [line for line, _ in issues]
     signature = raw[node.start_byte:body.start_byte].decode().strip()
-    spans = _statement_regions(body, lines, raw, signature)
-    if all(any(raw.count(b"\n", 0, part.start) < line <= raw.count(b"\n", 0, part.end) + 1
-               for part in spans) for line in lines):
-        return spans
-    if any(line <= body.start_point.row for line in lines):
+    if not _has_local_scope_error(issues):
+        spans = _statement_regions(body, lines, raw, signature)
+        if all(any(raw.count(b"\n", 0, part.start) < line <= raw.count(b"\n", 0, part.end) + 1
+                   for part in spans) for line in lines):
+            return spans
+    if any(line <= body.start_point.row + 1 for line in lines):
         return [Region(node.start_byte, node.end_byte, "declaration")]
     return [Region(body.start_byte + 1, body.end_byte - 1, "body", signature)]
 
@@ -219,7 +234,7 @@ def repair_regions(source, diagnostic, filename):
         return {}, diagnostic
     regions, feedback = {}, []
     for node, issues in grouped.items():
-        for span in _member_regions(node, raw, [n for n, _ in issues]):
+        for span in _member_regions(node, raw, issues):
             key = f"region_{len(regions) + 1}"
             regions[key] = span
             feedback.extend(key + " " + block for block in span.diagnostics(raw, issues))
