@@ -73,3 +73,26 @@ def test_content_only_noop_is_classified_without_suppressing_missing_source(tmp_
         tmp_path, units, passive_content_only=True
     )
     assert any("missing or unsafe" in finding for finding in findings)
+
+
+def test_feature_entry_owned_allows_empty_typed_plan_initializer_only(tmp_path: Path):
+    relative = Path("src/main/java/example/AuthoredProgram.java")
+    source = tmp_path / relative
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "package example; public final class AuthoredProgram {"
+        "public static void initialize() {}"
+        "}",
+        encoding="utf-8",
+    )
+    units = [{"module_id": "authored_typed_plan", "path": str(relative), "symbol": "AuthoredProgram"}]
+
+    assert _authored_feature_semantic_findings(
+        tmp_path, units, feature_entry_owned=True
+    ) == []
+
+    other_units = [{"module_id": "custom_module", "path": str(relative), "symbol": "AuthoredProgram"}]
+    findings = _authored_feature_semantic_findings(
+        tmp_path, other_units, feature_entry_owned=True
+    )
+    assert any("no executable behavior" in finding for finding in findings)

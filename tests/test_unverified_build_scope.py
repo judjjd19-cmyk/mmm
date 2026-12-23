@@ -74,9 +74,9 @@ def test_notebook_scope_selected_and_checked_before_model_calls():
     settings, build = cells["configuration"], cells["build"]
     ast.parse(settings)
     ast.parse(build)
-    assert "ALLOW_UNVERIFIED_BUILD = True" in settings
-    assert "UNVERIFIED_BUILD_SCOPE_CONFLICT" in settings
-    assert "RUNTIME_EVIDENCE_PREFLIGHT" in settings
+    assert 'VERIFICATION_MODE = "Build only (JAR + GameTest)"' in settings
+    assert "_VERIFICATION_PROFILES" in settings
+    assert "ALLOW_UNVERIFIED_BUILD, RUN_RUNTIME, RUN_CLIENT, RUN_MINEFLAYER, RUN_VISUAL_REVIEW" in settings
     assert "allow_unverified_build=ALLOW_UNVERIFIED_BUILD" in build
     assert "SERVER_MINEFLAYER_OBSERVATION" in build
 

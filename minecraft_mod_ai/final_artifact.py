@@ -813,6 +813,7 @@ def _authored_feature_semantic_findings(
     units: Sequence[Any],
     *,
     passive_content_only: bool = False,
+    feature_entry_owned: bool = False,
 ) -> list[str]:
     """Reject host scaffold/no-op authored features before release certification."""
 
@@ -863,7 +864,10 @@ def _authored_feature_semantic_findings(
         if (
             not normalized
             or re.fullmatch(r"(?:;|return;)+", normalized) is not None
-        ) and not (passive_content_only and module_id == "authored_typed_plan"):
+        ) and not (
+            (passive_content_only or feature_entry_owned)
+            and module_id == "authored_typed_plan"
+        ):
             findings.append(
                 f"authored module {module_id} initialize() has no executable behavior"
             )
@@ -1068,6 +1072,7 @@ def build_authored_design_coverage_receipt(
     requirement_ids = {row.get('requirement_id') for row in plan.get('request_scope', {}).get('requirements', ())
                        if isinstance(row, Mapping)}
     feature_module_ids = []
+    feature_findings_start = len(findings)
     from .task_template_catalog import canonical_specification_input
 
     for ordinal, unit in enumerate(feature_units, start=1):
@@ -1201,6 +1206,16 @@ def build_authored_design_coverage_receipt(
             except (OSError, ValueError, UnicodeError):
                 findings.append(f'authored request feature {module_id} evidence is unavailable or invalid')
 
+    typed_plan = plan.get("typed_plan_ir")
+    empty_typed_ir = (
+        isinstance(typed_plan, Mapping)
+        and all(typed_plan.get(key) == [] for key in ("initialize", "functions", "event_bindings"))
+    )
+    feature_entry_owned = (
+        bool(feature_units)
+        and empty_typed_ir
+        and len(findings) == feature_findings_start
+    )
     bound_module_ids = content_module_ids + feature_module_ids + typed_module_ids + platform_module_ids
     if len(bound_module_ids) != len(set(bound_module_ids)):
         findings.append("authored design contains duplicate module bindings")
@@ -1235,6 +1250,7 @@ def build_authored_design_coverage_receipt(
             project_root,
             units,
             passive_content_only=_is_passive_content_only_authored_plan(plan),
+            feature_entry_owned=feature_entry_owned,
         ))
 
     unresolved = sorted(

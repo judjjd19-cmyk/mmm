@@ -149,17 +149,13 @@ def test_download_rejects_same_run_symlink_alias(tmp_path):
 
 def test_both_colab_notebooks_pass_live_run_root_to_failure_handler():
     root = Path(__file__).resolve().parents[1]
-    for name in (
-        "M.M.M_Make_Mincraft_Mode_Colab.ipynb",
-        "M.M.M_Runtime_Source_Producer_Test_Colab.ipynb",
-    ):
-        document = json.loads((root / name).read_text(encoding="utf-8"))
-        contents = "\n".join(
-            "".join(cell.get("source", ()))
-            for cell in document.get("cells", ())
-        )
-        assert "progressive_run_root=_progressive_run_root" in contents
-        assert '_active_run_root' in contents
+    document = json.loads((root / "M.M.M_Make_Mincraft_Mode_Colab.ipynb").read_text(encoding="utf-8"))
+    contents = "\n".join(
+        "".join(cell.get("source", ()))
+        for cell in document.get("cells", ())
+    )
+    assert "progressive_run_root=_progressive_run_root" in contents
+    assert '_active_run_root' in contents
 
 
 def test_recovery_epoch_excludes_stale_candidate(tmp_path):

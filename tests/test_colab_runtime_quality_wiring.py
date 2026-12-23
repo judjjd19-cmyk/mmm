@@ -24,15 +24,12 @@ def _cell(title: str) -> str:
 def test_colab_runtime_configuration_is_editable_and_does_not_claim_a_receipt() -> None:
     settings = _cell("# @title 1. 실행 모드 및 설정")
     for field in (
-        "RUN_RUNTIME",
-        "RUN_CLIENT",
-        "RUN_MINEFLAYER",
-        "RUN_VISUAL_REVIEW",
+        "VERIFICATION_MODE",
         "SERVER_LAUNCHER",
         "PLAYTEST_ACTIONS_FILE",
     ):
         assert f"{field} =" in settings
-        assert f"{field} =" in settings and "#@param" in next(
+        assert "#@param" in next(
             line for line in settings.splitlines() if line.startswith(f"{field} =")
         )
     assert "RUN_RUNTIME = RUN_CLIENT = RUN_MINEFLAYER = RUN_VISUAL_REVIEW = False" not in settings
