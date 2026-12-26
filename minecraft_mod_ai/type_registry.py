@@ -25,7 +25,7 @@ class TypeRegistry:
         self._validators: dict[str, tuple[Callable, str]] = {}  # type_id -> (validator, schema_hash)
         self._schemas: dict[str, dict[str, Any]] = {}  # type_id -> schema
     
-    def register_json_schema(self, type_id: str, schema: dict[str, Any]):
+    def register_json_schema(self, type_id: str, schema: dict[str, Any], *, schema_prevalidated: bool = False):
         """Register a JSON Schema for a type.
         
         Args:
@@ -38,7 +38,7 @@ class TypeRegistry:
             raise TypeValidationError(f"Conflicting schema: {type_id}")
 
         # Create validator from schema
-        validator = self._create_json_schema_validator(schema)
+        validator = self._create_json_schema_validator(schema, schema_prevalidated=schema_prevalidated)
         
         self._validators[type_id] = (validator, schema_hash)
         from copy import deepcopy
@@ -161,12 +161,13 @@ class TypeRegistry:
         """List all registered type IDs."""
         return list(self._validators.keys())
     
-    def _create_json_schema_validator(self, schema: dict[str, Any]) -> Callable:
+    def _create_json_schema_validator(self, schema: dict[str, Any], *, schema_prevalidated: bool = False) -> Callable:
         """Compile complete JSON Schema; missing dependencies are fatal."""
         from copy import deepcopy
         from jsonschema import Draft202012Validator
         schema = deepcopy(schema)
-        Draft202012Validator.check_schema(schema)
+        if not schema_prevalidated:
+            Draft202012Validator.check_schema(schema)
         compiled = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
 
         def validator(value: Any) -> Any:

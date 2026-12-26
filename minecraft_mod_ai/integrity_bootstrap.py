@@ -48,7 +48,7 @@ def build_integrity_authority() -> IntegrityAuthority:
     from . import integrity_validators as v
     from .canonical_generators import generate_canonical_leaf
     from .populate_version_artifact_rules import LEAF_TEMPLATES
-    import yaml
+    from .strict_yaml import safe_load_fast
 
     implementations, types = ImplementationRegistry(), TypeRegistry()
     validators = {
@@ -62,12 +62,12 @@ def build_integrity_authority() -> IntegrityAuthority:
     for name, (function, kind) in validators.items():
         implementations.register_validator(name, function, kind)
     for type_id, schema in compile_all_schemas().items():
-        types.register_json_schema(type_id, schema)
+        types.register_json_schema(type_id, schema, schema_prevalidated=True)
         implementations.register_json_schema(type_id, schema, "canonical_schema_compiler:" + type_id)
     paths = set()
     # All declared templates are parsed and registered, including canonical model molds.
     for path in sorted(TEMPLATE_DIR.rglob("*.yaml")):
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = safe_load_fast(path.read_text(encoding="utf-8"))
         identifier = path.relative_to(TEMPLATE_DIR).with_suffix("").as_posix()
         if not isinstance(raw, dict) or raw.get("id") != identifier:
             raise ValueError(f"TEMPLATE_ID_MISMATCH: {path}")

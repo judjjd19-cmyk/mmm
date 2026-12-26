@@ -8,6 +8,7 @@ import re
 
 from jsonschema import Draft202012Validator
 import yaml
+from .strict_yaml import safe_load_fast
 
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _HOST_WORKFLOWS = (
@@ -134,7 +135,7 @@ def validate_catalog_rule_types(root: Path) -> int:
     for path in sorted(root.rglob("*.yaml")):
         relative = path.relative_to(root).as_posix()
         try:
-            template = yaml.safe_load(path.read_text(encoding="utf-8"))
+            template = safe_load_fast(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, yaml.YAMLError) as exc:
             raise ValueError(f"TEMPLATE_YAML_PARSE: {relative}: {exc}") from exc
         if not isinstance(template, Mapping):
@@ -219,7 +220,7 @@ def _validate_host_workflows(templates: Mapping[str, Mapping]) -> None:
 def validate_catalog(root: Path, *, consumer_roots=None):
     templates = {}
     for path in sorted(root.rglob("*.yaml")):
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
+        value = safe_load_fast(path.read_text(encoding="utf-8"))
         identifier = path.relative_to(root).with_suffix("").as_posix()
         if not isinstance(value, dict) or value.get("id") != identifier:
             raise ValueError(f"TEMPLATE_ID: {identifier}")

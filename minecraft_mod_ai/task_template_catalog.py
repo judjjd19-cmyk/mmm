@@ -4,8 +4,9 @@ from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-import yaml
 from jsonschema import Draft202012Validator
+
+from .strict_yaml import safe_load_fast
 
 from .authored_section_ids import AUTHORING_SECTION_ORDER
 from .model_output_atomicity_contract import assert_atomic_model_schema
@@ -66,7 +67,7 @@ def _template_path(identifier: str) -> Path:
 def _load(identifier: str):
     identifier = _canonical_identifier(identifier)
     path = _template_path(identifier)
-    value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    value = safe_load_fast(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict) or value.get("id") != identifier:
         raise ValueError(f"TEMPLATE_ID: invalid template {identifier}")
     from .template_contract_validation import validate_template_contract

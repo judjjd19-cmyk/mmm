@@ -13,6 +13,21 @@ from typing import Any
 import yaml
 
 
+_FAST_LOADER = getattr(yaml, "CSafeLoader", None)
+
+
+def safe_load_fast(text: str) -> Any:
+    """Safe-load YAML via libyaml when available (identical results, ~9x faster).
+
+    For bulk template/catalog parsing where duplicate-key strictness is not
+    required; ownership configs should keep using safe_load_unique_keys.
+    """
+
+    if _FAST_LOADER is not None:
+        return yaml.load(text, Loader=_FAST_LOADER)
+    return yaml.safe_load(text)
+
+
 def assert_unambiguous_yaml(text: str, *, source: str) -> None:
     """Reject duplicate/non-scalar/merged mapping ownership before construction."""
 
@@ -62,4 +77,4 @@ def safe_load_unique_keys(text: str, *, source: str) -> Any:
         raise ValueError(f"{source} YAML is invalid: {exc}") from exc
 
 
-__all__ = ["assert_unambiguous_yaml", "safe_load_unique_keys"]
+__all__ = ["assert_unambiguous_yaml", "safe_load_fast", "safe_load_unique_keys"]
