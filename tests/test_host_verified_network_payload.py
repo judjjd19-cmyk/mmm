@@ -172,9 +172,11 @@ def test_legacy_packet_uses_actual_journaled_planner_transport(tmp_path, directi
 ])
 def test_rejected_packet_semantics_never_poison_construction_resume(tmp_path, value):
     config, contract = _legacy_packet("server_to_client")
-    bad = _journal(_ConstrainedPlannerBackend(value), tmp_path, config)
+    backend = _ConstrainedPlannerBackend(value, value)
+    bad = _journal(backend, tmp_path, config)
     with pytest.raises(ValueError, match="HOST_NETWORK_PAYLOAD_FIELD"):
         _payload(bad, config, contract)
+    assert len(backend.calls) == 2
     assert bad.rows == []
     backend = _ConstrainedPlannerBackend({
         "mode": "data", "fields": [{"name": "count", "type": "int"},

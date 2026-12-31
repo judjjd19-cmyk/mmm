@@ -157,7 +157,7 @@ def bake_native(source: Path, arch: str) -> None:
     if arch not in {"75", "80", "89"}:
         raise RuntimeError("unsupported Colab CUDA architecture")
     from native_llama_bundle import (
-        BUNDLE_SCHEMA_VERSION, QWEN4_LLAMA_SOURCE_REF, MAX_ARCHIVE_BYTES,
+        BUNDLE_SCHEMA_VERSION, MAX_ARCHIVE_BYTES,
         bundle_name_prefix, bundle_release_tag, _safe_extract, _validate_bundle,
     )
 

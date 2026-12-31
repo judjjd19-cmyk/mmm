@@ -53,9 +53,11 @@ def _download_asset(cache: Path, asset: tuple[str,int,str]) -> Path:
             copied=0
             while True:
                 block=response.read(1024*1024)
-                if not block:break
+                if not block:
+                    break
                 copied+=len(block)
-                if copied>size:raise RuntimeError("Muse official release exceeds pinned size")
+                if copied>size:
+                    raise RuntimeError("Muse official release exceeds pinned size")
                 out.write(block)
         _verify_archive(tmp,size,digest)
         # A concurrent process may finish the same immutable object.
@@ -75,13 +77,15 @@ def _extract_selected(archive: Path,dest: Path,root: str,*,runtime: bool) -> dic
             p=PurePosixPath(m.name)
             if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!=root:
                 raise RuntimeError("unsafe official archive path: "+m.name)
-            if len(p.parts)!=2:continue
+            if len(p.parts)!=2:
+                continue
             name=p.name
             if name.startswith("libcuda.so"):
                 raise RuntimeError("CUDA driver stubs are forbidden")
             allowed=(bool(re.fullmatch(r"lib(?:cudart|cublas|cublasLt)\.so(?:\.[\w.]+)?",name))
                      if runtime else name=="llama-server" or bool(re.fullmatch(r"lib[\w+-]+\.so(?:\.[\w.]+)?",name)))
-            if not allowed:continue
+            if not allowed:
+                continue
             if name in hashes or name in aliases or (dest/name).exists():
                 raise RuntimeError("duplicate official runtime file: "+name)
             if m.issym():
@@ -100,15 +104,18 @@ def _extract_selected(archive: Path,dest: Path,root: str,*,runtime: bool) -> dic
             assert stream is not None
             with stream,(dest/name).open("xb") as out:
                 for block in iter(lambda:stream.read(1024*1024),b""):
-                    h.update(block);out.write(block)
+                    h.update(block)
+                    out.write(block)
             (dest/name).chmod(0o755 if name=="llama-server" else 0o644)
             hashes[name]=h.hexdigest()
     for name in aliases:
         target=aliases[name]
         visited={name}
         while target in aliases:
-            if target in visited:raise RuntimeError("unsafe official archive alias cycle")
-            visited.add(target);target=aliases[target]
+            if target in visited:
+                raise RuntimeError("unsafe official archive alias cycle")
+            visited.add(target)
+            target=aliases[target]
         if target not in hashes:
             raise RuntimeError("unsafe official archive alias target: "+name)
         (dest/name).symlink_to(target)
@@ -174,12 +181,14 @@ def ensure_official_muse_server(*,cuda_arch: str,source_ref: str,verify: Callabl
             raise RuntimeError("official Muse release CUDA/server missing")
         os.environ["LD_LIBRARY_PATH"]=str(installed)+(":"+old if old else "")
         ldd=shutil.which("ldd")
-        if not ldd:raise RuntimeError("ldd not available to validate official Muse linkage")
+        if not ldd:
+            raise RuntimeError("ldd not available to validate official Muse linkage")
         linked=subprocess.run([ldd,str(server)],capture_output=True,text=True,timeout=20)
         if linked.returncode or "not found" in linked.stdout+linked.stderr:
             raise RuntimeError("official Muse shared-library linkage failed")
         ok,detail=verify(server)
-        if not ok:raise RuntimeError("official Muse version verification: "+detail)
+        if not ok:
+            raise RuntimeError("official Muse version verification: "+detail)
         devices=subprocess.run([str(server),"--list-devices"],capture_output=True,text=True,timeout=60)
         if devices.returncode or not re.search(r"\bCUDA\d+\b",devices.stdout+devices.stderr):
             raise RuntimeError("official Muse CUDA device enumeration failed")

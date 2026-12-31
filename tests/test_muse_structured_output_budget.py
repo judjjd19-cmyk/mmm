@@ -46,7 +46,8 @@ def stub(monkeypatch, *, input_tokens=1075, context=32768):
 @pytest.mark.parametrize('profile',[MUSE,OMEGA])
 @pytest.mark.parametrize('schema',[BOOLS,LONG])
 def test_muse_structured_schema_does_not_cap_total_reasoning_and_final(monkeypatch,profile,schema):
-    calls=stub(monkeypatch); req=request(schema)
+    calls=stub(monkeypatch)
+    req=request(schema)
     plain=hw._server_payload(adapter(profile),req)
     assert plain['max_tokens']>req.metadata['mmm_output_token_ceiling']
     turn,payload,_=llama._completion_exchange(adapter(profile),'http://test/v1',req)
@@ -69,7 +70,8 @@ def test_qwen_keeps_original_finite_schema_cap(monkeypatch):
     assert payload['chat_template_kwargs']['enable_thinking'] is False
 
 def test_muse_respects_explicit_total_run_cap(monkeypatch):
-    stub(monkeypatch);monkeypatch.setenv('MMM_GENERATION_MAX_TOKENS','4096')
+    stub(monkeypatch)
+    monkeypatch.setenv('MMM_GENERATION_MAX_TOKENS','4096')
     _,payload,_=llama._completion_exchange(adapter(MUSE),'http://test/v1',request(BOOLS))
     assert 150 < payload['max_tokens'] <= 4096
 
@@ -91,7 +93,8 @@ def test_muse_never_admits_length_truncated_payload(monkeypatch):
 
 
 def test_muse_schema_proof_cannot_be_lowered(monkeypatch):
-    calls=stub(monkeypatch); req=request(BOOLS)
+    calls=stub(monkeypatch)
+    req=request(BOOLS)
     req=replace(req, metadata={**req.metadata,'mmm_output_token_ceiling':1})
     with pytest.raises(GenerationOutputBudgetError,match='PLANNER_DECODER_OUTPUT_CEILING_BELOW_SCHEMA'):
         llama._completion_exchange(adapter(MUSE),'http://test/v1',req)
@@ -99,7 +102,8 @@ def test_muse_schema_proof_cannot_be_lowered(monkeypatch):
 
 
 def test_muse_explicit_global_cap_cannot_silently_cut_a_complete_schema(monkeypatch):
-    calls=stub(monkeypatch); monkeypatch.setenv('MMM_GENERATION_MAX_TOKENS','512')
+    calls=stub(monkeypatch)
+    monkeypatch.setenv('MMM_GENERATION_MAX_TOKENS','512')
     with pytest.raises(GenerationOutputBudgetError):
         llama._completion_exchange(adapter(MUSE),'http://test/v1',request(LONG))
     assert not calls

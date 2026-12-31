@@ -1,6 +1,4 @@
 from types import SimpleNamespace
-import json
-from pathlib import Path
 import pytest
 
 from minecraft_mod_ai.model_registry import ModelRegistry
@@ -86,7 +84,8 @@ def test_staged_start_emits_actual_dflash_argv(monkeypatch, tmp_path):
 def test_assets_are_verified(tmp_path):
     import hashlib
     from minecraft_mod_ai.muse_runtime_contract import verify_asset
-    p=tmp_path/"x.gguf";p.write_bytes(b"test")
+    p=tmp_path/"x.gguf"
+    p.write_bytes(b"test")
     assert verify_asset(str(p),hashlib.sha256(b"test").hexdigest())==str(p)
     with pytest.raises(RuntimeError,match="SHA256 mismatch"):
         verify_asset(str(p),"0"*64)
