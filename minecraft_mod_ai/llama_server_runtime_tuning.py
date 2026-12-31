@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from .llama_server_autotune import _uses_native_fit
+from .llama_server_autotune import _uses_native_fit, _native_fit_variant
 
 _SCHEMA_VERSION = "mmm/llama-server-autotune-v9-bounded-validated-parallel-context"
 _INSTALL_LOCK = threading.RLock()
@@ -301,6 +301,9 @@ def _prompt_cache_disabled(config: Any) -> bool:
 
 def _configure_prompt_cache(args: list[str], config: Any) -> None:
     """Apply one explicit prompt-cache policy to base and tuned launch argv."""
+    from .muse_runtime_contract import is_muse
+    if is_muse(config):
+        return  # llama.cpp owns cache sizes and placement for Muse.
     if _prompt_cache_disabled(config):
         _remove_option(args, ("--cache-prompt",), takes_value=False)
         _remove_option(args, ("--cache-ram",))
@@ -732,7 +735,7 @@ def _model_supports_mtp(config: Any) -> bool:
 
 def _candidate_variants_for_config(autotune_module: Any, config: Any) -> tuple[ServerVariant, ...]:
     if _uses_native_fit(config):
-        return (ServerVariant("baseline"),)
+        return (_native_fit_variant(config),)
     values = _candidate_variants(autotune_module)
     if _model_supports_mtp(config):
         return values
@@ -994,7 +997,7 @@ def install(autotune_module: Any) -> None:
             debug = autotune_module._env_bool("MMM_LLAMA_AUTOTUNE_DEBUG", False)
             args = list(autotune_module._base_args(binary, model_path, config, port))
             if _uses_native_fit(config):
-                variant = ServerVariant("baseline")
+                variant = _native_fit_variant(config)
             native_context = any(
                 name in args
                 and args.index(name) + 1 < len(args)
@@ -1018,7 +1021,7 @@ def install(autotune_module: Any) -> None:
             _remove_option(args, ("--cache-reuse",), takes_value=True)
             if "--cache-prompt" in args and variant.cache_reuse > 0:
                 args.extend(["--cache-reuse", str(variant.cache_reuse)])
-            args.extend(autotune_module._variant_args(variant))
+            args.extend(autotune_module._launch_variant_args(config, variant))
             process = subprocess.Popen(
                 args,
                 stdout=None if debug else subprocess.DEVNULL,
@@ -1056,6 +1059,8 @@ def install(autotune_module: Any) -> None:
             resources = _runtime_resources()
             parallel_candidates = _parallel_candidates(config, model_path, resources)
             prompt_cache_enabled = True
+            from .muse_runtime_contract import is_muse
+            engine_auto = is_muse(config)
             payload = {
                 "schema": _SCHEMA_VERSION,
                 "base": current_fingerprint(config, binary, model_path),
@@ -1077,7 +1082,8 @@ def install(autotune_module: Any) -> None:
                     for value in parallel_candidates
                 },
                 "prompt_cache": prompt_cache_enabled,
-                "cache_ram_mib": _cache_ram_mib(config) if prompt_cache_enabled else 0,
+                "cache_ram_mib": None if engine_auto else (_cache_ram_mib(config) if prompt_cache_enabled else 0),
+                "memory_policy": "engine-auto" if engine_auto else "mmm-tuned",
                 "search": "resource-feasible-p1-p2-p4-p8+adaptive-joint-mtp+ubatch",
             }
             return hashlib.sha256(
@@ -1316,7 +1322,7 @@ def install(autotune_module: Any) -> None:
             binary: str, model_path: str, config: Any, selected: ServerVariant
         ) -> str:
             if _uses_native_fit(config):
-                selected = ServerVariant("baseline")
+                selected = _native_fit_variant(config)
             explicit_parallel = _explicit_parallel(config)
             requested_slots = (
                 explicit_parallel
@@ -1386,6 +1392,11 @@ def install(autotune_module: Any) -> None:
                 "MMM_LLAMA_ACTIVE_CACHE_TYPE_V",
                 os.environ.get("MMM_KV_CACHE_QUANT", "q4_0"),
             ).strip().lower()
+            from .muse_runtime_contract import is_muse
+            engine_auto = is_muse(config)
+            if engine_auto:
+                active_ubatch = 0
+                kv_k = kv_v = "engine-auto"
             prompt_cache_enabled = True
             resources = _runtime_resources()
             receipt = {
@@ -1402,7 +1413,8 @@ def install(autotune_module: Any) -> None:
                 "draft_p_min": float(active.draft_p_min),
                 "cache_reuse": int(active.cache_reuse),
                 "prompt_cache": prompt_cache_enabled,
-                "cache_ram_mib": _cache_ram_mib(config) if prompt_cache_enabled else 0,
+                "cache_ram_mib": None if engine_auto else (_cache_ram_mib(config) if prompt_cache_enabled else 0),
+                "memory_policy": "engine-auto" if engine_auto else "mmm-tuned",
                 "resource_bucket": _resource_bucket(resources),
             }
             receipt["selection_inputs_sha256"] = _json_fingerprint(

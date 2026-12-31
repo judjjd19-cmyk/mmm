@@ -11,7 +11,7 @@ T4_TEXT_ROLES = {'planner', 'researcher', 'coder', 'coder_safe', 'visual_critic'
 
 def test_t4_registry_uses_one_foundation_model_and_dedicated_auxiliary_models() -> None:
     registry = ModelRegistry()
-    profile = registry.load_profile('t4_local')
+    profile = registry.load_profile(T4_PRODUCTION_PROFILE)
     for role in T4_TEXT_ROLES:
         config = profile.roles[role]
         assert config.model_id == "KarLexAI/Qwen4-35B-A3B-GGUF"
@@ -30,10 +30,12 @@ def test_t4_aliases_match_the_fixed_production_profile() -> None:
     local = registry.load_profile('t4_local')
     quality = registry.load_profile('t4_quality')
     production = registry.load_profile(T4_PRODUCTION_PROFILE)
-    assert quality.roles == local.roles == production.roles
+    assert local.roles == registry.load_profile('Muse-Glimmer-1.5-30B-Nagi-v2').roles
+    assert quality.roles == registry.load_profile('Muse-Glimmer-1.5-30B-Omega').roles
+    assert production.roles['planner'].extra['qwen_family'] == 'qwen4'
 
 
-@pytest.mark.parametrize('profile_name', ['t4_local', 't4_quality'])
+@pytest.mark.parametrize('profile_name', [T4_PRODUCTION_PROFILE])
 def test_t4_quantized_qwen4_roles_force_fp16(profile_name: str) -> None:
     profile = ModelRegistry(config_path('model_registry.yaml')).load_profile(profile_name)
     for role in T4_TEXT_ROLES:

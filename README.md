@@ -117,10 +117,10 @@ remain visible. Set `MMM_LLAMA_LIFECYCLE_VERBOSE=1` for detailed transport lifec
 
 The notebook does not require an engine ZIP. The setup cell safely clones or fast-forwards the official GitLab `main` (`https://gitlab.com/judjjd19/mmm.git`), verifies the checkout, and prints the actual commit used. It does not perform destructive `reset --hard` or `git clean`. If a Colab tab predates an engine/setup change, reopen the notebook and restart the runtime before running the cells again.
 
-Both Colab notebooks use `Qwen4-35B-A3B-KLX-IQ1_S` as the production profile.
-The model uses a 32K context with one slot, Flash Attention, Q8 KV cache, lazy
+Colab defaults to `Muse-Glimmer-1.5-30B-Nagi-v2` (10.03 GiB GGUF) with the official 1.88 GB DFlash-2 drafter. Optional profiles are `Muse-Glimmer-1.5-30B-Omega` (14.57 GiB GGUF) and the existing `Qwen4-35B-A3B-KLX-IQ1_S`. Muse uses native engine placement/cache management and native OpenAI tools with effort levels low, medium, high and xhigh. The Muse CUDA package is a separate immutable CI bundle; publish the matching `bake_native_muse_cuda_sm75`, sm80 or sm89 job before running Colab. No fallback to the Qwen bundle or a smaller model.
+The explicit Qwen4 profile uses a 32K context with one slot, Flash Attention, Q8 KV cache, lazy
 PLE reads via mmap, and native GPU/CPU memory fitting. Speculative decoding is
-disabled. `fast_test` remains available for deterministic pipeline checks.
+disabled for Qwen4, not Muse. `fast_test` remains available for deterministic pipeline checks.
 
 Qwen4 uses `high` for open-ended analysis and reviewed tool conversations,
 `low` for bounded JSON pages, and `xhigh` for host-confirmed corrections.

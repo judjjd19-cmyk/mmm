@@ -59,6 +59,13 @@ _NATIVE_VERIFY_CACHE: dict[tuple[object, ...], tuple[bool, str]] = {}
 _NATIVE_VERIFY_CACHE_LIMIT = 16
 
 
+def _native_source_ref(profile: object) -> str:
+    # This setup script can be loaded before project installation; import is
+    # deferred until the profile is selected.
+    from minecraft_mod_ai.muse_runtime_contract import MUSE_LLAMA_SOURCE_REF, MUSE_PROFILES
+    return MUSE_LLAMA_SOURCE_REF if str(profile).strip() in MUSE_PROFILES else LLAMA_SERVER_SOURCE_REF
+
+
 def _is_local_profile(profile: object) -> bool:
     return str(profile or "").strip() != REMOTE_PROFILE
 
@@ -148,7 +155,7 @@ def setup_request_fingerprint(
         "remote_text_model": "" if local_profile else remote_text_model.strip(),
         "remote_image_model": "" if local_profile else remote_image_model.strip(),
         "remote_speech_model": "" if local_profile else remote_speech_model.strip(),
-        "llama_server_source_ref": LLAMA_SERVER_SOURCE_REF if local_profile else "",
+        "llama_server_source_ref": _native_source_ref(model_profile) if local_profile else "",
     }
     return hashlib.sha256(_canonical_json(request).encode("utf-8")).hexdigest()
 
@@ -421,14 +428,14 @@ def _native_verify_signature(binary: Path, backend: Path) -> tuple[object, ...]:
     )
 
 
-def _verify_native_server(binary: Path) -> tuple[bool, str]:
+def _verify_native_server(binary: Path, *, source_ref: str = LLAMA_SERVER_SOURCE_REF) -> tuple[bool, str]:
     if not binary.is_file() or not os.access(binary, os.X_OK):
         return False, "binary missing or not executable"
     backend = _native_cuda_backend(binary)
     if backend is None:
         return False, "CUDA backend library is missing"
     try:
-        signature = _native_verify_signature(binary, backend)
+        signature = (*_native_verify_signature(binary, backend), source_ref)
     except OSError as exc:
         return False, f"native server stat failed: {type(exc).__name__}: {exc}"
     cached = _NATIVE_VERIFY_CACHE.get(signature)
@@ -449,10 +456,10 @@ def _verify_native_server(binary: Path) -> tuple[bool, str]:
         return False, "version probe failed: " + completed.stdout[-1000:]
     from minecraft_mod_ai.llama_server_version_contract import pinned_server_commit
 
-    commit = pinned_server_commit(completed.stdout, LLAMA_SERVER_SOURCE_REF)
+    commit = pinned_server_commit(completed.stdout, source_ref)
     if not commit:
         return False, (
-            f"native llama-server requires pinned Qwen4 source {LLAMA_SERVER_SOURCE_REF[:7]}; "
+            f"native llama-server requires pinned source {source_ref[:7]}; "
             f"reported {completed.stdout.strip()[:250]!r}"
         )
     result = (True, f"binary={binary.name} cuda_backend={backend.name} source=pinned-commit:{commit}")
@@ -491,15 +498,15 @@ def _load_native_bundle_module() -> Any:
     return module
 
 
-def _ensure_prebuilt_native_server(*, cuda_arch: str) -> str | None:
+def _ensure_prebuilt_native_server(*, cuda_arch: str, source_ref: str = LLAMA_SERVER_SOURCE_REF) -> str | None:
     module = _load_native_bundle_module()
     ensure = getattr(module, "ensure_prebuilt_native_server", None)
     if not callable(ensure):
         raise RuntimeError("native llama bundle loader has no installer entry point")
     return ensure(
         cuda_arch=cuda_arch,
-        source_ref=LLAMA_SERVER_SOURCE_REF,
-        verify=_verify_native_server,
+        source_ref=source_ref,
+        verify=_verify_native_server if source_ref == LLAMA_SERVER_SOURCE_REF else lambda path: _verify_native_server(path, source_ref=source_ref),
     )
 
 
@@ -571,12 +578,12 @@ def _prepare_native_source(source_dir: Path) -> None:
 
 
 
-def _ensure_native_server(torch: Any) -> str:
+def _ensure_native_server(torch: Any, *, source_ref: str = LLAMA_SERVER_SOURCE_REF) -> str:
     """Require a verified GitLab CI CUDA build; never build or read Drive cache."""
     _activate_cuda_runtime_library_path(torch)
     major, minor = torch.cuda.get_device_capability(0)
     cuda_arch = str(int(major) * 10 + int(minor))
-    prebuilt = _ensure_prebuilt_native_server(cuda_arch=cuda_arch)
+    prebuilt = (_ensure_prebuilt_native_server(cuda_arch=cuda_arch) if source_ref == LLAMA_SERVER_SOURCE_REF else _ensure_prebuilt_native_server(cuda_arch=cuda_arch, source_ref=source_ref))
     if prebuilt is None:
         raise RuntimeError(
             f"GITLAB_CI_NATIVE_PACKAGE_UNPUBLISHED: CUDA SM{cuda_arch} has "
@@ -587,7 +594,7 @@ def _ensure_native_server(torch: Any) -> str:
             "compilation will be used."
         )
     resolved = str(Path(prebuilt).expanduser().resolve())
-    ok, detail = _verify_native_server(Path(resolved))
+    ok, detail = (_verify_native_server(Path(resolved)) if source_ref == LLAMA_SERVER_SOURCE_REF else _verify_native_server(Path(resolved), source_ref=source_ref))
     if not ok:
         raise RuntimeError(
             "GITLAB_CI_NATIVE_VERIFICATION_FAILED: " + detail
@@ -1038,7 +1045,7 @@ def _build_receipt(
         "process_id": os.getpid(),
         "setup_fingerprint": setup_fingerprint,
         "native_llama_server": {
-            "source_ref": LLAMA_SERVER_SOURCE_REF if llama_server_binary else "",
+            "source_ref": _native_source_ref(model_profile) if llama_server_binary else "",
             "binary": llama_server_binary,
         },
         "remote": {
@@ -1341,7 +1348,7 @@ def setup_colab_runtime(
     if local_profile:
         print("CUDA: checking", flush=True)
         torch = _require_local_cuda()
-        llama_server_binary = _ensure_native_server(torch)
+        llama_server_binary = _ensure_native_server(torch, source_ref=_native_source_ref(model_profile))
     os.environ["MMM_RUNTIME_STAGE"] = "setup_jdtls"
     _preflight_jdtls()
     if not local_profile:
@@ -1477,7 +1484,7 @@ def assert_setup_state(
     else:
         native = receipt.get("native_llama_server")
         binary = str(native.get("binary", "")) if isinstance(native, Mapping) else ""
-        ok, detail = _verify_native_server(Path(binary)) if binary else (False, "missing")
+        ok, detail = _verify_native_server(Path(binary), source_ref=_native_source_ref(model_profile)) if binary else (False, "missing")
         if not ok or os.environ.get("MMM_LLAMA_SERVER_BIN") != binary:
             raise RuntimeError(
                 "Native llama-server changed or is unavailable after setup: "

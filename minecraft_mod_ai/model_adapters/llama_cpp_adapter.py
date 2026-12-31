@@ -590,12 +590,12 @@ def _native_tool_generation_response(
             for index, raw_call in enumerate(raw_native_calls)
         )
     elif _contains_qwen_tool_markup(content_text):
-        if runtime_contract.strip().casefold() == "mimo":
+        if runtime_contract.strip().casefold() in {"mimo", "muse"}:
             # MiMo's tag grammar is not Qwen3-Coder's. The modern llama.cpp
             # parser must return structured tool_calls; never silently recover
             # MiMo actions via the former Qwen-specific legacy parser.
             raise RuntimeError(
-                "MIMO_NATIVE_TOOL_CALLS_REQUIRED: llama-server returned raw MiMo "
+                f"{runtime_contract.upper()}_NATIVE_TOOL_CALLS_REQUIRED: llama-server returned raw "
                 "tool markup instead of OpenAI message.tool_calls; upgrade the "
                 "MiMo-compatible llama.cpp server or verify its Jinja template."
             )

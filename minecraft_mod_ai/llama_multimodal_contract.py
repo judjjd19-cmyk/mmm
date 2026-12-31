@@ -85,8 +85,9 @@ def _resolve_mmproj_path(config: Any) -> str | None:
                 f"Declared llama.cpp multimodal projector is unavailable: {sibling}"
             )
         return str(sibling.resolve())
-    revision = str(_extra(config).get("gguf_revision", "")).strip()
-    return _download_projector(_repo_id(config), filename, revision)
+    extra = _extra(config)
+    revision = str(extra.get("mmproj_revision", extra.get("gguf_revision", ""))).strip()
+    return _download_projector(str(extra.get("mmproj_repo_id", _repo_id(config))), filename, revision)
 
 
 def _image_data_url(path: Path) -> str:

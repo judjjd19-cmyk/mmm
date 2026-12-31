@@ -56,8 +56,9 @@ def _config_extra(config: Any) -> Mapping[str, Any]:
 def _family(config: Any) -> str | None:
     # Shared native OpenAI tool validation: MiMo and Qwen use different
     # model-side templates but must pass the same host-admission probe.
-    if str(_config_extra(config).get("runtime_contract", "")).strip().casefold() == "mimo":
-        return "mimo"
+    contract = str(_config_extra(config).get("runtime_contract", "")).strip().casefold()
+    if contract in {"mimo", "muse"}:
+        return contract
     capabilities = qwen_family_capabilities(config, required=True)
     return capabilities.family if capabilities is not None else None
 

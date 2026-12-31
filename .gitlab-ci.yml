@@ -342,3 +342,22 @@ verify_source_occurrence_partition:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Separate immutable Muse builds; existing Qwen packages remain untouched.
+bake_native_muse_cuda_sm75:
+  extends: .native_cuda_bundle_template
+  variables:
+    MMM_CUDA_ARCH: "75"
+    MMM_NATIVE_RUNTIME: "muse"
+
+bake_native_muse_cuda_sm80:
+  extends: .native_cuda_bundle_template
+  variables:
+    MMM_CUDA_ARCH: "80"
+    MMM_NATIVE_RUNTIME: "muse"
+
+bake_native_muse_cuda_sm89:
+  extends: .native_cuda_bundle_template
+  variables:
+    MMM_CUDA_ARCH: "89"
+    MMM_NATIVE_RUNTIME: "muse"

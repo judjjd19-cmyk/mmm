@@ -52,7 +52,7 @@ def test_deleted_qwen35_runtime_is_not_importable_from_production() -> None:
 def test_colab_and_readme_do_not_offer_deleted_default() -> None:
     notebook = json.loads((ROOT / "M.M.M_Make_Mincraft_Mode_Colab.ipynb").read_text(encoding="utf-8"))
     code = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
-    assert 'MODEL_PROFILE = "Qwen4-35B-A3B-KLX-IQ1_S"' in code
+    assert 'MODEL_PROFILE = "Muse-Glimmer-1.5-30B-Nagi-v2"' in code
     assert "Qwen3.5-9B_6GB" not in code
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "`Qwen4-35B-A3B-KLX-IQ1_S`" in readme

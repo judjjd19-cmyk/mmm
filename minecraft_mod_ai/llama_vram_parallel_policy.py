@@ -362,6 +362,9 @@ def _recommended_parallel(
     model_path: str,
 ) -> int:
     from .llama_server_autotune import _uses_native_fit
+    from .muse_runtime_contract import is_muse
+    if is_muse(config):
+        return 1  # engine fit is authoritative; mmap can avoid full model RAM residency.
 
     explicit = runtime_tuning._explicit_parallel(config)
     if explicit is not None and (_uses_native_fit(config) or not _auto_owned_parallel()):

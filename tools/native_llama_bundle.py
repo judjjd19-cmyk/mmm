@@ -75,23 +75,23 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _asset_name(cuda_arch: str) -> str:
-    return f"{BUNDLE_NAME_PREFIX}-sm{cuda_arch}-linux-x86_64.tar.gz"
+def _asset_name(cuda_arch: str, *, source_ref: str = QWEN4_LLAMA_SOURCE_REF) -> str:
+    return f"{bundle_name_prefix(source_ref)}-sm{cuda_arch}-linux-x86_64.tar.gz"
 
 
-def _archive_url(cuda_arch: str) -> str:
+def _archive_url(cuda_arch: str, *, source_ref: str = QWEN4_LLAMA_SOURCE_REF) -> str:
     override = os.environ.get("MMM_LLAMA_PREBUILT_URL", "").strip()
     if override:
         return override
-    return f"{BUNDLE_RELEASE_BASE}/{_asset_name(cuda_arch)}"
+    return f"https://gitlab.com/api/v4/projects/88654908/packages/generic/mmm-native-llama/{bundle_release_tag(source_ref)}/{_asset_name(cuda_arch, source_ref=source_ref)}"
 
 
-def _cache_root() -> Path:
+def _cache_root(*, source_ref: str = QWEN4_LLAMA_SOURCE_REF) -> Path:
     override = os.environ.get("MMM_LLAMA_PREBUILT_CACHE_DIR", "").strip()
     if override:
-        return Path(override).expanduser().resolve()
+        return (Path(override).expanduser() / bundle_release_tag(source_ref)).resolve() if source_ref != QWEN4_LLAMA_SOURCE_REF else Path(override).expanduser().resolve()
     return (
-        Path.home() / ".cache" / "mmm" / "llama-server" / BUNDLE_RELEASE_TAG
+        Path.home() / ".cache" / "mmm" / "llama-server" / bundle_release_tag(source_ref)
     ).resolve()
 
 
@@ -469,10 +469,10 @@ def ensure_prebuilt_native_server(
     if cuda_arch not in SUPPORTED_CUDA_ARCHES and not custom_url:
         return None
 
-    install_dir = _cache_root() / f"sm{cuda_arch}"
+    install_dir = (_cache_root() if source_ref == QWEN4_LLAMA_SOURCE_REF else _cache_root(source_ref=source_ref)) / f"sm{cuda_arch}"
     cache_parent = install_dir.parent
     cache_parent.mkdir(parents=True, exist_ok=True)
-    url = _archive_url(cuda_arch)
+    url = _archive_url(cuda_arch) if source_ref == QWEN4_LLAMA_SOURCE_REF else _archive_url(cuda_arch, source_ref=source_ref)
 
     published_archive_sha = _published_archive_sha256(url, cache_parent)
     cached = _cached_bundle(
@@ -491,7 +491,7 @@ def ensure_prebuilt_native_server(
         dir=cache_parent,
     ) as temporary:
         temp = Path(temporary)
-        archive = temp / _asset_name(cuda_arch)
+        archive = temp / _asset_name(cuda_arch, source_ref=source_ref)
         checksum = temp / (archive.name + ".sha256")
         expected_archive_sha = published_archive_sha
         if expected_archive_sha is None:

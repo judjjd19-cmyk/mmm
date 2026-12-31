@@ -152,6 +152,60 @@ _qwen4_35b_iq1_s: &qwen4_35b_iq1_s
   min_free_vram_mb: 1000
   exclusive_gpu: true
 
+_muse_nagi: &muse_nagi
+  model_id: nagisanzeninz/Muse-Glimmer-1.5-30B-Nagi-GGUF
+  adapter: llama_cpp
+  gguf_filename: Muse-Glimmer-1.5-30B-Nagi-v2-IQ2_XXS.gguf
+  gguf_revision: a79249586bdbea1e8902df9c3116650ad23227c4
+  gguf_sha256: 361887550eee501a96cdc318af06f196855bd53c60ee4146c482b1f860ec7018
+  draft_repo_id: meta-models/Muse-Glimmer-1.5-30B-GGUF
+  draft_filename: dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+  draft_revision: 916bf4e6737f6e99751310a7d4c569f21da516aa
+  draft_sha256: f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2
+  mmproj_repo_id: meta-models/Muse-Glimmer-1.5-30B-GGUF
+  mmproj_filename: mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
+  mmproj_revision: 916bf4e6737f6e99751310a7d4c569f21da516aa
+  runtime_contract: muse
+  runtime_native_fit: true
+  runtime_context_default: 32768
+  agent_thinking: true
+  dynamic_output_budget: true
+  thinking_reasoning_effort: xhigh
+  supports_mtp: false
+  max_context: 32768
+  max_input_tokens: 0
+  max_new_tokens: 8192
+  torch_dtype: float16
+  min_free_vram_mb: 1000
+  exclusive_gpu: true
+
+_muse_omega: &muse_omega
+  model_id: nagisanzeninz/Muse-Glimmer-1.5-30B-Nagi-GGUF
+  adapter: llama_cpp
+  gguf_filename: Muse-Glimmer-1.5-30B-Nagi-v3-Omega-NearLossless-4p50bpw.gguf
+  gguf_revision: a79249586bdbea1e8902df9c3116650ad23227c4
+  gguf_sha256: f9aac3180c8bb22181c7787abe1379f4db32f5acf92c898001cd43791563d468
+  draft_repo_id: meta-models/Muse-Glimmer-1.5-30B-GGUF
+  draft_filename: dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+  draft_revision: 916bf4e6737f6e99751310a7d4c569f21da516aa
+  draft_sha256: f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2
+  mmproj_repo_id: meta-models/Muse-Glimmer-1.5-30B-GGUF
+  mmproj_filename: mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
+  mmproj_revision: 916bf4e6737f6e99751310a7d4c569f21da516aa
+  runtime_contract: muse
+  runtime_native_fit: true
+  runtime_context_default: 32768
+  agent_thinking: true
+  dynamic_output_budget: true
+  thinking_reasoning_effort: xhigh
+  supports_mtp: false
+  max_context: 32768
+  max_input_tokens: 0
+  max_new_tokens: 8192
+  torch_dtype: float16
+  min_free_vram_mb: 1000
+  exclusive_gpu: true
+
 profiles:
   fast_test:
     description: Fast deterministic pipeline test; no production text model.
@@ -201,5 +255,29 @@ profiles:
       reranker: *reranker
       image_generator: *image_gen
 
-  t4_local: *qwen4_t4_profile
-  t4_quality: *qwen4_t4_profile
+  Muse-Glimmer-1.5-30B-Nagi-v2: &muse_default
+    description: Nagi v2 IQ2_XXS; native DFlash-2, automatic memory placement.
+    roles:
+      planner: *muse_nagi
+      researcher: *muse_nagi
+      coder: *muse_nagi
+      coder_safe: *muse_nagi
+      visual_critic: *muse_nagi
+      embedding: *embedding
+      reranker: *reranker
+      image_generator: *image_gen
+
+  Muse-Glimmer-1.5-30B-Omega: &muse_quality
+    description: Omega near-lossless 4.5bpw; native DFlash-2, automatic memory placement.
+    roles:
+      planner: *muse_omega
+      researcher: *muse_omega
+      coder: *muse_omega
+      coder_safe: *muse_omega
+      visual_critic: *muse_omega
+      embedding: *embedding
+      reranker: *reranker
+      image_generator: *image_gen
+
+  t4_local: *muse_default
+  t4_quality: *muse_quality

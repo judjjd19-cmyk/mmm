@@ -15,7 +15,7 @@ MIN_LEGACY_MIMO_PARSER_BUILD = 11102
 
 def pinned_server_commit(reported: str, expected: str) -> str:
     """Return the reported SHA prefix if it matches the expected source commit."""
-    commit = re.search(r"\bcommit\s+([0-9a-f]{7,40})\b", reported, re.I)
+    commit = re.search(r"\bcommit\s+([0-9a-f]{7,40})\b", reported, re.I) or re.search(r"\bversion:\s*\d+\s*\(([0-9a-f]{7,40})\)", reported, re.I)
     if commit and expected.lower().startswith(commit.group(1).lower()):
         return commit.group(1).lower()
     return ""

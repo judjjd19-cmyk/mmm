@@ -44,7 +44,7 @@ def test_every_real_release_profile_uses_one_supported_foundation() -> None:
         }
         assert len(identities) == 1, name
         contracts = {str(config.extra.get("runtime_contract", "")) for config in configs}
-        assert contracts <= {"mimo", "qwen"}
+        assert contracts <= {"mimo", "qwen", "muse"}
         assert len(contracts) == 1, name
         if contracts == {"qwen"}:
             families = {str(config.extra.get("qwen_family", "")) for config in configs}

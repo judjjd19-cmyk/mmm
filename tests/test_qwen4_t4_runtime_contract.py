@@ -33,7 +33,7 @@ def _request() -> GenerationRequest:
 def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(
     monkeypatch, tmp_path, ram_gib,
 ) -> None:
-    config = ModelRegistry().role("t4_local", "coder")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "coder")
     model = tmp_path / config.extra["gguf_filename"]
     projector = tmp_path / config.extra["mmproj_filename"]
     image = tmp_path / "atlas.png"
@@ -142,7 +142,7 @@ def test_qwen4_managed_start_and_vision_keep_the_fixed_t4_profile(
 
 
 def test_qwen4_rejects_the_previous_colab_binary(monkeypatch) -> None:
-    config = ModelRegistry().role("t4_local", "planner")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "planner")
     monkeypatch.setattr(autotune, "_server_version", lambda _: "version: 0.6.0 (build 1, commit d812350)")
     with pytest.raises(RuntimeError, match="Qwen4 requires .*1579b02"):
         autotune._base_args("llama-server", "model.gguf", config, 8910)
@@ -150,7 +150,7 @@ def test_qwen4_rejects_the_previous_colab_binary(monkeypatch) -> None:
 
 @pytest.mark.parametrize("effort", ["off", "low", "high", "xhigh"])
 def test_qwen4_uses_native_reasoning_levels(effort) -> None:
-    config = ModelRegistry().role("t4_local", "planner")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "planner")
     adapter = SimpleNamespace(config=replace(
         config, extra={**config.extra, "thinking_reasoning_effort": effort},
     ))
@@ -163,7 +163,7 @@ def test_qwen4_uses_native_reasoning_levels(effort) -> None:
 
 
 def test_qwen4_bounded_data_keeps_the_projected_schema_with_low_reasoning() -> None:
-    config = ModelRegistry().role("t4_local", "coder")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "coder")
     schema = {
         "type": "object",
         "properties": {"slots": {"type": "integer", "minimum": 1}},
@@ -187,8 +187,8 @@ def test_qwen4_bounded_data_keeps_the_projected_schema_with_low_reasoning() -> N
 
 
 def test_qwen4_host_rejection_raises_effort_and_protects_the_json_answer(monkeypatch) -> None:
-    router = ModelRouter(profile="t4_local")
-    config = router.registry.role("t4_local", "coder")
+    router = ModelRouter(profile="Qwen4-35B-A3B-KLX-IQ1_S")
+    config = router.registry.role("Qwen4-35B-A3B-KLX-IQ1_S", "coder")
     adapter = llama_cpp_adapter.LlamaCppAdapter(config)
     monkeypatch.setattr(router, "_generation_adapter", lambda _: (config, adapter))
     monkeypatch.setattr(adapter, "_server_url", lambda _: "http://127.0.0.1:8910/v1")
@@ -237,7 +237,7 @@ def test_qwen4_host_rejection_raises_effort_and_protects_the_json_answer(monkeyp
 
 
 def test_qwen4_required_tool_repair_and_transport_replay_use_distinct_efforts() -> None:
-    config = ModelRegistry().role("t4_local", "coder")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "coder")
     adapter = SimpleNamespace(config=config)
     tool = {"type": "function", "function": {
         "name": "read_slot",
@@ -265,7 +265,7 @@ def test_qwen4_required_tool_repair_and_transport_replay_use_distinct_efforts() 
 
 
 def test_qwen4_raw_source_grammar_keeps_its_exact_output_frame() -> None:
-    config = ModelRegistry().role("t4_local", "coder")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "coder")
     request = replace(_request(), response_format="json", metadata={
         "mmm_source_implementation": True,
         "mmm_source_declaration_frame": {"kind": "field"},
@@ -278,7 +278,7 @@ def test_qwen4_raw_source_grammar_keeps_its_exact_output_frame() -> None:
 
 
 def test_qwen4_native_tool_result_keeps_call_id_and_reasoning() -> None:
-    config = ModelRegistry().role("t4_local", "researcher")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "researcher")
     tool = {"type": "function", "function": {
         "name": "archive_lookup",
         "parameters": {"type": "object", "properties": {"shelf": {"type": "integer"}}, "required": ["shelf"]},
@@ -320,7 +320,7 @@ def test_qwen4_native_tool_result_keeps_call_id_and_reasoning() -> None:
 
 
 def test_qwen4_reviewed_tool_rejection_escalates_only_until_the_next_result() -> None:
-    config = ModelRegistry().role("t4_local", "researcher")
+    config = ModelRegistry().role("Qwen4-35B-A3B-KLX-IQ1_S", "researcher")
     tool = {"type": "function", "function": {
         "name": "archive_lookup",
         "parameters": {

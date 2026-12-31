@@ -26,7 +26,7 @@ def test_unpublished_gitlab_checksum_returns_none_without_downloading_binary(mon
     monkeypatch.setenv("MMM_LLAMA_PREBUILT", "1")
     monkeypatch.delenv("MMM_LLAMA_PREBUILT_URL", raising=False)
     monkeypatch.delenv("MMM_LLAMA_PREBUILT", raising=False)
-    monkeypatch.setattr(module, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(module, "_cache_root", lambda **kwargs: tmp_path)
     monkeypatch.setattr(module, "_published_archive_sha256", lambda *args: None)
     monkeypatch.setattr(module, "_read_expected_sha256",
         lambda url, target: (_ for _ in ()).throw(
@@ -46,7 +46,7 @@ def test_custom_url_missing_asset_is_not_silently_treated_as_normal_registry_mis
     monkeypatch.setattr(module.platform, "machine", lambda: "x86_64")
     monkeypatch.setenv("MMM_LLAMA_PREBUILT", "1")
     monkeypatch.setenv("MMM_LLAMA_PREBUILT_URL", "https://example.invalid/missing.tar.gz")
-    monkeypatch.setattr(module, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(module, "_cache_root", lambda **kwargs: tmp_path)
     monkeypatch.setattr(module, "_published_archive_sha256", lambda *args: None)
     monkeypatch.setattr(module, "_read_expected_sha256",
         lambda url, target: (_ for _ in ()).throw(

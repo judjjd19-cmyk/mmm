@@ -140,6 +140,19 @@ def bake_gradle() -> None:
             publish("mmm-gradle-wrapper", version, file)
 
 
+def native_source_ref() -> str:
+    from native_llama_bundle import QWEN4_LLAMA_SOURCE_REF
+    runtime = os.environ.get("MMM_NATIVE_RUNTIME", "qwen")
+    if runtime == "qwen":
+        return QWEN4_LLAMA_SOURCE_REF
+    if runtime == "muse":
+        # Script is invoked directly from tools/ in bare CI.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from minecraft_mod_ai.muse_runtime_contract import MUSE_LLAMA_SOURCE_REF
+        return MUSE_LLAMA_SOURCE_REF
+    raise RuntimeError("unsupported native runtime profile")
+
+
 def bake_native(source: Path, arch: str) -> None:
     if arch not in {"75", "80", "89"}:
         raise RuntimeError("unsupported Colab CUDA architecture")
@@ -148,7 +161,7 @@ def bake_native(source: Path, arch: str) -> None:
         bundle_name_prefix, bundle_release_tag, _safe_extract, _validate_bundle,
     )
 
-    pinned = QWEN4_LLAMA_SOURCE_REF
+    pinned = native_source_ref()
     current = subprocess.check_output(
         ["git", "-C", str(source), "rev-parse", "HEAD"], text=True,
     ).strip()
@@ -210,9 +223,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1] == "gradle":
         bake_gradle()
     elif len(sys.argv) == 2 and sys.argv[1] == "native-source-ref":
-        from native_llama_bundle import QWEN4_LLAMA_SOURCE_REF
-
-        print(QWEN4_LLAMA_SOURCE_REF)
+        print(native_source_ref())
     elif len(sys.argv) == 4 and sys.argv[1] == "native":
         bake_native(Path(sys.argv[2]).resolve(), sys.argv[3])
     else:

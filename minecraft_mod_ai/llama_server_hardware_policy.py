@@ -274,6 +274,9 @@ def _server_payload(adapter: Any, request: Any) -> dict[str, Any]:
         payload["top_p"] = 0.90
         payload["repeat_penalty"] = 1.12
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+    from .muse_runtime_contract import is_muse, apply_payload
+    if is_muse(config):
+        payload = apply_payload(payload, config, request)
     payload = _enforce_required_tool_sampling(payload)
     return apply_request_generation_budget(payload, config=adapter.config, request=request)
 

@@ -235,7 +235,9 @@ def _resolve_model_path_direct(config: Any) -> str:
         if not files:
             raise RuntimeError(f"No GGUF file found in {repo_id!r}.")
         filename = (preferred or files)[0]
-    return hf_hub_download(repo_id=repo_id, filename=filename, **download_options)
+    path = hf_hub_download(repo_id=repo_id, filename=filename, **download_options)
+    from .muse_runtime_contract import is_muse, verify_asset
+    return verify_asset(path, config.extra["gguf_sha256"]) if is_muse(config) else path
 
 
 def _resolve_model_path(config: Any) -> str:
@@ -253,6 +255,8 @@ def _fingerprint(config: Any, binary: str, model_path: str) -> str:
         "schema": _BENCHMARK_SCHEMA_VERSION,
         "model_id": str(config.model_id),
         "gguf_filename": str(config.extra.get("gguf_filename", "")),
+        "draft_revision": str(config.extra.get("draft_revision", "")),
+        "draft_sha256": str(config.extra.get("draft_sha256", "")),
         "model_path": str(path.resolve()),
         "model_size": int(stat.st_size),
         "model_mtime_ns": int(stat.st_mtime_ns),
@@ -434,6 +438,19 @@ def _base_args(binary: str, model_path: str, config: Any, port: int) -> list[str
                 f"Qwen4 requires the MMM native llama-server at {QWEN4_LLAMA_SOURCE_REF[:7]}; "
                 f"got {reported!r}."
             )
+    from .muse_runtime_contract import is_muse, MUSE_LLAMA_SOURCE_REF
+    if is_muse(config):
+        if not pinned_server_commit(_server_version(binary), MUSE_LLAMA_SOURCE_REF):
+            raise RuntimeError("Muse requires the pinned DFlash-2 llama-server source " + MUSE_LLAMA_SOURCE_REF)
+        # No fixed GPU layers, KV quantization, expert offload, or batch settings.
+        # Explicit 32K ceiling belongs to the registry; fit owns actual placement.
+        from .llama_server_runtime_tuning import _per_request_context
+        args = [binary, "-m", model_path, "--host", "127.0.0.1", "--port", str(port),
+                "--parallel", "1", "--ctx-size", str(_per_request_context(config)),
+                "--fit", "on", "--gpu-layers", "auto", "--jinja", "--prefill-assistant", "--no-ui"]
+        if projector := _ACTIVE_PROJECTOR.get():
+            args.extend(("--mmproj", projector))
+        return args
     native_fit = _uses_native_fit(config)
     parallel = _env_optional_int("MMM_LLAMA_PARALLEL")
     context = _env_optional_int("MMM_LLAMA_SERVER_CTX")
@@ -517,6 +534,16 @@ def _variant_args(variant: ServerVariant) -> list[str]:
     ]
 
 
+def _native_fit_variant(config: Any) -> ServerVariant:
+    from .muse_runtime_contract import is_muse
+    return ServerVariant("muse-dflash", spec_type="draft-dflash", draft_n_max=15) if is_muse(config) else ServerVariant("baseline")
+
+
+def _launch_variant_args(config: Any, variant: ServerVariant) -> list[str]:
+    from .muse_runtime_contract import is_muse, draft_args
+    return draft_args(config) if is_muse(config) else _variant_args(variant)
+
+
 def _start_server(
     binary: str,
     model_path: str,
@@ -531,7 +558,7 @@ def _start_server(
     debug = _env_bool("MMM_LLAMA_AUTOTUNE_DEBUG", False)
     args = list(_base_args(binary, model_path, config, port))
     if _uses_native_fit(config):
-        variant = ServerVariant("baseline")
+        variant = _native_fit_variant(config)
     slots = max(1, int(getattr(variant, "parallel", 1) or 1))
     per_request_context = runtime._context_from_args(args, config)
     total_context = runtime._total_context(per_request_context, slots)
@@ -561,7 +588,7 @@ def _start_server(
     runtime._remove_option(args, ("--cache-reuse",), takes_value=True)
     if getattr(variant, "cache_reuse", 0) > 0:
         args.extend(["--cache-reuse", str(int(variant.cache_reuse))])
-    args.extend(_variant_args(variant))
+    args.extend(_launch_variant_args(config, variant))
 
     process = subprocess.Popen(
         args,
@@ -821,6 +848,13 @@ def _launch_selected(
         from .llama_lora_runtime import initialize_managed_server_loras
 
         initialize_managed_server_loras(url, config)
+        from .muse_runtime_contract import is_muse
+        if is_muse(config):
+            from .qwen_runtime_transport_contract import _tool_probe
+            import sys
+            valid, error = _tool_probe(url, sys.modules[__name__], config)
+            if not valid:
+                raise RuntimeError("Muse native tool transport admission failed: " + error)
     except Exception as exc:
         _stop_server(process)
         if _uses_native_fit(config):
@@ -849,10 +883,10 @@ def _request_inline_autotune_enabled() -> bool:
     return False
 
 
-def _baseline_decision(fingerprint: str) -> AutotuneDecision:
+def _baseline_decision(fingerprint: str, config: Any = None) -> AutotuneDecision:
     return AutotuneDecision(
         fingerprint=fingerprint,
-        selected=ServerVariant("baseline"),
+        selected=_native_fit_variant(config),
         baseline_tps=0.0,
         selected_tps=0.0,
         speedup=1.0,
@@ -877,7 +911,7 @@ def tune_server(config: Any, request: Any, *, force: bool = False) -> AutotuneDe
         model_path = _resolve_model_path(config)
         fingerprint = _fingerprint(config, binary, model_path)
         if _uses_native_fit(config):
-            return _baseline_decision(fingerprint)
+            return _baseline_decision(fingerprint, config)
         if not force:
             cached = _load_cached_decision(fingerprint)
             if cached is not None:
@@ -1019,7 +1053,7 @@ def ensure_tuned_server(config: Any, request: Any) -> str:
 
         try:
             decision = (
-                _baseline_decision(fingerprint)
+                _baseline_decision(fingerprint, config)
                 if native_fit
                 else _load_cached_decision(fingerprint)
             )
