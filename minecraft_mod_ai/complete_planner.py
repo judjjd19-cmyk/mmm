@@ -335,7 +335,10 @@ class CompleteGameDesignPlanner:
             kinds = deterministic_backend_capabilities(target_adapter)
         effective_kinds = tuple(sorted(kinds)) if kinds is not None else None
 
-        from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
+        from .source_platform_work import (
+            fully_routed_source_platform_refs, source_platform_work,
+            unresolved_authoring_concern_refs,
+        )
         from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
 
         planning_plan = replace(plan, structured_sections=structured_sections,
@@ -375,6 +378,13 @@ class CompleteGameDesignPlanner:
             cached_design = checkpoint.load_content_design(content_catalog)
             from .runtime_material_contract import needs_material_reauthoring
             from .content_state_access import CONSTRAINT, lookup_projection_current
+            from .authoring_omissions import needs_authoring_retry
+            if cached_design is not None and needs_authoring_retry(cached_design):
+                # A partial graph is not the final cache. Retain its accepted
+                # per-record checkpoints so only missing/rejected units need
+                # new inference on the next production attempt.
+                cached_design = None
+                print("PLAN_CHECKPOINT: retry unresolved independent authoring units", flush=True)
             if cached_design is not None and (
                     needs_material_reauthoring(cached_design)
                     or not lookup_projection_current(cached_design,
@@ -517,6 +527,8 @@ class CompleteGameDesignPlanner:
         # artifact jobs, Java compilation, resource validation and runtime
         # checks still own acceptance.
         external_content_refs |= fully_routed_source_platform_refs(planning_plan, source_work)
+        unresolved_authoring_refs = unresolved_authoring_concern_refs(planning_plan, source_work)
+        external_content_refs -= unresolved_authoring_refs
 
         with planner_operation("author_typed_plan_ir"):
             typed_plan_ir = author_typed_plan_ir(
@@ -527,6 +539,7 @@ class CompleteGameDesignPlanner:
                 deterministic_module_kinds=effective_kinds,
                 allowed_platform_kinds=auto_allowed_platform_kinds,
                 externally_covered_refs=external_content_refs,
+                unresolved_authoring_refs=unresolved_authoring_refs,
                 runtime_owners=runtime_owners,
                 budget=budget,
             )
@@ -536,6 +549,7 @@ class CompleteGameDesignPlanner:
             structured_sections,
             typed_plan_ir,
             externally_covered_refs=external_content_refs,
+            unresolved_authoring_refs=unresolved_authoring_refs,
             runtime_owners=runtime_owners,
         )
         print("PLANNER_STAGE_COST: " + json.dumps({
@@ -595,6 +609,9 @@ class CompleteGameDesignPlanner:
         # Recover before target-dependent content/typed authoring, not after
         # many model calls and a terminal construction-source error.
         plan = recover_plan_request_scope(self.router, prompt, budget=PlannerBudget())
+        from .authoring_omissions import needs_authoring_retry
+        if needs_authoring_retry(plan.content_design):
+            plan = replace(plan, typed_plan_ir={})
         from .runtime_material_contract import invalidate_stale_material_projection
         current = invalidate_stale_material_projection(plan)
         if current is not plan:

@@ -435,7 +435,9 @@ def _production_proposal(
         stale_native = _has_stale_native_interaction_owners(authored)
         from .request_scope_coverage import needs_saved_scope_review
         from .source_behavior_presentation import needs_behavior_side_authoring
+        from .authoring_omissions import needs_authoring_retry
         reasons = {
+            "RECOVERY_RETRY_UNRESOLVED_INDEPENDENT_AUTHORING": isinstance(authored, dict) and needs_authoring_retry(authored.get("content_design")),
             "RECOVERY_ROUTE_PRESENTATION_OWNERS": needs_behavior_side_authoring(authored),
             "RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state": stale_relations,
             "RECOVERY_RECOMPILE_STALE_MATERIALS: preserve authored worksheet": stale_materials,

@@ -157,8 +157,10 @@ def test_invalid_wide_response_is_recovered_by_every_real_narrow_page():
             schema = kwargs["response_schema"]
             name = next(iter(schema["properties"]))
             fields = list(schema["properties"][name]["items"]["properties"])
-            if self.calls == 1:
-                # Incomplete wide result is NOT an acceptable ledger entry.
+            if self.calls <= 2:
+                # Neither the incomplete wide result nor its one scoped
+                # correction is an acceptable ledger entry. Only then
+                # should the existing narrow-page fallback run.
                 return json.dumps({name: [{fields[0]: "partial"}]})
             return json.dumps({name: [
                 {field: field + "_complete" for field in fields}
@@ -169,7 +171,7 @@ def test_invalid_wide_response_is_recovered_by_every_real_narrow_page():
              if page[0] == "invariant_cases"]
     rows, projections = design._generate_concern_pages(
         request, "invariant_cases", pages, initial_only=True)
-    assert router.calls == len(pages) + 1
+    assert router.calls == len(pages) + 2
     assert len(rows) == 1
     assert set(rows[0]) == set(
         DETAIL_RECORDS["verification"]["invariant_cases"].split())

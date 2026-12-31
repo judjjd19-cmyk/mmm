@@ -2537,6 +2537,7 @@ def author_typed_plan_ir(
     deterministic_module_kinds: Iterable[str] | None = None,
     allowed_platform_kinds: Iterable[str] | None = None,
     externally_covered_refs: Iterable[str] = (),
+    unresolved_authoring_refs: Iterable[str] = (),
     runtime_owners=(),
     max_calls: int | None = None,
     budget: Any = None,
@@ -2562,6 +2563,12 @@ def author_typed_plan_ir(
     )
 
     coverage_refs = _active_concern_refs(structured_sections)
+    from .typed_plan_support import unresolved_authoring_ref_issues
+    unresolved = frozenset(unresolved_authoring_refs)
+    externally_covered_refs = tuple(externally_covered_refs)
+    issues = unresolved_authoring_ref_issues(unresolved, coverage_refs, externally_covered_refs)
+    if issues:
+        raise ValueError("TYPED_PLAN_UNRESOLVED_AUTHORING: " + ", ".join(issues))
     entry_points = _integration_entry_points(structured_sections)
     from .request_runtime_records import owned_record_refs, runtime_sections, TYPED_UI_OWNER
 
@@ -2895,6 +2902,9 @@ def author_typed_plan_ir(
             "TYPED_PLAN_EXTERNAL_COVERAGE_UNKNOWN: "
             + ", ".join(sorted(unknown_external))
         )
+    issues = unresolved_authoring_ref_issues(unresolved, coverage_refs, host_covered_refs | external_coverage)
+    if issues:
+        raise ValueError("TYPED_PLAN_UNRESOLVED_AUTHORING: " + ", ".join(issues))
     uncovered = {
         ref
         for ref in coverage_refs
@@ -2905,6 +2915,7 @@ def author_typed_plan_ir(
         ))
         and ref not in host_covered_refs
         and ref not in external_coverage
+        and ref not in unresolved
     }
     # None means the target is not bound yet (AUTO planning may still choose a
     # compatible target later). An empty iterable is different: the bound target

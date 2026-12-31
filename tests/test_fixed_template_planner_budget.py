@@ -144,7 +144,7 @@ def test_planner_router_keeps_schema_out_of_model_messages() -> None:
     assert "host owns the JSON shape" in rendered_messages
 
 
-def test_planner_schema_failure_is_terminal_without_native_repair() -> None:
+def test_planner_schema_failure_uses_one_scoped_correction_without_native_tools() -> None:
     class InvalidPlanner(_PlannerRouter):
         def generate_text(self, role, messages, **kwargs):
             self.text_calls.append((messages, kwargs))
@@ -165,7 +165,12 @@ def test_planner_schema_failure_is_terminal_without_native_repair() -> None:
         )
 
     assert router.tool_calls == 0
-    assert len(router.text_calls) == 1
+    # Completed invalid model output gets one same-schema reauthoring
+    # attempt, not a native tool action or a relaxation of the schema.
+    assert len(router.text_calls) == 2
+    first, second = router.text_calls
+    assert first[1] == second[1]
+    assert tuple(second[0][:-1]) == tuple(first[0])
 
 
 def _schema_value(schema):

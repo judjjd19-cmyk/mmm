@@ -84,11 +84,25 @@ def _source_side(concern: str, row: Mapping) -> str | None:
     return None
 
 
+_DATA_CONCERN = "resources_and_ui.data_resources"
+
+
+def _omitted_data_refs(plan, rows):
+    from .authoring_omissions import omitted_data_resource_refs
+
+    omitted = frozenset(omitted_data_resource_refs(plan))
+    active = {f"{_DATA_CONCERN}[{i}]" for i in range(len(rows.get("data_resources", ())))}
+    if omitted - active:
+        raise ValueError("SOURCE_PLATFORM_OMISSION_UNKNOWN: " + ", ".join(sorted(omitted - active)))
+    return omitted
+
+
 def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[SourcePlatformRecord, ...]:
+    rows = active_concern_records(plan.structured_sections, "resources_and_ui")
+    omitted = _omitted_data_refs(plan, rows)
     context = getattr(adapter, "version_context", None)
     if context is None or not plan.request_scope.get("requirements"):
         return ()
-    rows = active_concern_records(plan.structured_sections, "resources_and_ui")
     eligible = _source_feature_ids(plan)
     if not eligible:
         return ()
@@ -98,6 +112,8 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         rows.get("data_resources", []),
         plan.content_design if isinstance(plan.content_design, Mapping) else {},
     )
+    if omitted & {f"{_DATA_CONCERN}[{i}]" for i in proven_data}:
+        raise ValueError("SOURCE_PLATFORM_OMISSION_MATERIALIZED_CONFLICT")
     from .source_platform_partitions import (
         PARTITION_KEY, partition_is_code_owned, partition_sides, validate_asset_partitions,
     )
@@ -133,6 +149,10 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
             owner = row.get("source_requirement_id")
             side = _source_side(concern, row)
             record_ref = f"{ref}[{index}]"
+            if record_ref in omitted:
+                # This is explicitly NOT a source-platform producer. Do not
+                # create a replacement generic job for a rejected resource.
+                continue
             partition = partitions.get(record_ref)
             if owner not in eligible:
                 continue
@@ -257,7 +277,10 @@ def fully_routed_source_platform_refs(plan, work) -> frozenset[str]:
         rows.get("data_resources", []),
         plan.content_design if isinstance(plan.content_design, Mapping) else {},
     )
-    routed.update(f"resources_and_ui.data_resources[{i}]" for i in proven)
+    routed.update(f"{_DATA_CONCERN}[{i}]" for i in proven)
+    omitted = _omitted_data_refs(plan, rows)
+    if routed & omitted:
+        raise ValueError("SOURCE_PLATFORM_OMISSION_ROUTED_CONFLICT")
     candidates = {row.concern_ref for row in work
                   if row.concern_ref.startswith("resources_and_ui.")}
     if rows.get("data_resources") and proven:
@@ -282,6 +305,33 @@ def fully_routed_source_platform_refs(plan, work) -> frozenset[str]:
     ):
         fully_routed.add(sync_ref)
     return frozenset(fully_routed)
+
+
+def unresolved_authoring_concern_refs(plan, work) -> frozenset[str]:
+    """Gate exception, not coverage: all remaining source rows are accounted for.
+
+    A concern with an exact verified omission cannot be fully implemented.
+    Other rows still must have genuinely materialized resource receipts or
+    complete source-platform producers before skipping redundant Typed IR.
+    """
+    from .authored_content_contract import materialized_data_resource_indices
+
+    rows = active_concern_records(plan.structured_sections, "resources_and_ui")
+    omitted = _omitted_data_refs(plan, rows)
+    if not omitted:
+        return frozenset()
+    routed = complete_source_record_refs(work)
+    proven = materialized_data_resource_indices(
+        rows.get("data_resources", []),
+        plan.content_design if isinstance(plan.content_design, Mapping) else {},
+    )
+    routed.update(f"{_DATA_CONCERN}[{i}]" for i in proven)
+    if routed & omitted:
+        raise ValueError("SOURCE_PLATFORM_OMISSION_ROUTED_CONFLICT")
+    required = {f"{_DATA_CONCERN}[{i}]" for i in range(len(rows.get("data_resources", ())))}
+    if required <= routed | omitted:
+        return frozenset({_DATA_CONCERN})
+    return frozenset()
 
 
 def bind_source_platform_records(bindings: dict, records) -> None:

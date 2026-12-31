@@ -527,7 +527,10 @@ class CompleteProductionOrchestrator:
         visual_receipt: dict[str, Any] | None = None
         distribution_receipt: dict[str, Any] | None = None
         debug_source_acceptance: dict[str, Any] | None = None
-        unresolved: list[str] = []
+        from .authoring_omissions import authoring_omission_evidence
+        planning_omissions, planning_gates = authoring_omission_evidence(approved.game_design)
+        unresolved: list[str] = list(planning_gates)
+        module_receipts.extend(planning_omissions)
         module_receipts.extend(collision_receipts)
         project_root = run_named_checkpoint(ledger, 'prepare-project', stage='prepare', input_value={'graph_hash': work_plan.graph_hash, 'existing_input_sha256': approved.existing_input_sha256}, action=lambda: self._prepare_project(approved, run_root=run_root, existing_input=existing_input), encode=lambda value: {'project_root': str(value)}, decode=lambda receipt: Path(str(receipt['project_root'])).resolve(), validate_cached=self._valid_project_root)
         self._write_complete_approval(project_root, approved)
@@ -869,7 +872,7 @@ class CompleteProductionOrchestrator:
                 )
             )
             self._persist_work_evidence(project_root, ledger, work_plan)
-            return CompletePipelineResult(schema_version='mmm/complete-pipeline-result-v3', status='SOURCE_READY', project_root=str(project_root), release_zip=release, jar_path=None, complete_proposal_hash=approved.calculate_hash(), source_validation=source_report, build_report=None, jar_validation=None, module_receipts=tuple(module_receipts), asset_receipt=asset_receipt, blockbench_receipts=tuple(blockbench_receipts), runtime_receipt=None, playtest_receipt=None, visual_receipt=None, distribution_receipt=None, unresolved_gates=tuple(sorted(set(unresolved))), release_ready=False, work_graph_hash=work_plan.graph_hash, work_ledger_path=str(ledger.path), run_resumed=run_resumed, quality_report=quality_report)
+            return CompletePipelineResult(schema_version='mmm/complete-pipeline-result-v3', status='PARTIAL_SOURCE_ONLY' if planning_omissions else 'SOURCE_READY', project_root=str(project_root), release_zip=None if planning_omissions else release, jar_path=None, complete_proposal_hash=approved.calculate_hash(), source_validation=source_report, build_report=None, jar_validation=None, module_receipts=tuple(module_receipts), asset_receipt=asset_receipt, blockbench_receipts=tuple(blockbench_receipts), runtime_receipt=None, playtest_receipt=None, visual_receipt=None, distribution_receipt=None, unresolved_gates=tuple(sorted(set(unresolved))), release_ready=False, work_graph_hash=work_plan.graph_hash, work_ledger_path=str(ledger.path), run_resumed=run_resumed, quality_report=quality_report)
         gradle_cache = production_gradle_cache_dir()
 
         def run_build() -> dict[str, Any]:
@@ -1609,6 +1612,10 @@ class CompleteProductionOrchestrator:
                         'jar-validation.json': jar_validation,
                         'requirement-coverage.json': coverage_receipt,
                         'quality-report.json': quality_report,
+                        **({'authoring-omissions.json': {
+                            'schema_version': 'mmm/authoring-omissions-v1',
+                            'receipts': planning_omissions,
+                        }} if planning_omissions else {}),
                     },
                 ),
             ),

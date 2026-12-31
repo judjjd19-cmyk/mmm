@@ -90,14 +90,28 @@ def test_second_missing_final_is_a_typed_failure_not_a_published_draft(monkeypat
     assert len(payloads) == 2
 
 
-def test_a_nonempty_invalid_final_is_not_promoted_or_regenerated(monkeypatch):
+def test_a_nonempty_invalid_final_is_not_promoted_and_gets_one_host_correction(monkeypatch):
     router, _, payloads = setup_router(monkeypatch, [
         {"content": "{broken", "reasoning_content": '{"value":"not final"}'},
+        {"content": "{still broken", "reasoning_content": '{"value":"still not final"}'},
     ])
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(json.JSONDecodeError) as error:
         router.generate_structured_data("planner", MESSAGES,
                                          data_name="test_page", parameters=SCHEMA)
-    assert len(payloads) == 1
+    assert error.value.repair_attempts == 1
+    assert len(payloads) == 2
+    assert payloads[0]["response_format"] == payloads[1]["response_format"]
+
+
+def test_malformed_final_can_be_reauthored_but_reasoning_is_never_promoted(monkeypatch):
+    router, _, payloads = setup_router(monkeypatch, [
+        {"content": "{broken", "reasoning_content": '{"value":"not final"}'},
+        {"content": '{"value":"corrected"}', "reasoning_content": '{"value":"draft"}'},
+    ])
+    assert router.generate_structured_data("planner", MESSAGES,
+                                           data_name="test_page", parameters=SCHEMA) == {"value":"corrected"}
+    assert len(payloads) == 2
+    assert payloads[0]["response_format"] == payloads[1]["response_format"]
 
 
 def test_valid_final_remains_single_call_even_with_reasoning(monkeypatch):

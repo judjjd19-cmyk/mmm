@@ -29,11 +29,22 @@ def _compact(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+def unresolved_authoring_ref_issues(refs, active_refs, covered_refs=()):
+    """Unresolved authoring concerns are not claims of implementation."""
+    unresolved = set(refs)
+    allowed = {"resources_and_ui.data_resources"} & set(active_refs)
+    return tuple(
+        [f"unresolved.authoring_without_active_data_concern:{ref}" for ref in sorted(unresolved - allowed)]
+        + [f"unresolved.authoring_coverage_conflict:{ref}" for ref in sorted(unresolved & set(covered_refs))]
+    )
+
+
 def typed_plan_support_issues(
     structured_sections: Mapping[str, Any] | None,
     typed_plan_ir: Mapping[str, Any] | None = None,
     *,
     externally_covered_refs=(),
+    unresolved_authoring_refs=(),
     runtime_owners=(),
 ) -> tuple[str, ...]:
     """Return deterministic unsupported-operation diagnostics."""
@@ -109,6 +120,12 @@ def typed_plan_support_issues(
 
     host_bound_coverage = covered | function_covered
     effective_coverage = host_bound_coverage | external_coverage
+    unresolved = set(unresolved_authoring_refs)
+    issues.extend(unresolved_authoring_ref_issues(unresolved, active_refs, effective_coverage))
+    # Only the unsupported-platform gate is excepted. Neither host nor
+    # external coverage, reachable function claims, nor record-level
+    # ownership receives any credit from an authoring omission.
+    unresolved &= {"resources_and_ui.data_resources"} & active_refs
     phantom = sorted(host_bound_coverage - active_refs)
     issues.extend(
         f"host.coverage_without_active_concern:{ref}"
@@ -119,7 +136,7 @@ def typed_plan_support_issues(
         active = active_concern_records(normalized, section)
         for concern, rows in active.items():
             ref = f"{section}.{concern}"
-            if rows and ref not in effective_coverage:
+            if rows and ref not in effective_coverage and ref not in unresolved:
                 issues.append(ref)
 
     for section in (
@@ -261,12 +278,14 @@ def assert_typed_plan_host_support(
     typed_plan_ir: Mapping[str, Any] | None = None,
     *,
     externally_covered_refs=(),
+    unresolved_authoring_refs=(),
     runtime_owners=(),
 ) -> None:
     issues = typed_plan_support_issues(
         structured_sections,
         typed_plan_ir,
         externally_covered_refs=externally_covered_refs,
+        unresolved_authoring_refs=unresolved_authoring_refs,
         runtime_owners=runtime_owners,
     )
     if issues:

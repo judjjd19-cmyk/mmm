@@ -464,6 +464,140 @@ def _planner_output_ceiling(router, response_schema, effective_schema, output_to
     return required_ceiling
 
 
+def _fixed_schema_exact_duplicate_projection(raw, schema):
+    """Remove exact JSON duplicate entries ONLY on explicitly unique arrays.
+
+    No semantic coercion, inferred equality, field repair, or guessed union
+    branch. The caller must still run the original validator on the result.
+    """
+    import hashlib
+
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate object key")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(raw, object_pairs_hook=pairs,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON")))
+    except (TypeError, ValueError):
+        return raw, ()
+    removed = []
+
+    def walk(value, node, path):
+        if not isinstance(node, Mapping):
+            return value
+        # Ambiguous alternatives and reference schemas are left untouched;
+        # no branch-specific cardinality may be guessed.
+        if any(k in node for k in ("$ref", "anyOf", "oneOf", "if")):
+            return value
+        if isinstance(value, dict):
+            properties = node.get("properties", {})
+            return {k: walk(v, properties.get(k, {}), path + (k,))
+                    for k, v in value.items()}
+        if isinstance(value, list):
+            kept = []
+            seen = set()
+            for i, item in enumerate(value):
+                # Compare the original exact JSON typed structure before
+                # any nested duplicate projection can alter equality.
+                key = json.dumps(item, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"), allow_nan=False)
+                if node.get("uniqueItems") is True and key in seen:
+                    removed.append({"path": list(path), "index": i,
+                                    "sha256": hashlib.sha256(key.encode()).hexdigest()})
+                    continue
+                seen.add(key)
+                kept.append(walk(item, node.get("items", {}), path + (len(kept),)))
+            return kept
+        return value
+
+    result = walk(value, schema, ())
+    if not removed:
+        return raw, ()
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False), tuple(removed)
+
+
+def recover_host_schema_value(generate, decode, messages, response_schema):
+    """One correction for host-validated, side-effect-free schema data.
+
+    Callers own exact transport and original semantic validation. Journal
+    replay and source/tool actions must not enter this recovery boundary.
+    """
+    from jsonschema import Draft202012Validator
+    from .structured_output import StructuredOutputValidationError
+    from jsonschema.exceptions import ValidationError
+
+    def attempt(current_messages):
+        try:
+            raw = generate(current_messages)
+        except StructuredOutputValidationError as exc:
+            return None, None, exc, exc.output
+        # Only this host-owned decode/semantic callback is eligible for
+        # bounded correction. Configuration, tool, or network failures
+        # are never converted into semantic retry requests.
+        try:
+            return raw, decode(raw), None, raw
+        except (StructuredOutputValidationError, ValidationError, ValueError) as exc:
+            return None, None, exc, raw
+
+    raw, value, error, invalid_raw = attempt(messages)
+    if error is None:
+        return raw, value
+    first_error = error
+    _, prior_duplicates = _fixed_schema_exact_duplicate_projection(invalid_raw, response_schema)
+    if prior_duplicates:
+        diagnostic = "Host validation found duplicate entries in an explicitly unique array. Return every distinct required entry exactly once, preserving coverage and quantities."
+    elif isinstance(error, (StructuredOutputValidationError, ValidationError, json.JSONDecodeError)):
+        diagnostic = "Host validation rejected the response against its original JSON contract. Correct the shape, values, cardinality and required fields."
+    else:
+        diagnostic = "Host semantic validation rejected the response. Correct the source ownership, evidence, coverage and relationships without inventing facts."
+    # Identify original host schema keywords/paths, never echo the
+    # generated invalid values as instructions. Bound diagnostic size
+    # independently from the source and response token budget.
+    try:
+        invalid_value = json.loads(invalid_raw)
+        diagnostics = []
+        for issue in Draft202012Validator(response_schema).iter_errors(invalid_value):
+            record = {"keyword": str(issue.validator),
+                      "schema_path": list(issue.absolute_schema_path)}
+            if record not in diagnostics:
+                diagnostics.append(record)
+            if len(diagnostics) >= 8:
+                break
+        if diagnostics:
+            diagnostic += " Host schema violations: " + json.dumps(diagnostics, ensure_ascii=False, separators=(",", ":"))[:1024]
+    except (TypeError, ValueError):
+        pass
+    # The diagnostic is host-authored, not copied from untrusted output.
+    corrected_messages = (*messages, {"role": "user", "content":
+        diagnostic + " Re-answer the original request using the unchanged schema and original source authority. Do not omit distinct obligations."})
+    raw, value, error, invalid_raw = attempt(corrected_messages)
+    if error is None:
+        return raw, value
+    if prior_duplicates and isinstance(error, (StructuredOutputValidationError, ValidationError)):
+        projected, duplicates = _fixed_schema_exact_duplicate_projection(invalid_raw, response_schema)
+        if duplicates:
+            # Never publish until ALL original shape and semantic
+            # invariants accept the canonical result. Invalid survivors,
+            # conflicting values, or lost minimum cardinality fail closed.
+            try:
+                accepted = decode(projected)
+            except (StructuredOutputValidationError, ValidationError, ValueError) as exc:
+                exc.repair_attempts = 1
+                raise
+            print("FIXED_PLANNER_EXACT_DUPLICATES_REMOVED: " + json.dumps(duplicates, ensure_ascii=False), flush=True)
+            return projected, accepted
+    # Only errors captured from the host decoder/semantic validator, or
+    # ModelRouter's typed validation of generated data, reach this point.
+    # Transport, cancellation and schema/config failures are not marked.
+    error.repair_attempts = 1
+    raise error from first_error
+
+
 def generate_fixed_planner_value(
     router: Any,
     messages: Sequence[Mapping[str, Any]],
@@ -523,17 +657,15 @@ def generate_fixed_planner_value(
         return value
 
     def infer(delegate):
-        raw = _structured_text_generator(delegate)(
-            role,
-            messages,
-            media_paths=(),
-            response_format=_JSON_FIXTURE_FORMAT,
-            response_schema=effective_schema,
-            enable_tools=False,
-            output_token_ceiling=required_ceiling,
-            force_non_thinking=force_non_thinking,
-        )
-        return raw, decode(raw)
+        def generate(current_messages):
+            return _structured_text_generator(delegate)(
+                role, current_messages, media_paths=(),
+                response_format=_JSON_FIXTURE_FORMAT,
+                response_schema=effective_schema, enable_tools=False,
+                output_token_ceiling=required_ceiling,
+                force_non_thinking=force_non_thinking,
+            )
+        return recover_host_schema_value(generate, decode, messages, response_schema)
 
     from .construction_journal import JournaledConstructionRouter
     if isinstance(router, JournaledConstructionRouter):

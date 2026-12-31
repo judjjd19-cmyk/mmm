@@ -393,7 +393,15 @@ class ModelRouter:
         from .model_context_budget import fit_messages_to_context
         from .qwen_family_capabilities import qwen_family_name
 
-        assert_atomic_model_schema(parameters, surface=f"structured data {data_name}")
+        from jsonschema import Draft202012Validator
+        from .model_output_atomicity_contract import effective_model_transport_schema
+        Draft202012Validator.check_schema(parameters)
+        # Ordinary host pages may carry logical invariants (uniqueItems,
+        # cross-field constraints) that the decoder cannot implement. Keep
+        # those on the original host schema, as fixed planner pages do.
+        transport_schema = (parameters if java_source_frame is not None
+                            else effective_model_transport_schema(parameters))
+        assert_atomic_model_schema(transport_schema, surface=f"structured data {data_name}")
         config, adapter = self._generation_adapter(role)
         qwen4 = qwen_family_name(config) == "qwen4"
         schema = dict(parameters)
@@ -437,7 +445,7 @@ class ModelRouter:
         # Transformers generators do not install a schema sampler. Their full
         # textual schema remains necessary; only native schema transports can
         # keep lexical productions outside the model's prompt.
-        prompt_schema = _structured_schema_outline(schema) if native_schema else schema
+        prompt_schema = _structured_schema_outline(transport_schema) if native_schema else schema
         schema_hint = (
             'Lexical patterns are enforced by the decoder. Schema outline: '
             if native_schema else 'Response schema: '
@@ -465,7 +473,7 @@ class ModelRouter:
         request = GenerationRequest(
             messages=request_messages,
             response_format="json",
-            response_schema=schema,
+            response_schema=transport_schema,
             tools=(),
             metadata={
                 "role": role,
@@ -479,14 +487,53 @@ class ModelRouter:
                 **source_metadata,
             },
         )
-        with self._generation_scope(config):
-            raw = adapter.generate(request)
-        # Parse the exact returned data. Do not extract/reconstruct JSON from
-        # prose or a partial function call, and do not ask the model to repair it.
-        value = json.loads(raw)
-        if not isinstance(value, Mapping):
-            raise ModelConfigurationError("STRUCTURED_DATA_OBJECT_REQUIRED")
-        return dict(_validate_native_arguments(value, schema))
+        def decode(raw):
+            # Parse exactly one returned JSON value; never extract an object
+            # from prose, repair JSON syntax locally, or accept partial data.
+            value = json.loads(raw)
+            if not isinstance(value, Mapping):
+                raise ModelConfigurationError("STRUCTURED_DATA_OBJECT_REQUIRED")
+            return dict(_validate_native_arguments(value, schema))
+
+        if java_source_frame is not None:
+            # Java source has its own dedicated correction owner. Never
+            # layer generic planner retries on top of source authoring.
+            with self._generation_scope(config):
+                return decode(adapter.generate(request))
+
+        from dataclasses import replace
+        from .fixed_template_generation import recover_host_schema_value
+        from .structured_output import StructuredOutputValidationError
+
+        def exact_json_object(raw):
+            def pairs(items):
+                result = {}
+                for key, value in items:
+                    if key in result:
+                        raise json.JSONDecodeError("duplicate JSON object key", raw, 0)
+                    result[key] = value
+                return result
+            def invalid_constant(_):
+                raise json.JSONDecodeError("nonfinite JSON", raw, 0)
+            value = json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid_constant)
+            if not isinstance(value, Mapping):
+                raise StructuredOutputValidationError(output=raw, errors=("$: JSON object required",))
+            return value
+
+        def decode_host_page(raw):
+            return dict(_validate_native_arguments(exact_json_object(raw), schema))
+
+        def generate(current_messages):
+            # Use the already fitted original request exactly, append the
+            # bounded correction only. Do not fit the original source again
+            # and risk losing it. The native adapter performs fresh live
+            # context accounting for this exact request and rejects overflow.
+            with self._generation_scope(config):
+                return adapter.generate(replace(request, messages=tuple(current_messages)))
+
+        _, accepted = recover_host_schema_value(generate, decode_host_page,
+                                                 request.messages, schema)
+        return accepted
 
     def generate_tool_decision(
         self,

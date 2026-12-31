@@ -19,7 +19,7 @@ from .source_operation_graph import digest
 from .spec_identity import canonical_spec_id
 from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
-VERSION = "recipe-source-contract-v3"
+VERSION = "recipe-source-contract-v4"
 
 
 class TransferContractRejected(ValueError):
@@ -180,7 +180,7 @@ def _source_cardinals(text):
             yield n
 
 
-def _unit_schema(texts):
+def _unit_schema(texts, source=None):
     extent = max((len(t) for t in texts.values()), default=1)
     # A unit has disjoint input/result witnesses; every word-boundary source
     # occurrence is finite. A whole source's maximum is only an optional
@@ -213,6 +213,11 @@ def _unit_schema(texts):
             "inputs": bounded(input_, input_max),
         }
     )
+    axes = _axis_candidates(source) if source is not None else {}
+    if axes:
+        # Optional parameterization retains the old literal topology. No new
+        # authority is acquired by selecting a catalogue-derived case.
+        unit["properties"]["axis_ref"] = {"type": "string", "enum": sorted(axes)}
     return _record({"units": bounded(unit, total)})
 
 
@@ -376,6 +381,212 @@ def _validate_units(texts, units, source=None):
             consumed.append((a, b))
 
 
+
+def _axis_candidates(source):
+    """Exact typed source guard paths; never infer a state axis from item IDs.
+
+    A single positive equality between an authoritative state and an input
+    context is supported. The full source transition remains authoritative.
+    Disjunctions, negation, compound independently varying axes, or multiple
+    nonidentical guards cannot be compiled by this narrow instantiator.
+    """
+    found = {}
+    for i, record in _owned_execution_records(source, source["exact_source_record"]["source_requirement_id"]):
+        guard = record.get("guard")
+        def visit(node, path):
+            if not isinstance(node, dict):
+                return
+            if node.get("kind") == "and":
+                for j, term in enumerate(node.get("terms", [])):
+                    visit(term, f"{path}.terms[{j}]")
+            elif node.get("kind") == "compare" and node.get("op") == "==":
+                left, right = node.get("left"), node.get("right")
+                if not isinstance(left, dict) or not isinstance(right, dict):
+                    return
+                if {left.get("kind"), right.get("kind")} != {"state_ref", "context_ref"}:
+                    return
+                state, context, side = (left, right, "left") if left["kind"] == "state_ref" else (right, left, "right")
+                if not all(isinstance(x.get("name"), str) and x["name"].strip() for x in (state, context)):
+                    return
+                found[path + "." + side + ".name"] = {"state": state["name"], "context": context["name"],
+                                                        "guard": deepcopy(guard), "record": deepcopy(record)}
+        visit(guard, f"execution[{i}].record.guard")
+    if len(found) != 1:
+        return {}
+    # When the source itself provides a typed finite state declaration, its
+    # exact values supersede the weaker material-role value candidates.
+    from .structured_state_runtime import finite_state_values
+    axis = next(iter(found.values()))
+    declared = {
+        tuple(finite_state_values(record))
+        for _, record in _owned_transfer_source_records(source)
+        if isinstance(record, dict) and record.get("name") == axis["state"]
+    }
+    declared.discard(())
+    if len(declared) > 1:
+        return {}
+    axis["declared_values"] = list(next(iter(declared))) if declared else []
+    return found
+
+
+def _case_catalogue(source):
+    """Catalogue is identity evidence only; exact source owns action authority."""
+    owner = source["exact_source_record"]["source_requirement_id"]
+    owned = [r for _, r in _owned_execution_records(source, owner)]
+    rows = {}
+    for target in source.get("materialized_item_targets", []):
+        name = target.get("id")
+        if not isinstance(name, str) or name in rows:
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_IDENTITY_AMBIGUOUS")
+        if not isinstance(target.get("role"), str) or not target["role"].strip():
+            continue
+        direct = owner in target.get("requirement_refs", [])
+        linked = False
+        for clause in target.get("source_clauses", []):
+            if not isinstance(clause, str) or not clause.startswith("Implement gameplay obligation "):
+                continue
+            _, sep, value = clause.partition(": ")
+            if not sep:
+                continue
+            try:
+                witness = json.loads(value)
+            except (ValueError, TypeError):
+                continue
+            # Match complete original same-owner record, never a similar text
+            # clause or a bare provenance ID.
+            if isinstance(witness, dict) and witness in owned:
+                linked = True
+                break
+        if direct or linked:
+            rows[name] = {**target, "_direct": direct, "_linked": linked}
+    return rows
+
+
+def _case_value_tokens(role):
+    # Closed literal tokens; only the independently reviewed axis values are
+    # admitted. Preserve exact spelling for the eventual typed guard; do
+    # not silently lower-case a state enum. Evidence comparison may ignore
+    # capitalization of natural-language role labels.
+    return sorted(set(re.findall(r"[^\W_]+(?:[_-][^\W_]+)*|[^\W_]+", role, re.UNICODE)))
+
+
+def _role_has_value(role, value):
+    return value.casefold() in {token.casefold() for token in _case_value_tokens(role)}
+
+
+def _case_schema(source, units):
+    catalogue = _case_catalogue(source)
+    outputs = {key: row for key, row in sorted(catalogue.items()) if row["_direct"]}
+    if not outputs:
+        raise TransferContractRejected("SOURCE_TRANSFER_CASE_DOMAIN_UNAVAILABLE")
+    fields = {}
+    for i, unit in enumerate(units):
+        if "axis_ref" not in unit:
+            continue
+        result_fields = {}
+        axis = _axis_candidates(source).get(unit["axis_ref"])
+        if axis is None:
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_AXIS_DRIFT")
+        for name, row in outputs.items():
+            values = (sorted(v for v in axis["declared_values"] if _role_has_value(row["role"], v))
+                      if axis["declared_values"] else _case_value_tokens(row["role"]))
+            if not values:
+                # Candidate remains explicitly in the manifest as inapplicable
+                # unless an exact source-backed value can be established.
+                result_fields[name] = {"type": "array", "items": {"type": "string"},
+                                       "minItems": 0, "maxItems": 0}
+                continue
+            inputs = sorted(k for k, item in catalogue.items() if item["_direct"] or (
+                item["_linked"] and set(item.get("requirement_refs", [])) & set(row.get("requirement_refs", []))))
+            case = _record({"value": {"type": "string", "enum": values},
+                            "inputs": _record({key: {"type": "string", "enum": inputs} for key in _inputs(unit)})})
+            result_fields[name] = token_budgeted_array(case, min_items=0, source_max_items=len(values)) | {"uniqueItems": True}
+        fields[f"u{i}"] = _record(result_fields)
+    return _record(fields)
+
+
+def _case_domain_schema(source, units):
+    """Independent admissible domain manifest, no proposed port mappings."""
+    case_schema = _case_schema(source, units)
+    return _record({
+        key: _record({
+            target: (token_budgeted_array(
+                entry["items"]["properties"]["value"], min_items=0,
+                source_max_items=entry["maxItems"]
+            ) | {"uniqueItems": True}) if entry["maxItems"] else entry
+            for target, entry in field["properties"].items()
+        })
+        for key, field in case_schema["properties"].items()
+    })
+
+
+def _expand_cases(source, units, cases, domain=None):
+    if not any("axis_ref" in unit for unit in units):
+        if cases or domain:
+            raise TransferContractRejected("SOURCE_TRANSFER_UNEXPECTED_CASES")
+        return units
+    schema = _case_schema(source, units)
+    try:
+        Draft202012Validator(schema).validate(cases)
+        Draft202012Validator(_case_domain_schema(source, units)).validate(domain)
+    except ValidationError as error:
+        raise TransferContractRejected("SOURCE_TRANSFER_CASE_SCHEMA_REJECTED: " + error.message) from error
+    for template, targets in domain.items():
+        for result, values in targets.items():
+            actual = [case["value"] for case in cases[template][result]]
+            if sorted(actual) != sorted(values):
+                raise TransferContractRejected("SOURCE_TRANSFER_CASE_DOMAIN_COVERAGE_DRIFT")
+    catalogue, axes = _case_catalogue(source), _axis_candidates(source)
+    expanded = []
+    for i, unit in enumerate(units):
+        if "axis_ref" not in unit:
+            expanded.append(unit)
+            continue
+        if unit["axis_ref"] not in axes:
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_AXIS_DRIFT")
+        axis = axes[unit["axis_ref"]]
+        # The exact state name must be present in the transfer clause. A guard
+        # of another source action cannot be borrowed just because owner matches.
+        if not _occurrences(unit["clause"], axis["state"]):
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_AXIS_OUTSIDE_WITNESS")
+        seen = set()
+        before = len(expanded)
+        for result, items in sorted(cases[f"u{i}"].items()):
+            for item in items:
+                value = item["value"]
+                if value.casefold() in seen:
+                    raise TransferContractRejected("SOURCE_TRANSFER_CASE_DUPLICATE_VALUE")
+                seen.add(value.casefold())
+                # A state value must be distinguishable within this finite
+                # source-linked result family, not just a shared generic noun.
+                if any(other != result and _role_has_value(row["role"], value)
+                       for other, row in catalogue.items() if row["_direct"]):
+                    raise TransferContractRejected("SOURCE_TRANSFER_CASE_VALUE_AMBIGUOUS")
+                for key, material in item["inputs"].items():
+                    target = catalogue[material]
+                    known = _known_port(_inputs(unit)[key], source)
+                    if known is not None and known != material:
+                        raise TransferContractRejected("SOURCE_TRANSFER_CASE_KNOWN_PORT_DRIFT")
+                    # Generic input must share actual axis value evidence. An
+                    # exact explicitly named invariant input need not vary.
+                    if known != material and not _role_has_value(target["role"], value):
+                        raise TransferContractRejected("SOURCE_TRANSFER_CASE_VALUE_PORT_DRIFT")
+                known_result = _known_port(unit["result_quote"], source)
+                if known_result is not None and known_result != result:
+                    raise TransferContractRejected("SOURCE_TRANSFER_CASE_KNOWN_PORT_DRIFT")
+                expanded.append({**unit, "_case": {"result": result, "inputs": item["inputs"],
+                                  "value": value, "state": axis["state"], "context": axis["context"],
+                                  "source_guard": axis["guard"]}})
+        if len(expanded) == before:
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_DOMAIN_UNRESOLVED")
+        if axis["declared_values"]:
+            # This narrow compiler supports total families over an explicit
+            # source enum. An unmaterialized state or a partial family must
+            # be represented by different source evidence, not dropped.
+            if seen != {v.casefold() for v in axis["declared_values"]}:
+                raise TransferContractRejected("SOURCE_TRANSFER_CASE_DECLARED_DOMAIN_INCOMPLETE")
+    return expanded
+
 def _known_port(quote, source):
     # Exact vanilla IDs and exact spelling of a declared same-owner item are
     # stable identities. Do not derive a registry ID from a semantic category.
@@ -410,11 +621,12 @@ def _binding_schema(source, units, runtime_only):
     generic = _item_ref(source)
     fields = {}
     for index, unit in enumerate(units):
+        case = unit.get("_case")
         fields["u" + str(index)] = _record(
             {
                 "execution_owner": (
                     {"const": "runtime_action"}
-                    if runtime_only
+                    if runtime_only or case
                     else {
                         "type": "string",
                         "enum": ["runtime_action", "vanilla_recipe"],
@@ -426,11 +638,11 @@ def _binding_schema(source, units, runtime_only):
                 },
                 "inputs": _record(
                     {
-                        key: _port_schema(quote, source, generic)
+                        key: ({"const": case["inputs"][key]} if case else _port_schema(quote, source, generic))
                         for key, quote in _inputs(unit).items()
                     }
                 ),
-                "result": _port_schema(unit["result_quote"], source, generic),
+                "result": {"const": case["result"]} if case else _port_schema(unit["result_quote"], source, generic),
                 "runtime_details": token_budgeted_text({"type": "string"}),
             }
         )
@@ -502,6 +714,18 @@ def _project_unit(unit, binding, occupied):
         binding["kind"],
         binding["runtime_details"],
     )
+    case = unit.get("_case")
+    if case:
+        if owner != "runtime_action" or binding["result"] != case["result"] or binding["inputs"] != case["inputs"]:
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_FIXED_BINDING_DRIFT")
+        # Canonical condition metadata survives the existing five-key ABI.
+        # Execution authority and any other original guard terms remain in
+        # the real source contract; this does not assert compiled execution.
+        details = json.dumps({"parameter_condition": {"kind": "and", "terms": [
+            deepcopy(case["source_guard"]),
+            {"kind": "compare", "op": "==", "left": {"kind": "state_ref", "name": case["state"]},
+             "right": {"kind": "literal", "value": case["value"]}},
+        ]}, "details": details}, ensure_ascii=False, sort_keys=True)
     count = sum(item["quantity"] for item in unit["inputs"])
     if owner == "vanilla_recipe" and (
         details or count > (1 if kind == "smelting_recipe" else 9)
@@ -586,11 +810,15 @@ def _infer(generate, router, schema, context, instruction, description):
 
 
 def _author_contract(generate, router, source, texts, runtime_only, occupied, rejection):
-    units = _infer(generate, router, _unit_schema(texts), {
-        "source": source, "source_texts": texts,
+    axes = _axis_candidates(source)
+    units = _infer(generate, router, _unit_schema(texts, source), {
+        "source": source, "source_texts": texts, "parameter_axes": axes,
         "prior_rejection": rejection,
     }, "Partition the exact resource into its complete set of independent physical inventory "
-       "conversions before selecting any registry item. Each unit is one executable mapping "
+       "conversion templates before selecting any registry item. A generic source clause that "
+       "defines a family is authored ONCE, with axis_ref selected from parameter_axes if its "
+       "exact typed source state determines the concrete cases. Do not copy the template for "
+       "each case; a separate stage will expand concrete cases. A literal unit is one executable mapping "
        "to one physical result, not the registry/service that resolves it. Preserve separate "
        "alternatives. Each input has an exact material quote, zero-based ordinal among its literal occurrences in the clause, and integer quantity grounded by the immediately attached source cardinal (bare item only one, never guess). Never repeat the same occurrence to express a count. Copy "
        "a unique minimal exact clause from one source_ref, and copy its exact result and "
@@ -601,6 +829,27 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
        "this resource authority over a different action. Do not invent absent material facts.",
        "Partition source-owned transfer units")["units"]
     _validate_units(texts, units, source)
+    cases, domain = {}, {}
+    if any("axis_ref" in unit for unit in units):
+        domain = _infer(generate, router, _case_domain_schema(source, units), {
+            "source": source, "templates": units, "parameter_axes": axes, "prior_rejection": rejection,
+        }, "Determine the complete applicable finite source axis value domain for each candidate "
+           "result independently, before choosing any input mapping. Use literal concrete value "
+           "evidence and exact source authority. Empty means not an applicable result; reject "
+           "unsupported state values and never assume a generic shared role word is a state value. "
+           "Do not invent a domain from a target ID. Include every source-defined applicable case, "
+           "including multiple distinct conditions for one result when supported.", "Determine source transfer case domain")
+        cases = _infer(generate, router, _case_schema(source, units), {
+            "source": source, "templates": units, "parameter_axes": axes, "prior_rejection": rejection,
+        }, "Instantiate each generic transfer using concrete existing declared inventory IDs. "
+           "For every candidate result key return every applicable source-defined axis value "
+           "with its exact matching consumed item IDs, or an empty array only if not an "
+           "applicable result. A value is a literal word in the result's role and every varying "
+           "material role, not a generic category name. The owned typed guard defines the axis; "
+           "identity evidence never authorizes another action. Do not invent missing variants "
+           "or source values. Include all actual cases without duplicates.", "Instantiate exact source transfer cases")
+    templates = units
+    units = _expand_cases(source, templates, cases, domain)
     bindings = _infer(generate, router, _binding_schema(source, units, runtime_only), {
         "source": source, "units": {"u" + str(i): {**u, "input_ports": _inputs(u)}
                                       for i, u in enumerate(units)},
@@ -613,15 +862,18 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
        "only independently executable ordinary native recipes may use vanilla_recipe with empty details.",
        "Bind fixed source transfer ports")
     rows = _project_rows(units, bindings, occupied)
-    review = _infer(generate, router, _review_schema(units), {"source": source, "units": units, "rows": rows},
+    review = _infer(generate, router, _review_schema(units), {"source": source, "templates": templates, "domain": domain, "cases": cases, "units": units, "rows": rows},
         "Independently verify all source-defined conversions, including missing alternatives. "
         "Check that each unit is exactly one real inventory conversion and each bound input, "
         "multiplicity, output, execution owner and runtime metadata matches its exact source. "
-        "A proposed row or registered item is not its own evidence. Reject conflated alternatives, "
+        "Independently classify every candidate result, including those with empty case arrays, "
+        "and reject if any actual source-defined axis value, identity, or condition is omitted, "
+        "unsupported, or ambiguous. Check concrete case value means the source state, not just "
+        "a matching word. A proposed row or registered item is not its own evidence. Reject conflated alternatives, "
         "wrong physical roles, incomplete source coverage and lost conditions. Use complete and "
         "exact only for an entirely faithful collection.", "Admit source-bound material collection")
     _require_review(review)
-    return {"units": units, "bindings": bindings, "review": review}
+    return {"units": templates, "domain": domain, "cases": cases, "bindings": bindings, "review": review}
 
 
 def _replay(source, texts, runtime_only, occupied, receipt):
@@ -631,8 +883,9 @@ def _replay(source, texts, runtime_only, occupied, receipt):
     if receipt["sha256"] != digest([VERSION, source, runtime_only, sorted(occupied), contract]):
         raise TransferContractRejected("SOURCE_TRANSFER_RECEIPT_DRIFT")
     units = contract["units"]
-    Draft202012Validator(_unit_schema(texts)).validate({"units": units})
+    Draft202012Validator(_unit_schema(texts, source)).validate({"units": units})
     _validate_units(texts, units, source)
+    units = _expand_cases(source, units, contract["cases"], contract["domain"])
     Draft202012Validator(_binding_schema(source, units, runtime_only)).validate(contract["bindings"])
     Draft202012Validator(_review_schema(units)).validate(contract["review"])
     _require_review(contract["review"])

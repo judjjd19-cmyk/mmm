@@ -284,6 +284,154 @@ def _typed_resource_definition_kind(
     return None if answer["kind"] == "none" else str(answer["kind"])
 
 
+def _materialize_one_resource_definition(
+    index, row, entities, host_constraints, requirements, *,
+    router, progress, checkpoint, runtime_conversions,
+):
+    """Build a single source-owned row; no sibling resource authoring here."""
+    created: list[str] = []
+    execution_behaviors = [
+        behavior for behavior in host_constraints.get("resource_execution_behaviors", ())
+        if isinstance(behavior, Mapping)
+        and behavior.get("requirement_id") == row.get("source_requirement_id")
+    ]
+    # A data file and its declared registry share a source feature.
+    # The registry's concrete definitions are authoritative identity
+    # evidence, not a second independently invented set of recipes.
+    registry_records = [
+        deepcopy(record) for record in host_constraints.get("registries", ())
+        if isinstance(record, Mapping)
+        and record.get("source_requirement_id") == row.get("source_requirement_id")
+    ]
+    kind = _typed_resource_definition_kind(
+        row, requirements, entities,
+        router=router, progress=progress, checkpoint=checkpoint,
+        execution_behaviors=execution_behaviors,
+    )
+    # A worksheet's resource label is not permission to publish a native
+    # conversion. Explicit and inferred recipes use the same source-owned
+    # ingredient/result and execution-owner producer.
+    if kind in {"recipe_collection", "recipe_components", "crafting_recipe", "smelting_recipe", "runtime_conversion"}:
+        source_id = row.get("source_requirement_id")
+        if (not isinstance(source_id, str)
+                or source_id not in requirements or router is None):
+            return tuple(created)
+        from .source_recipe_collection import materialize_recipe_collection
+
+        explicit_kind = resource_definition_kind_for_data_resource(str(row.get("kind") or ""))
+        # A generic data registry has no independent native execution
+        # authority when its source owns live runtime reads or writes.
+        # Preserve the mapping for the real action rather than publishing
+        # a second unguarded crafting/furnace mechanism.
+        runtime_owned = explicit_kind is None and any(
+            behavior.get("runtime_state_reads") or behavior.get("runtime_state_writes")
+            or (behavior.get("source_section") == "state_model"
+                and behavior.get("source_concern") in {"transitions", "updates"}
+                and (behavior.get("record", {}).get("guard")
+                     or behavior.get("record", {}).get("mutation")))
+            or (behavior.get("source_section") == "resources_and_ui"
+                and behavior.get("source_concern") == "interactions"
+                and behavior.get("record", {}).get("server_action"))
+            for behavior in execution_behaviors)
+        for recipe in materialize_recipe_collection(
+                row, requirements[source_id], entities,
+                source_record_index=index, router=router,
+                owns_record=not runtime_owned and kind not in {"recipe_components", "runtime_conversion"},
+                progress=progress, checkpoint=checkpoint,
+                runtime_conversions=runtime_conversions,
+                runtime_only=runtime_owned or kind == "runtime_conversion",
+                execution_behaviors=execution_behaviors,
+                registry_records=registry_records,
+                require_resource_authority=explicit_kind is None,
+                required_recipe=resource_definition_kind_for_data_resource(
+                    str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
+            entity_id = recipe["entity_id"]
+            if entity_id in entities:
+                raise SlotFillError(
+                    "CONTENT_RECIPE_COLLECTION_ID_COLLISION: " + entity_id)
+            entities[entity_id] = recipe
+            created.append(entity_id)
+        return tuple(created)
+    if kind is None or not _resource_definition_has_targets(kind, entities):
+        return tuple(created)
+    source_id = row.get("source_requirement_id")
+    if source_id and source_id not in requirements:
+        return tuple(created)
+    requirement_refs = [source_id] if source_id else list(requirements)
+    source_clauses = [requirements[ref] for ref in requirement_refs]
+
+    encoded = json.dumps(
+        {
+            "index": index,
+            "record": dict(row),
+            "kind": kind,
+            "requirement_refs": requirement_refs,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = sha256(encoded.encode("utf-8")).hexdigest()[:12]
+    role = str(row.get("purpose") or f"{kind} resource").strip()
+    if not role:
+        role = f"{kind} resource"
+    # Persist the exact canonical worksheet row identity. A role text
+    # alone cannot distinguish two otherwise identical resources or prove
+    # that a renamed recipe still satisfies the original obligation.
+    source_record_sha256 = sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
+    stem = _sanitize_stem(str(row.get("owner") or role or kind))
+    entity_id = canonical_spec_id(f"{stem}_{kind}_{digest}")
+
+    prior = entities.get(entity_id)
+    if prior is None:
+        entities[entity_id] = {
+            "entity_id": entity_id,
+            "kind": kind,
+            "role": role,
+            "requirement_refs": list(requirement_refs),
+            "source_clauses": list(source_clauses),
+            "implementation_obligations": [role],
+            "host_derived_resource_definition": True,
+            "source_resource_record_index": index,
+            "source_resource_record_sha256": source_record_sha256,
+            **({
+                "typed_resource_selection_v1": kind,
+            } if resource_definition_kind_for_data_resource(
+                row.get("kind", ""),
+            ) is None else {}),
+        }
+        created.append(entity_id)
+        return tuple(created)
+
+    if prior.get("kind") != kind:
+        raise SlotFillError(
+            f"CONTENT_RESOURCE_ID_CONFLICT: {entity_id}: "
+            f"{prior.get('kind')} != {kind}"
+        )
+    prior_digest = prior.get("source_resource_record_sha256")
+    prior_index = prior.get("source_resource_record_index")
+    if prior_digest not in (None, source_record_sha256) or prior_index not in (
+        None, index
+    ):
+        raise SlotFillError(
+            f"CONTENT_RESOURCE_SOURCE_IDENTITY_CONFLICT: {entity_id}"
+        )
+    # Upgrade older equivalent candidate graphs only after the canonical
+    # source and deterministic entity ID agree.
+    prior["source_resource_record_index"] = index
+    prior["source_resource_record_sha256"] = source_record_sha256
+    for requirement_id in requirement_refs:
+        if requirement_id not in prior["requirement_refs"]:
+            prior["requirement_refs"].append(requirement_id)
+    for statement in source_clauses:
+        if statement not in prior["source_clauses"]:
+            prior["source_clauses"].append(statement)
+    if role not in prior["implementation_obligations"]:
+        prior["implementation_obligations"].append(role)
+
+    return tuple(created)
+
+
 def _materialize_authored_resource_definitions(
     entities: dict[str, dict],
     host_constraints: Mapping[str, object],
@@ -293,6 +441,7 @@ def _materialize_authored_resource_definitions(
     progress: Mapping[str, object] | None = None,
     checkpoint=None,
     runtime_conversions=None,
+    omissions=None,
 ) -> tuple[str, ...]:
     """Derive resource-definition nodes only after primary content exists.
 
@@ -321,144 +470,42 @@ def _materialize_authored_resource_definitions(
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping):
             continue
-        execution_behaviors = [
-            behavior for behavior in host_constraints.get("resource_execution_behaviors", ())
-            if isinstance(behavior, Mapping)
-            and behavior.get("requirement_id") == row.get("source_requirement_id")
-        ]
-        # A data file and its declared registry share a source feature.
-        # The registry's concrete definitions are authoritative identity
-        # evidence, not a second independently invented set of recipes.
-        registry_records = [
-            deepcopy(record) for record in host_constraints.get("registries", ())
-            if isinstance(record, Mapping)
-            and record.get("source_requirement_id") == row.get("source_requirement_id")
-        ]
-        kind = _typed_resource_definition_kind(
-            row, requirements, entities,
-            router=router, progress=progress, checkpoint=checkpoint,
-            execution_behaviors=execution_behaviors,
+        if omissions is None:
+            created.extend(_materialize_one_resource_definition(
+                index, row, entities, host_constraints, requirements,
+                router=router, progress=progress, checkpoint=checkpoint,
+                runtime_conversions=runtime_conversions,
+            ))
+            continue
+
+        # A producer owns one independent resource row. Stage its mutations,
+        # publish only a completed result, and keep valid sibling records and
+        # previously validated checkpoint pages if this row cannot be repaired.
+        from .authoring_omissions import (
+            recoverable_independent_authoring_error, note_authoring_omission,
         )
-        # A worksheet's resource label is not permission to publish a native
-        # conversion. Explicit and inferred recipes use the same source-owned
-        # ingredient/result and execution-owner producer.
-        if kind in {"recipe_collection", "recipe_components", "crafting_recipe", "smelting_recipe", "runtime_conversion"}:
-            source_id = row.get("source_requirement_id")
-            if (not isinstance(source_id, str)
-                    or source_id not in requirements or router is None):
-                continue
-            from .source_recipe_collection import materialize_recipe_collection
-
-            explicit_kind = resource_definition_kind_for_data_resource(str(row.get("kind") or ""))
-            # A generic data registry has no independent native execution
-            # authority when its source owns live runtime reads or writes.
-            # Preserve the mapping for the real action rather than publishing
-            # a second unguarded crafting/furnace mechanism.
-            runtime_owned = explicit_kind is None and any(
-                behavior.get("runtime_state_reads") or behavior.get("runtime_state_writes")
-                or (behavior.get("source_section") == "state_model"
-                    and behavior.get("source_concern") in {"transitions", "updates"}
-                    and (behavior.get("record", {}).get("guard")
-                         or behavior.get("record", {}).get("mutation")))
-                or (behavior.get("source_section") == "resources_and_ui"
-                    and behavior.get("source_concern") == "interactions"
-                    and behavior.get("record", {}).get("server_action"))
-                for behavior in execution_behaviors)
-            for recipe in materialize_recipe_collection(
-                    row, requirements[source_id], entities,
-                    source_record_index=index, router=router,
-                    owns_record=not runtime_owned and kind not in {"recipe_components", "runtime_conversion"},
-                    progress=progress, checkpoint=checkpoint,
-                    runtime_conversions=runtime_conversions,
-                    runtime_only=runtime_owned or kind == "runtime_conversion",
-                    execution_behaviors=execution_behaviors,
-                    registry_records=registry_records,
-                    require_resource_authority=explicit_kind is None,
-                    required_recipe=resource_definition_kind_for_data_resource(
-                        str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
-                entity_id = recipe["entity_id"]
-                if entity_id in entities:
-                    raise SlotFillError(
-                        "CONTENT_RECIPE_COLLECTION_ID_COLLISION: " + entity_id)
-                entities[entity_id] = recipe
-                created.append(entity_id)
-            continue
-        if kind is None or not _resource_definition_has_targets(kind, entities):
-            continue
-        source_id = row.get("source_requirement_id")
-        if source_id and source_id not in requirements:
-            continue
-        requirement_refs = [source_id] if source_id else list(requirements)
-        source_clauses = [requirements[ref] for ref in requirement_refs]
-
-        encoded = json.dumps(
-            {
-                "index": index,
-                "record": dict(row),
-                "kind": kind,
-                "requirement_refs": requirement_refs,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        digest = sha256(encoded.encode("utf-8")).hexdigest()[:12]
-        role = str(row.get("purpose") or f"{kind} resource").strip()
-        if not role:
-            role = f"{kind} resource"
-        # Persist the exact canonical worksheet row identity. A role text
-        # alone cannot distinguish two otherwise identical resources or prove
-        # that a renamed recipe still satisfies the original obligation.
-        source_record_sha256 = sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
-        stem = _sanitize_stem(str(row.get("owner") or role or kind))
-        entity_id = canonical_spec_id(f"{stem}_{kind}_{digest}")
-
-        prior = entities.get(entity_id)
-        if prior is None:
-            entities[entity_id] = {
-                "entity_id": entity_id,
-                "kind": kind,
-                "role": role,
-                "requirement_refs": list(requirement_refs),
-                "source_clauses": list(source_clauses),
-                "implementation_obligations": [role],
-                "host_derived_resource_definition": True,
-                "source_resource_record_index": index,
-                "source_resource_record_sha256": source_record_sha256,
-                **({
-                    "typed_resource_selection_v1": kind,
-                } if resource_definition_kind_for_data_resource(
-                    row.get("kind", ""),
-                ) is None else {}),
-            }
-            created.append(entity_id)
-            continue
-
-        if prior.get("kind") != kind:
-            raise SlotFillError(
-                f"CONTENT_RESOURCE_ID_CONFLICT: {entity_id}: "
-                f"{prior.get('kind')} != {kind}"
+        staged_entities = deepcopy(entities)
+        staged_conversions = deepcopy(runtime_conversions)
+        try:
+            accepted = _materialize_one_resource_definition(
+                index, row, staged_entities, host_constraints, requirements,
+                router=router, progress=progress, checkpoint=checkpoint,
+                runtime_conversions=staged_conversions,
             )
-        prior_digest = prior.get("source_resource_record_sha256")
-        prior_index = prior.get("source_resource_record_index")
-        if prior_digest not in (None, source_record_sha256) or prior_index not in (
-            None, index
-        ):
-            raise SlotFillError(
-                f"CONTENT_RESOURCE_SOURCE_IDENTITY_CONFLICT: {entity_id}"
+        except Exception as exc:
+            if not recoverable_independent_authoring_error(exc):
+                raise
+            note_authoring_omission(
+                omissions, f"resources_and_ui.data_resources[{index}]",
+                row.get("source_requirement_id"), row, exc,
             )
-        # Upgrade older equivalent candidate graphs only after the canonical
-        # source and deterministic entity ID agree.
-        prior["source_resource_record_index"] = index
-        prior["source_resource_record_sha256"] = source_record_sha256
-        for requirement_id in requirement_refs:
-            if requirement_id not in prior["requirement_refs"]:
-                prior["requirement_refs"].append(requirement_id)
-        for statement in source_clauses:
-            if statement not in prior["source_clauses"]:
-                prior["source_clauses"].append(statement)
-        if role not in prior["implementation_obligations"]:
-            prior["implementation_obligations"].append(role)
+            continue
+        entities.clear()
+        entities.update(staged_entities)
+        if runtime_conversions is not None:
+            runtime_conversions.clear()
+            runtime_conversions.update(staged_conversions)
+        created.extend(accepted)
 
     return tuple(created)
 
@@ -1200,9 +1247,11 @@ def compile_content_graph(
     # Recipe and resource producers see a closed physical catalogue. They are
     # never regenerated just because a missing block owner needs discovery.
     runtime_conversions = {}
+    authoring_omissions = []
     _materialize_authored_resource_definitions(
         entities, host_constraints, owned, router=router, progress=progress,
         checkpoint=save, runtime_conversions=runtime_conversions,
+        omissions=authoring_omissions,
     )
     data_resource_rows = host_constraints.get("data_resources", ())
     resource_sources = {
@@ -1844,6 +1893,7 @@ def compile_content_graph(
         "_content_entities": list(entities.values()),
         **({KEY: deepcopy(dict(lookup_owners))} if lookup_owners else {}),
         "_runtime_item_conversions": runtime_conversions,
+        **({"_authoring_omissions": authoring_omissions} if authoring_omissions else {}),
         **({"_request_requirements": request_requirements,
             "_residual_request_features": [req for req in request_requirements
                                            if req["requirement_id"] not in content_bound_refs]}

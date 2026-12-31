@@ -295,7 +295,13 @@ def test_successful_transport_recovery_still_rejects_invalid_host_value(monkeypa
     monkeypatch.setattr(llama, "_generate_one_turn", turn)
     with pytest.raises(StructuredOutputValidationError):
         generate_fixed_planner_value(router, MESSAGES, response_schema=SCHEMA)
-    assert len(seen) == 2
+    # One decoder-loop recovery is followed by one distinct logical
+    # validation correction; still-invalid host values never pass.
+    assert len(seen) == 3
+    assert seen[1].metadata["mmm_data_page_repetition_recovery"] is True
+    assert not seen[2].metadata.get("mmm_data_page_repetition_recovery")
+    assert seen[2].response_schema == seen[0].response_schema
+    assert seen[2].metadata["mmm_output_token_ceiling"] == seen[0].metadata["mmm_output_token_ceiling"]
 
 
 def test_installed_native_hardware_path_keeps_canonical_schema_recovery(monkeypatch):

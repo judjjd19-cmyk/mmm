@@ -132,6 +132,7 @@ def _compile_new_authored_modules(
     production_state_section: Mapping[str, Any] | None = None,
     deterministic_module_kinds: Iterable[str] | None = None,
     source_platform_refs: Iterable[str] = (),
+    unresolved_authoring_refs: Iterable[str] = (),
 ) -> tuple[tuple[ProductionModule, ...], dict[str, Any]]:
     """Lower the persisted Typed PlanIR through deterministic host backends only."""
     main_symbol = _main_class_name(mod_id)
@@ -179,6 +180,7 @@ def _compile_new_authored_modules(
             plan.structured_sections,
             getattr(plan, "content_design", {}),
         ).union(source_platform_refs),
+        unresolved_authoring_refs=unresolved_authoring_refs,
         runtime_owners=plan.content_design.get("_request_runtime_owners", ()),
     )
 
@@ -1152,7 +1154,9 @@ def compile_authored_design(
     adapter = adapter_for_lock_values(base.spec.platform)
     target = _bound_target(design)
     design = {**design, **target}
-    from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
+    from .source_platform_work import (
+        fully_routed_source_platform_refs, source_platform_work, unresolved_authoring_concern_refs,
+    )
 
     # Saved typed plans skip CompleteGameDesignPlanner._author_for_production.
     # Compile exact source partitions here as well, before trusting their
@@ -1196,11 +1200,13 @@ def compile_authored_design(
         runtime_owners = author_runtime_ownership(router, plan.request_scope, plan.structured_sections)
         content_design["_request_runtime_owners"] = runtime_owners
         plan = replace(plan, content_design=content_design, typed_plan_ir={})
-        source_refs = fully_routed_source_platform_refs(plan, source_platform_work(plan, adapter))
+        source_work = source_platform_work(plan, adapter)
+        source_refs = fully_routed_source_platform_refs(plan, source_work)
         plan = replace(plan, typed_plan_ir=author_typed_plan_ir(
             router, plan.text, plan.structured_sections, _plan_capability_contracts(plan),
             deterministic_module_kinds=deterministic_backend_capabilities(adapter),
             externally_covered_refs=content_owned_refs(plan.structured_sections, content_design) | source_refs,
+            unresolved_authoring_refs=unresolved_authoring_concern_refs(plan, source_work),
             runtime_owners=runtime_owners,
         ))
         design["authored_plan"] = plan.to_dict()
@@ -1406,7 +1412,9 @@ def compile_authored_design(
 def lower_bound_authored_plan(plan, *, design, base, adapter, production_state_section,
                              existing_input_sha256, external_runtime_required=True):
     """Lower finalized authored decisions against their pinned target without model calls."""
-    from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
+    from .source_platform_work import (
+        fully_routed_source_platform_refs, source_platform_work, unresolved_authoring_concern_refs,
+    )
 
     platform_work = source_platform_work(plan, adapter)
     # AUTO target resolution and resumed typed plans can bypass the earlier
@@ -1426,6 +1434,7 @@ def lower_bound_authored_plan(plan, *, design, base, adapter, production_state_s
         production_state_section=production_state_section,
         deterministic_module_kinds=deterministic_backend_capabilities(adapter),
         source_platform_refs=fully_routed_source_platform_refs(plan, platform_work),
+        unresolved_authoring_refs=unresolved_authoring_concern_refs(plan, platform_work),
     )
     content_modules, content_assets, artifact_jobs = _compile_content_artifact_graph(
         plan, adapter=adapter, mod_id=base.spec.mod_id,
