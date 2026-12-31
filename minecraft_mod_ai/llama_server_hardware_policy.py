@@ -259,24 +259,35 @@ def _server_payload(adapter: Any, request: Any) -> dict[str, Any]:
         payload["top_p"] = 0.90
         payload["repeat_penalty"] = 1.20
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+    from .llama_completion_liveness_contract import is_host_schema_repetition_page
+    from .muse_runtime_contract import is_muse, apply_payload
     if (
         isinstance(metadata, Mapping)
         and metadata.get("mmm_data_page_repetition_recovery") is True
         and "reasoning_budget_tokens" not in payload
-        and metadata.get("mmm_strict_structured_data") is True
-        and isinstance(metadata.get("mmm_data_page"), str)
-        and metadata["mmm_data_page"]
-        and getattr(request, "response_format", None) == "json"
-        and isinstance(getattr(request, "response_schema", None), Mapping)
-        and not tools
+        and is_host_schema_repetition_page(request)
     ):
         # Preserve the exact native grammar and host decode ceiling. Only
         # the sampling changes, so a repeated greedy prefix is not replayed.
         payload["temperature"] = 0.25
         payload["top_p"] = 0.90
-        payload["repeat_penalty"] = 1.12
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
-    from .muse_runtime_contract import is_muse, apply_payload
+        if is_muse(config) and metadata.get("mmm_source_implementation") is not True:
+            # The pinned b13741 Muse server exposes request-local DRY; its
+            # default sampler order runs dry before the probability filters.
+            # Preserve normal repeated tokens/JSON keys: only a failed page
+            # gets a soft penalty on long repeated sequences, never a hard
+            # ban or a global per-token frequency penalty.
+            payload["dry_multiplier"] = 0.4
+            payload["dry_base"] = 1.75
+            payload["dry_allowed_length"] = 8
+            payload["dry_penalty_last_n"] = 512
+            # Quotation marks and colons must not restart the repeat detector
+            # on every JSON list item, as the native defaults would.
+            payload["dry_sequence_breakers"] = ["\n"]
+        else:
+            # Keep previously supported family/Java-correction recovery.
+            payload["repeat_penalty"] = 1.12
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
     if is_muse(config):
         payload = apply_payload(payload, config, request)
     payload = _enforce_required_tool_sampling(payload)
@@ -910,8 +921,16 @@ def install(autotune_module: Any) -> None:
         @wraps(current_generate)
         def strict_selected_server_generate(self: Any, request: Any) -> str:
             from .qwen_family_capabilities import qwen_family_name
+            from .muse_runtime_contract import is_muse
+            from .llama_completion_liveness_contract import is_host_schema_repetition_page
 
-            if qwen_family_name(self.config) == "qwen4":
+            # A second legacy streaming owner would bypass the canonical
+            # native schema decoder, live context admission, journal and
+            # repetition recovery. Keep model-owned native Muse/Qwen4
+            # transport and host schema pages on generate_turn instead.
+            if (qwen_family_name(self.config) == "qwen4"
+                    or is_muse(self.config)
+                    or is_host_schema_repetition_page(request)):
                 return current_generate(self, request)
             _reject_tool_stream_request(self, request)
             explicit = os.environ.get("LLAMA_SERVER_URL", "").strip().rstrip("/")

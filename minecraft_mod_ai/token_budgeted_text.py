@@ -7,11 +7,20 @@ from collections.abc import Mapping, Sequence
 
 TOKEN_BUDGETED_TEXT = "x-mmm-token-budgeted-text"
 TOKEN_BUDGETED_ARRAY = "x-mmm-token-budgeted-array"
+SOURCE_BOUNDED_OPTIONAL_ARRAY = "x-mmm-source-bounded-optional-array"
 
 
-def token_budgeted_array(items, *, min_items=0):
-    return {"type": "array", "items": dict(items), "minItems": min_items,
-            TOKEN_BUDGETED_ARRAY: True}
+def token_budgeted_array(items, *, min_items=0, source_max_items=None):
+    result = {"type": "array", "items": dict(items), "minItems": min_items,
+              TOKEN_BUDGETED_ARRAY: True}
+    if source_max_items is not None:
+        # Optional source-derived frontier: enforce the real finite upper
+        # bound at decode and host validation, reserve only mandatory layout.
+        # Fixed cardinality is deliberately NOT eligible for this marker.
+        if type(source_max_items) is not int or not 0 <= min_items < source_max_items:
+            raise ValueError("SOURCE_BOUNDED_OPTIONAL_ARRAY_REQUIRES_OPTIONAL_ITEMS")
+        result.update(maxItems=source_max_items, **{SOURCE_BOUNDED_OPTIONAL_ARRAY: True})
+    return result
 
 
 def is_token_budgeted_array(schema):
@@ -20,7 +29,11 @@ def is_token_budgeted_array(schema):
     types = schema.get("type")
     return ((types == "array" or (isinstance(types, (list, tuple)) and "array" in types))
             and schema.get(TOKEN_BUDGETED_ARRAY) is True
-            and "maxItems" not in schema)
+            and ("maxItems" not in schema or (
+                schema.get(SOURCE_BOUNDED_OPTIONAL_ARRAY) is True
+                and type(schema.get("maxItems")) is int
+                and type(schema.get("minItems", 0)) is int
+                and 0 <= schema.get("minItems", 0) < schema["maxItems"])))
 
 
 def token_budgeted_text(schema=None, *, allow_pattern=False):

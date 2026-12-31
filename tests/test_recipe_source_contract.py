@@ -18,7 +18,7 @@ ENTITIES = {name: {"entity_id": name, "kind": "item", "role": name,
                    "implementation_obligations": [name]}
             for name in ("copper_plate", "tin_plate")}
 UNITS = [{"source_ref": "resource.purpose", "clause": clause, "result_quote": result,
-          "input_occurrences": [raw] * count}
+          "inputs": [{"quote":raw,"occurrence":0,"quantity":count}]}
          for clause, result, raw, count in zip(CLAUSES, ("Copper Plate", "Tin Plate"),
                                                ("raw copper", "raw tin"), (2, 3), strict=True)]
 BINDINGS = {"u" + str(i): {"execution_owner": "runtime_action", "kind": "crafting_recipe",
@@ -37,7 +37,7 @@ def run(entities, progress, transfers):
 def test_source_contract_repairs_whole_conflated_collection_before_registration(monkeypatch):
     calls = []
     conflated = {"source_ref": "resource.purpose", "clause": RECORD["purpose"],
-                 "result_quote": "Copper Plate", "input_occurrences": ["raw copper", "raw tin"]}
+                 "result_quote": "Copper Plate", "inputs": [{"quote":"raw copper","occurrence":0,"quantity":2},{"quote":"raw tin","occurrence":0,"quantity":3}]}
     bad_binding = deepcopy(BINDINGS["u0"])
     bad_binding["inputs"]["i1"] = {"new_item_id": "raw_tin", "role": "Raw tin"}
     answers = iter([{"resource_role": "material_transfer"}, {"units": [conflated]},

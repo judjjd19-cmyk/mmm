@@ -272,27 +272,36 @@ class LlamaCppAdapter(ModelAdapter):
                 except Exception as replay_exc:
                     exc = replay_exc
 
-            # Bounded structured data pages are side-effect-free decisions:
-            # the caller validates their original schema before publication.
+            # Fixed-template planner and strict structured data pages are
+            # side-effect-free decisions: the caller validates their original
+            # schema before publication.
             # Change sampling on the same schema once, never downgrade to
             # free text, generic JSON, an incomplete result or tool execution.
             # Framed Java members instead recover once in their source author.
+            from ..llama_completion_liveness_contract import is_host_schema_repetition_page
+
             metadata = dict(request.metadata) if isinstance(request.metadata, Mapping) else {}
-            if (not request.tools and request.response_format == "json"
-                    and isinstance(request.response_schema, Mapping)
-                    and metadata.get("mmm_strict_structured_data") is True
+            if (active_request is request
+                    and is_host_schema_repetition_page(request)
                     and metadata.get("mmm_source_implementation") is not True
-                    and isinstance(metadata.get("mmm_data_page"), str)
-                    and metadata["mmm_data_page"]
                     and not metadata.get("mmm_data_page_repetition_recovery")
                     and _is_degenerate_decode_error(exc)):
                 metadata["mmm_data_page_repetition_recovery"] = True
                 metadata["mmm_force_non_thinking"] = True
                 active_request = replace(request, metadata=metadata)
+                print("STRUCTURED_REPETITION_RETRY: same native schema, new decode sampling",
+                      flush=True)
                 try:
                     return _generate_one_turn(self, server_url, active_request)
                 except Exception as recovery_exc:
-                    exc = recovery_exc
+                    if isinstance(recovery_exc, ModelBackendError):
+                        raise
+                    # This page has already consumed its single decode recovery.
+                    # Never publish a partial value or layer further replay attempts.
+                    raise ModelBackendError(
+                        role=self.config.role, model_id=self.config.model_id,
+                        cause=recovery_exc,
+                    ) from recovery_exc
 
             # A periodic decoder loop is not a network failure. Deterministically
             # replaying the same prompt at temperature zero reproduces it.

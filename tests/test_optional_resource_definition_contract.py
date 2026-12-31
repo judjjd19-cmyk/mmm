@@ -27,7 +27,7 @@ def _source_contract_answer(messages, schema, recipes, witnesses, calls=None):
     context = json.loads(messages[-1]["content"])
     if "units" in fields:
         units = [{"source_ref": ref, "clause": clause, "result_quote": result,
-                  "input_occurrences": inputs} for ref, clause, result, inputs in witnesses]
+                  "inputs": [{"quote":raw,"occurrence":0,"quantity":inputs.count(raw)} for raw in dict.fromkeys(inputs)]} for ref, clause, result, inputs in witnesses]
         assert all(unit["clause"] in context["source_texts"][unit["source_ref"]] for unit in units)
         response = {"units": units}
         if calls is not None:

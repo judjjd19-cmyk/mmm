@@ -74,6 +74,34 @@ def is_degenerate_decode_error(exc: BaseException) -> bool:
     return False
 
 
+def is_host_schema_repetition_page(request: Any) -> bool:
+    """Identify native, side-effect-free schema pages with host-owned validation.
+
+    Host-owned non-thinking schema requests (including fixed planner templates)
+    and dedicated strict data pages use different router entry points, but both
+    have an immutable schema and no tool action to replay. Explicit thinking
+    repairs and source-code fragments retain separately owned recovery policies.
+    """
+    metadata = getattr(request, "metadata", {})
+    if (not isinstance(metadata, Mapping)
+            or getattr(request, "tools", ())
+            or getattr(request, "response_format", None) != "json"
+            or not isinstance(getattr(request, "response_schema", None), Mapping)
+            or metadata.get("mmm_disable_native_json_schema")):
+        return False
+    if (metadata.get("mmm_strict_structured_data") is True
+            and isinstance(metadata.get("mmm_data_page"), str)
+            and metadata["mmm_data_page"]):
+        return True
+    ceiling = metadata.get("mmm_output_token_ceiling")
+    return bool(
+        isinstance(metadata.get("role"), str) and bool(metadata["role"])
+        and metadata.get("mmm_source_implementation") is not True
+        and metadata.get("mmm_force_non_thinking") is True
+        and type(ceiling) is int and ceiling > 0
+    )
+
+
 _IMPORT_SECTION = re.compile(
     r'(?:\\n|\n|":\s*")[ \t]*import\s+[\w.$*]+;[ \t]*(?:\\r)?(?:\\n|\n)[ \t]*import\s+[\w.$*]+;'
 )

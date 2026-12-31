@@ -121,8 +121,13 @@ def bind_structured_decode_policy(hardware_module: Any) -> None:
     def payload(adapter: Any, request: Any) -> dict[str, Any]:
         result = dict(current(adapter, request))
         from .qwen_family_capabilities import qwen_family_name
+        from .muse_runtime_contract import is_muse
 
-        if qwen_family_name(getattr(adapter, "config", None)) == "qwen4":
+        config = getattr(adapter, "config", None)
+        # Native Muse owns both mandatory low-effort reasoning and JSON
+        # transport in its pinned runtime. A legacy Qwen-style non-thinking
+        # override would inject an unsupported effort and template fields.
+        if qwen_family_name(config) == "qwen4" or is_muse(config):
             return result
         metadata = getattr(request, "metadata", None)
         force_non_thinking = bool(
