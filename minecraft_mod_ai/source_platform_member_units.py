@@ -249,11 +249,10 @@ def source_platform_units(encoded, *, side):
                 from .source_platform_work import _source_side
                 expected_side = _source_side(concern, record)
                 if (row.get("source_partition") is not None and concern != "assets"
-                        or concern == "assets" and row.get("source_partition") is not None
-                        and expected_side is None
                         or row.get("source_partition") is None and expected_side is not None
                         and expected_side != execution_side
-                        or expected_side is None and concern == "assets" and execution_side == "CLIENT"):
+                        or row.get("source_partition") is None and expected_side is None
+                        and concern == "assets" and execution_side == "CLIENT"):
                     raise ValueError("SOURCE_PLATFORM_UNIT_SIDE_MISMATCH: " + name)
         elif name.startswith("authority_and_network.synchronization[") and execution_side != "COMMON":
             raise ValueError("SOURCE_PLATFORM_UNIT_SIDE_MISMATCH: " + name)

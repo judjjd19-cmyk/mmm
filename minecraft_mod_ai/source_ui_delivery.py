@@ -26,14 +26,15 @@ from .json_stream import canonical_json_hex_digest as _digest
 
 def _ui_candidates(sections, partitions):
     from .authored_structured_design import active_concern_records
-    from .source_platform_partitions import validate_partition, partition_sides
+    from .source_platform_partitions import validate_partition, partition_is_code_owned, partition_sides
     resources = active_concern_records(sections, "resources_and_ui")
     result = {}
     for i, row in enumerate(resources.get("assets", ())):
         ref = f"resources_and_ui.assets[{i}]"
         kind = re.sub(r"[^a-z0-9]+", "_", str(row.get("kind") or "").casefold()).strip("_")
         partition = (partitions or {}).get(ref)
-        is_client = ("CLIENT" in partition_sides(validate_partition(row, partition))
+        is_client = (partition_is_code_owned(validate_partition(row, partition))
+                     and "CLIENT" in partition_sides(partition)
                      if partition is not None else kind in _UI)
         if is_client:
             result[ref] = row
@@ -43,6 +44,10 @@ def _ui_candidates(sections, partitions):
 
 
 def _exact_ui_reference(candidates, recipient, requirement_id):
+    # The candidate list includes semantically routed arbitrary compound rows.
+    # A compound record's owner name can still refer to its COMMON service,
+    # so only the existing unambiguous client-kind contract is an offline exact
+    # match. All other candidates go through the source-bound recipient choice.
     matches = [ref for ref, row in candidates.items()
                if row.get("production_owner") == recipient
                and re.sub(r"[^a-z0-9]+", "_", str(row.get("kind") or "").casefold()).strip("_") in _UI]

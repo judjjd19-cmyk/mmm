@@ -58,12 +58,18 @@ def test_generic_planner_selects_each_exact_clause_and_reuses_only_current_manif
     calls = []
     def choose(router, role, messages, **kwargs):
         task = json.loads(messages[-1]["content"])
+        if "independent_asset_required" in kwargs["response_schema"]["properties"]:
+            assert "original_record" not in task
+            return {"independent_asset_required": False}
         calls.append(task)
         return {"part0": "COMMON", "part1": "CLIENT", "part2": "COMMON_CLIENT"}
     monkeypatch.setattr("minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value", choose)
     router = SimpleNamespace(generate_text=lambda: None)
     partitions = author_asset_partitions(router, plan)
-    assert partitions == plan.content_design[PARTITION_KEY]
+    assert partitions[ref]["routes"] == plan.content_design[PARTITION_KEY][ref]["routes"]
+    assert partitions[ref]["record_sha256"] == record_digest(record)
+    assert len(partitions[ref]["source_authority_sha256"]) == 64
+    assert partitions[ref]["source_asset_guard"] == "source_clear"
     assert len(calls) == 1
     assert "".join(row["source_text"] for row in calls[0]["clauses"]) == record["purpose"]
     assert author_asset_partitions(router, plan, prior=partitions) == partitions

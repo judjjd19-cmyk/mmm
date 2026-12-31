@@ -146,7 +146,7 @@ def bound_snapshot_delivery(unit, deliveries):
 def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
     from .registry_collection_state import collection_writes
     from .source_platform_member_units import _atomic_source_spans
-    from .source_platform_partitions import asset_records, validate_partition
+    from .source_platform_partitions import asset_records, partition_is_code_owned, validate_partition
     from .fixed_template_generation import generate_fixed_template_value
     if not any("COMMON_CLIENT" in p["routes"] for p in partitions.values()):
         return partitions
@@ -162,6 +162,8 @@ def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
     for ref, partition in result.items():
         record = assets[ref]
         validate_partition(record, partition)
+        if not partition_is_code_owned(partition):
+            continue
         indices = [i for i, route in enumerate(partition["routes"]) if route == "COMMON_CLIENT"]
         if not indices:
             continue

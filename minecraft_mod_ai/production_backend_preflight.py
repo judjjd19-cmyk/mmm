@@ -138,7 +138,13 @@ def assert_unassigned_asset_resources_have_backend(
     if not rows:
         return
     from .source_platform_work import complete_source_record_refs
-    routed = complete_source_record_refs(source_work)
+    work = tuple(source_work)
+    current = {f"resources_and_ui.assets[{index}]": row for index, row in enumerate(rows)}
+    for item in work:
+        row = current.get(item.record_ref)
+        if row is not None and (item.record != row or item.requirement_id != row.get("source_requirement_id")):
+            raise ValueError("SOURCE_RESOURCE_ASSET_PRODUCER_RECORD_DRIFT: " + item.record_ref)
+    routed = complete_source_record_refs(work)
     pending = tuple(
         f"resources_and_ui.assets[{index}]"
         for index in range(len(rows))

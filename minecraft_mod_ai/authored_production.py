@@ -1409,6 +1409,15 @@ def lower_bound_authored_plan(plan, *, design, base, adapter, production_state_s
     from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
 
     platform_work = source_platform_work(plan, adapter)
+    # AUTO target resolution and resumed typed plans can bypass the earlier
+    # bound-target check. Apply the same exact source-record admission here,
+    # before declaring an executable artifact graph from an unresolved asset.
+    if plan.request_scope.get("requirements"):
+        from .production_backend_preflight import assert_unassigned_asset_resources_have_backend
+        assert_unassigned_asset_resources_have_backend(
+            plan.structured_sections, platform_work,
+            deterministic_kinds=deterministic_backend_capabilities(adapter),
+        )
     modules, manifest = _compile_new_authored_modules(
         plan,
         mod_id=base.spec.mod_id,

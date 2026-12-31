@@ -336,8 +336,19 @@ class CompleteGameDesignPlanner:
         effective_kinds = tuple(sorted(kinds)) if kinds is not None else None
 
         from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
+        from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
 
-        planning_plan = replace(plan, structured_sections=structured_sections, content_design={})
+        planning_plan = replace(plan, structured_sections=structured_sections,
+                                request_scope=request_scope, content_design={})
+        # Establish source-bound execution ownership before feasibility and
+        # content discovery. A free-form asset kind is not a producer contract.
+        early_partitions = author_asset_partitions(
+            self.router, planning_plan,
+            prior=prior_content_design.get(PARTITION_KEY, {}), budget=budget,
+            checkpoint=checkpoint,
+        )
+        if early_partitions:
+            planning_plan = replace(planning_plan, content_design={PARTITION_KEY: early_partitions})
         source_work = source_platform_work(planning_plan, target_adapter, deterministic_kinds=effective_kinds)
         from .production_backend_preflight import (
             assert_unassigned_asset_resources_have_backend,
@@ -458,11 +469,25 @@ class CompleteGameDesignPlanner:
         # here caused an empty/partial discovery frontier to collapse AUTO planning
         # to host-only kinds before the real target selection could run.
         auto_allowed_platform_kinds: frozenset[str] | None = None
-        from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
+        # Reuse the earlier decisions, including cached read bindings only
+        # when the exact record digest and routes still match. Actual content
+        # producers are reconciled separately below.
+        cached_partitions = content_design.get(PARTITION_KEY, {})
+        if not isinstance(cached_partitions, Mapping):
+            raise ValueError("SOURCE_PLATFORM_PARTITION_MANIFEST_INVALID")
+        previous_partitions = dict(early_partitions)
+        for ref, prior in cached_partitions.items():
+            early = previous_partitions.get(ref)
+            if (isinstance(early, Mapping) and isinstance(prior, Mapping)
+                    and early.get("record_sha256") == prior.get("record_sha256")
+                    and early.get("source_authority_sha256") == prior.get("source_authority_sha256")
+                    and early.get("source_asset_guard") == prior.get("source_asset_guard")
+                    and early.get("routes") == prior.get("routes")):
+                previous_partitions[ref] = prior
         planning_plan = replace(planning_plan, request_scope=request_scope, content_design=content_design)
-        previous_partitions = content_design.get(PARTITION_KEY, prior_content_design.get(PARTITION_KEY, {}))
         partitions = author_asset_partitions(
-            self.router, planning_plan, prior=previous_partitions, budget=budget)
+            self.router, planning_plan, prior=previous_partitions, budget=budget,
+            checkpoint=checkpoint)
         from .source_cross_side_reads import author_cross_side_read_bindings
         partitions = author_cross_side_read_bindings(
             self.router, planning_plan, partitions, budget=budget)

@@ -99,7 +99,7 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         plan.content_design if isinstance(plan.content_design, Mapping) else {},
     )
     from .source_platform_partitions import (
-        PARTITION_KEY, partition_sides, validate_asset_partitions,
+        PARTITION_KEY, partition_is_code_owned, partition_sides, validate_asset_partitions,
     )
     partitions = validate_asset_partitions(
         plan, plan.content_design.get(PARTITION_KEY, {}))
@@ -132,13 +132,21 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
                 continue
             owner = row.get("source_requirement_id")
             side = _source_side(concern, row)
-            if owner not in eligible or side is None:
-                continue
             record_ref = f"{ref}[{index}]"
+            partition = partitions.get(record_ref)
+            if owner not in eligible:
+                continue
+            if partition is not None:
+                # A complete source-bound semantic decision supersedes the
+                # legacy kind fallback. Any independent or unresolved atom
+                # leaves the whole asset obligation pending for preflight.
+                if not partition_is_code_owned(partition):
+                    continue
+            elif side is None:
+                continue
             if concern == "data_resources":
                 from .source_recipe_collection import runtime_conversion_record
                 row = runtime_conversion_record(row, index, plan.content_design)
-            partition = partitions.get(record_ref)
             sides = partition_sides(partition) if partition is not None else (side,)
             for assigned_side in sides:
                 if assigned_side not in source_jobs:
@@ -216,7 +224,7 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
 
 def complete_source_record_refs(work) -> set[str]:
     """A concern is routed only if every required side of each row is present."""
-    from .source_platform_partitions import partition_sides, validate_partition
+    from .source_platform_partitions import partition_is_code_owned, partition_sides, validate_partition
     groups = {}
     for row in work:
         groups.setdefault(row.record_ref, []).append(row)
@@ -234,7 +242,7 @@ def complete_source_record_refs(work) -> set[str]:
             complete.add(ref)
             continue
         validate_partition(first.record, first.partition)
-        if set(sides) == set(partition_sides(first.partition)):
+        if partition_is_code_owned(first.partition) and set(sides) == set(partition_sides(first.partition)):
             complete.add(ref)
     return complete
 
