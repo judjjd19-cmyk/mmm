@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,27 @@ def resolve_draft(config: Any) -> str:
 def draft_args(config: Any) -> list[str]:
     return ["--model-draft", resolve_draft(config), "--spec-type", "draft-dflash",
             "--spec-draft-n-max", "15", "--spec-draft-ngl", "auto"]
+
+def uses_total_structured_generation_budget(config: Any, request: Any) -> bool:
+    """Muse reasoning is mandatory even at low effort; its JSON size is not a total decode limit.
+
+    Keep the host's finite schema proof for validation and admission, but let
+    native Muse's total reasoning + final response use the actual runtime
+    allowance. No other family, unbounded prompt, or native field/tool mode
+    is reclassified by this policy.
+    """
+    metadata = getattr(request, "metadata", {}) or {}
+    return bool(
+        is_muse(config)
+        and isinstance(metadata, Mapping)
+        and not (getattr(request, "tools", ()) or ())
+        and getattr(request, "response_format", None) == "json"
+        and isinstance(getattr(request, "response_schema", None), Mapping)
+        and (metadata.get("role") == "planner"
+             or metadata.get("mmm_strict_structured_data") is True)
+        and int(metadata.get("mmm_output_token_ceiling") or 0) > 0
+    )
+
 
 def apply_payload(payload: dict[str, Any], config: Any, request: Any) -> dict[str, Any]:
     # Muse supports these four effort levels, not Qwen's enable_thinking/preserve_thinking.

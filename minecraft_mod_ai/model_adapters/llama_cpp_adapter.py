@@ -453,11 +453,22 @@ def _completion_exchange(
         and metadata.get("mmm_native_java_field") is True
         and isinstance(metadata.get("mmm_java_source_frame"), Mapping)
     )
+    from ..muse_runtime_contract import uses_total_structured_generation_budget
+    muse_total = uses_total_structured_generation_budget(adapter.config, prepared)
+    # Unlike non-thinking bounded data, Muse spends real decode tokens on
+    # reasoning even at low effort. The live slot, not the visible JSON
+    # length, is its total generation allowance. Explicit global caps still
+    # disable full-context expansion via use_full_runtime_output_context.
     use_full_context = (
         use_full_runtime_output_context(adapter.config)
-        and not schema_bounded_data
+        and (not schema_bounded_data or muse_total)
         and not bounded_native_field
     )
+    required_output_tokens = request_output_token_floor(prepared)
+    if muse_total:
+        from ..model_output_atomicity_contract import effective_structured_output_token_minimum
+        required_output_tokens = max(required_output_tokens,
+                                     effective_structured_output_token_minimum(prepared.response_schema))
     if prepared.tools:
         payload = _tool_server_payload(adapter, prepared)
     else:
@@ -474,13 +485,18 @@ def _completion_exchange(
         payload,
         structured_output=prepared.response_format == "json" and not prepared.tools,
         use_full_context=use_full_context,
-        required_output_tokens=request_output_token_floor(prepared),
+        required_output_tokens=required_output_tokens,
         **reasoning_options,
     )
 
-    from ..generation_output_budget import assert_request_output_capacity
+    from ..generation_output_budget import GenerationOutputBudgetError, assert_request_output_capacity
 
     assert_request_output_capacity(prepared, payload)
+    if muse_total and int(payload.get("max_tokens") or 0) < required_output_tokens:
+        raise GenerationOutputBudgetError(
+            "MUSE_STRUCTURED_OUTPUT_CAPACITY_INSUFFICIENT: "
+            f"required={required_output_tokens} available={payload.get('max_tokens', 0)}"
+        )
 
     from ..llama_lora_runtime import apply_request_lora
 

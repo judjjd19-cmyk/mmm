@@ -23,8 +23,11 @@ MESSAGES = ({"role": "user", "content": "Resolve the current data page."},)
 
 
 def setup_router(monkeypatch, messages):
-    router = ModelRouter(profile="t4_local")
-    config = ModelRegistry().role("t4_local", "planner")
+    # This fixture asserts Qwen4-specific reasoning disable/replay semantics.
+    # t4_local now selects Muse, which does not support non-thinking mode.
+    qwen_profile = "Qwen4-35B-A3B-KLX-IQ1_S"
+    router = ModelRouter(profile=qwen_profile)
+    config = ModelRegistry().role(qwen_profile, "planner")
     adapter = llama.LlamaCppAdapter(config)
     monkeypatch.setattr(router, "_generation_adapter", lambda _: (config, adapter))
     monkeypatch.setattr(router, "_generation_scope", lambda _: nullcontext())

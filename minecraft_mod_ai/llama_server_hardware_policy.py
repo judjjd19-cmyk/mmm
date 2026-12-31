@@ -138,7 +138,9 @@ def _request_max_tokens(adapter: Any, request: Any) -> int:
         except (TypeError, ValueError):
             ceiling = 0
         if ceiling > 0:
-            return min(configured, ceiling)
+            from .muse_runtime_contract import uses_total_structured_generation_budget
+            if not uses_total_structured_generation_budget(adapter.config, request):
+                return min(configured, ceiling)
     return configured
 
 

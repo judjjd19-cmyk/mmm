@@ -523,9 +523,11 @@ def apply_request_generation_budget(
     if isinstance(metadata, Mapping):
         ceiling = int(metadata.get("mmm_output_token_ceiling") or 0)
         dynamic = dynamic_output_budget_enabled(config)
-        if ceiling > 0 and not dynamic:
+        from .muse_runtime_contract import uses_total_structured_generation_budget
+        muse_total = uses_total_structured_generation_budget(config, request)
+        if ceiling > 0 and not dynamic and not muse_total:
             bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
-        elif (ceiling > 0 and dynamic
+        elif (ceiling > 0 and (dynamic or muse_total)
               and (metadata.get("role") == "planner"
                    or metadata.get("mmm_strict_structured_data") is True)
               and getattr(request, "response_format", None) == "json"
@@ -553,8 +555,10 @@ def apply_request_generation_budget(
                     "PLANNER_DECODER_OUTPUT_CEILING_BELOW_SCHEMA: "
                     f"required={required}, requested={ceiling}"
                 )
-            bounded["max_tokens"] = min(
-                bounded["max_tokens"], ceiling)
+            # JSON lexical bounds constrain the final shape, not Muse's
+            # mandatory separate reasoning channel (both consume max_tokens).
+            if not muse_total:
+                bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
     return bounded
 
 
