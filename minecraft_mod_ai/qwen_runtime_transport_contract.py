@@ -246,7 +246,7 @@ def _tool_probe_payload(config: Any) -> tuple[Any, dict[str, Any]]:
     payload.update(
         {
             "temperature": 0.0,
-            "max_tokens": 48,
+            "max_tokens": 512 if _family(config) == "muse" else 48,
             "seed": 1234,
             "cache_prompt": False,
             "stream": False,

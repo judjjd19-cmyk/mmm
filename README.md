@@ -117,7 +117,7 @@ remain visible. Set `MMM_LLAMA_LIFECYCLE_VERBOSE=1` for detailed transport lifec
 
 The notebook does not require an engine ZIP. The setup cell safely clones or fast-forwards the official GitLab `main` (`https://gitlab.com/judjjd19/mmm.git`), verifies the checkout, and prints the actual commit used. It does not perform destructive `reset --hard` or `git clean`. If a Colab tab predates an engine/setup change, reopen the notebook and restart the runtime before running the cells again.
 
-Colab defaults to `Muse-Glimmer-1.5-30B-Nagi-v2` (10.03 GiB GGUF) with the official 1.88 GB DFlash-2 drafter. Optional profiles are `Muse-Glimmer-1.5-30B-Omega` (14.57 GiB GGUF) and the existing `Qwen4-35B-A3B-KLX-IQ1_S`. Muse uses native engine placement/cache management and native OpenAI tools with effort levels low, medium, high and xhigh. The Muse CUDA package is a separate immutable CI bundle; publish the matching `bake_native_muse_cuda_sm75`, sm80 or sm89 job before running Colab. No fallback to the Qwen bundle or a smaller model.
+Colab defaults to `Muse-Glimmer-1.5-30B-Nagi-v2` (10.03 GiB GGUF) with the official 1.88 GB DFlash-2 drafter. Optional profiles are `Muse-Glimmer-1.5-30B-Omega` (14.57 GiB GGUF) and the existing `Qwen4-35B-A3B-KLX-IQ1_S`. Muse uses native engine placement/cache management and native OpenAI tools with effort levels low, medium, high and xhigh. Muse defaults to the official llama.cpp b13741 CUDA 12.8 x64 release (pinned source and both SHA256 asset digests), validates driver API >=12.8, library linkage, exact server version and CUDA-device enumeration before model load. Its separate GitLab immutable CI bundle remains selectable with `MMM_MUSE_NATIVE_DISTRIBUTION=gitlab` when the matching bake job is published. Qwen retains the original GitLab bundle. No fallback to a smaller model.
 The explicit Qwen4 profile uses a 32K context with one slot, Flash Attention, Q8 KV cache, lazy
 PLE reads via mmap, and native GPU/CPU memory fitting. Speculative decoding is
 disabled for Qwen4, not Muse. `fast_test` remains available for deterministic pipeline checks.
@@ -128,7 +128,7 @@ The same tool and JSON schemas still govern the final output. Explicit
 non-thinking requests and routine required tool emission use `off`.
 The token budget reserves room for the answer before allowing reasoning.
 
-The native CUDA llama-server is fetched from the GitLab CI Generic Package Registry. Google Drive output saving is optional and never used for CUDA or Gradle build dependency caches. Resumable model-generation work is independent of build binary distribution.
+The Qwen native CUDA llama-server is fetched from the GitLab CI Generic Package Registry; Muse uses the verified official release as described above. Google Drive output saving is optional and never used for CUDA or Gradle build dependency caches. Resumable model-generation work is independent of build binary distribution.
 
 `PERFORMANCE_MODE` defaults to `Auto`. On a cold or cache-invalid run, the engine measures the live CPU, system RAM, and GPU budget, probes one, two, and—when feasible—four shared llama-server slots, and keeps the best deterministic candidate that clears the minimum-gain gate; an exactly matching cached decision is reused. `Latency` favors one request at a time; `Throughput` favors concurrent independent planning and implementation pages. All slots share one resident model, and each batch is merged and validated deterministically. Large projects remain paginated instead of using an unbounded single model response.
 

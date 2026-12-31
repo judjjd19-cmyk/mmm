@@ -499,6 +499,26 @@ def _load_native_bundle_module() -> Any:
 
 
 def _ensure_prebuilt_native_server(*, cuda_arch: str, source_ref: str = LLAMA_SERVER_SOURCE_REF) -> str | None:
+    from minecraft_mod_ai.muse_runtime_contract import MUSE_LLAMA_SOURCE_REF
+    if source_ref == MUSE_LLAMA_SOURCE_REF:
+        if not _env_enabled("MMM_LLAMA_PREBUILT", True):
+            return None
+        # GitLab CI native packages remain available as a deliberate alternate;
+        # the Muse default uses the official immutable upstream binary while
+        # the project CI quota prevents building its own package.
+        distribution = os.environ.get("MMM_MUSE_NATIVE_DISTRIBUTION", "official")
+        if distribution == "official":
+            path = Path(__file__).resolve().with_name("muse_official_release.py")
+            spec = importlib.util.spec_from_file_location("_mmm_muse_official_release", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("official Muse runtime installer unavailable")
+            official = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(official)
+            return official.ensure_official_muse_server(
+                cuda_arch=cuda_arch, source_ref=source_ref,
+                verify=lambda binary: _verify_native_server(binary, source_ref=source_ref))
+        if distribution != "gitlab":
+            raise RuntimeError("unsupported Muse native distribution")
     module = _load_native_bundle_module()
     ensure = getattr(module, "ensure_prebuilt_native_server", None)
     if not callable(ensure):
@@ -600,7 +620,7 @@ def _ensure_native_server(torch: Any, *, source_ref: str = LLAMA_SERVER_SOURCE_R
             "GITLAB_CI_NATIVE_VERIFICATION_FAILED: " + detail
         )
     os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
-    print("native llama-server: using verified GitLab CI package", resolved, flush=True)
+    print("native llama-server: using verified package", os.environ.get("MMM_LLAMA_SERVER_DISTRIBUTION", "GitLab CI"), resolved, flush=True)
     return resolved
 
 
