@@ -90,3 +90,47 @@ def test_plain_text_stream_must_reach_done_marker() -> None:
         assert "before the [DONE] marker" in str(exc)
     else:
         raise AssertionError("incomplete SSE stream must not be accepted")
+
+
+def test_completion_preflight_recovers_transient_host_headroom_without_reserve_override(monkeypatch):
+    from minecraft_mod_ai import runtime_memory_watchdog as watchdog
+
+    monkeypatch.setenv('MMM_COLAB_SETUP_RECEIPT', 'fixture')
+    monkeypatch.setenv('MMM_COLAB_RAM_RESERVE_MIB', '2048')
+    monkeypatch.setenv('MMM_COLAB_COMPLETION_RESERVE_MIB', '1024')
+    samples = iter([1010, 1030])
+    seen = []
+    def sample(_pid):
+        available = next(samples)
+        return {'effective_mem_available_bytes': available * 1024**2,
+                'kernel_rss_bytes': 1870 * 1024**2,
+                'managed_rss_bytes': 8979 * 1024**2,
+                'cgroup_memory_events': {'oom_kill': 0}}
+    monkeypatch.setattr(watchdog, '_sample', sample)
+    monkeypatch.setattr(watchdog, '_atomic_write', lambda value: seen.append(dict(value)))
+    monkeypatch.setattr(watchdog.time, 'sleep', lambda _seconds: None)
+    raw = _FakeClient(_FakeStreamResponse([]))
+    payload = {'messages': [], 'stream': True, 'max_tokens': 100}
+    result = _StreamingCompletionClient(raw).post('http://127.0.0.1:8080/chat/completions', json=payload)
+    assert result.status_code == 204 and len(raw.post_calls) == 1
+    assert raw.post_calls[0][1]['json'] == payload
+    assert [x['effective_mem_available_bytes']//1024**2 for x in seen] == [1010,1030]
+    assert all(x['preflight_reserve_bytes']==1024**3 for x in seen)
+
+
+def test_completion_preflight_persistent_pressure_never_sends_request(monkeypatch):
+    import pytest
+    from minecraft_mod_ai import runtime_memory_watchdog as watchdog
+    monkeypatch.setenv('MMM_COLAB_SETUP_RECEIPT','fixture')
+    monkeypatch.setenv('MMM_COLAB_RAM_RESERVE_MIB','2048')
+    monkeypatch.setenv('MMM_COLAB_COMPLETION_RESERVE_MIB','1024')
+    seen=[]
+    monkeypatch.setattr(watchdog,'_sample',lambda _pid:{'effective_mem_available_bytes':900*1024**2,'kernel_rss_bytes':1870*1024**2,'managed_rss_bytes':8979*1024**2,'cgroup_memory_events':{'oom_kill':0}})
+    monkeypatch.setattr(watchdog,'_atomic_write',lambda value:seen.append(dict(value)))
+    monkeypatch.setattr(watchdog.time,'sleep',lambda _seconds:None)
+    raw=_FakeClient(_FakeStreamResponse([]))
+    with pytest.raises(MemoryError,match='COLAB_RAM_HEADROOM_EXHAUSTED'):
+        _StreamingCompletionClient(raw).post('http://127.0.0.1:8080/chat/completions',json={'messages':[],'stream':True})
+    assert not raw.post_calls and not raw.stream_calls
+    assert 1 < len(seen) <= 8
+    assert all(x['preflight_reserve_bytes']==1024**3 for x in seen)

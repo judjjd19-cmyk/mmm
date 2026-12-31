@@ -240,6 +240,10 @@ def _llama_emergency_reserve_bytes() -> int:
     return _bounded_colab_reserve_bytes("MMM_COLAB_LLAMA_EMERGENCY_MIB", 768)
 
 
+class MemoryHeadroomError(MemoryError):
+    """A measured admission rejection, not an allocator failure or an OOM kill."""
+
+
 def assert_memory_headroom(stage: str, *, reserve_bytes: int | None = None) -> dict[str, Any]:
     """Reject new heavyweight allocations when cgroup memory is near exhausted.
 
@@ -253,7 +257,7 @@ def assert_memory_headroom(stage: str, *, reserve_bytes: int | None = None) -> d
     _atomic_write(sample)
     available = int(sample["effective_mem_available_bytes"])
     if available < reserve:
-        raise MemoryError(
+        raise MemoryHeadroomError(
             f"COLAB_RAM_HEADROOM_EXHAUSTED: stage={stage}; "
             f"available_mib={available // 1048576}; "
             f"reserve_mib={reserve // 1048576}; "
@@ -263,6 +267,57 @@ def assert_memory_headroom(stage: str, *, reserve_bytes: int | None = None) -> d
             f"snapshot={_snapshot_path()}"
         )
     return sample
+
+
+def _reclaim_local_python_memory() -> None:
+    """Best-effort collection and return of free allocator pages, never global caches.
+
+    On glibc Linux, malloc_trim can return unused pages owned by this Python
+    process. It cannot release live object storage or change llama-server state.
+    """
+    import gc
+
+    gc.collect()
+    if os.name == "posix":
+        try:
+            import ctypes
+
+            trim = ctypes.CDLL(None).malloc_trim
+            trim.argtypes = [ctypes.c_size_t]
+            trim.restype = ctypes.c_int
+            trim(0)
+        except (AttributeError, OSError):
+            pass  # Not every POSIX allocator exposes this optional operation.
+
+
+def prepare_completion_memory_headroom() -> dict[str, Any]:
+    """Recover transient RAM pressure before sending any new native request.
+
+    Keep the same completion admission reserve. Collect only our process-local
+    unused storage and remeasure after bounded settling, rather than turning a
+    transient MemAvailable sample into a permanent backend failure. Sustained
+    pressure still fails closed; never replay an already-sent completion or
+    dispose of the model/cache while other requests might be active.
+    """
+    stage = "llama_completion_preflight"
+    try:
+        return assert_memory_headroom(stage)
+    except MemoryHeadroomError:
+        _reclaim_local_python_memory()
+    for remaining in range(4, 0, -1):
+        # First recheck immediately after collection; later checks permit the
+        # allocator/kernel to settle. No request exists yet at this boundary.
+        if remaining < 4:
+            time.sleep(0.5)
+        try:
+            result = assert_memory_headroom(stage)
+        except MemoryHeadroomError:
+            if remaining == 1:
+                raise
+        else:
+            print("COLAB_COMPLETION_MEMORY_RECOVERED: unchanged reserve; request admitted", flush=True)
+            return result
+    raise AssertionError("unreachable memory preflight state")
 
 
 def prepare_production_memory_headroom() -> dict[str, Any]:

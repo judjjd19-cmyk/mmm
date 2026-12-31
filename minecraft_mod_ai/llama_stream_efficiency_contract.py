@@ -446,9 +446,9 @@ class _StreamingCompletionClient:
         ):
             # Fail with a stage/snapshot diagnosis before creating another large
             # native prompt instead of racing the watchdog's emergency SIGTERM.
-            from .runtime_memory_watchdog import assert_memory_headroom
+            from .runtime_memory_watchdog import prepare_completion_memory_headroom
 
-            assert_memory_headroom("llama_completion_preflight")
+            prepare_completion_memory_headroom()
         if (
             not isinstance(payload, Mapping)
             or not url.rstrip("/").endswith("/chat/completions")
