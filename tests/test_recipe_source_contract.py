@@ -121,3 +121,36 @@ def test_new_item_identity_cannot_declare_two_different_materials(monkeypatch):
         run(entities, progress, transfers)
     assert entities == ENTITIES and transfers == {}
     assert not any(k.startswith("recipe-source-contract") for k in progress)
+
+
+def test_rejected_counted_material_witness_returns_exact_owner_feedback(monkeypatch):
+    invalid = deepcopy(UNITS)
+    invalid[0]["inputs"][0]["quote"] = "2 raw copper"
+    calls = []
+    answers = iter([{"resource_role": "material_transfer"}, {"units": invalid},
+                    {"units": UNITS}, BINDINGS,
+                    {"coverage": "complete", "u0": "exact", "u1": "exact"}])
+
+    def answer(router, role, messages, **kwargs):
+        context = json.loads(messages[-1]["content"])
+        calls.append((kwargs["description"], context))
+        if len(calls) == 3:
+            assert context["prior_rejection"] == "SOURCE_TRANSFER_QUANTITY_WITNESS_MUST_BE_SEPARATE"
+            feedback = context["prior_repair_evidence"]
+            assert feedback["stage"] == "Partition source-owned transfer units"
+            assert feedback["rejected_candidate"] == {"units": invalid}
+            diagnostic = feedback["diagnostic"]
+            assert diagnostic["field"] == "quote"
+            assert diagnostic["unit_index"] == 0 and diagnostic["input_index"] == 0
+            assert diagnostic["source_ref"] == "resource.purpose"
+            assert diagnostic["clause"] == CLAUSES[0]
+            assert diagnostic["candidate_input"] == invalid[0]["inputs"][0]
+            assert diagnostic["source_span"] == [12, 24]
+            assert diagnostic["expected"]
+        return next(answers)
+
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", answer)
+    entities, progress, transfers = deepcopy(ENTITIES), {}, {}
+    assert run(entities, progress, transfers) == []
+    assert [r["ingredients"] for r in transfers["0"]] == [["raw_copper"] * 2, ["raw_tin"] * 3]
+    assert len(calls) == 5 and set(entities) == {*ENTITIES, "raw_copper", "raw_tin"}

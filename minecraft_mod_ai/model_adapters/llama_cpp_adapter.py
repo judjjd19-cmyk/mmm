@@ -22,6 +22,7 @@ from ..llama_sse_protocol import (
     LlamaNativeResponseFormatError,
     is_recoverable_native_format_error,
 )
+from ..runtime_memory_watchdog import recover_native_completion_admission
 from ..model_tool_aliases import resolve_exposed_model_tool
 from ..source_edit_scalar_protocol_contract import SOURCE_EDIT_PARAMETER_ALIASES
 from ..llama_completion_liveness_contract import is_degenerate_decode_error as _is_degenerate_decode_error
@@ -149,7 +150,7 @@ def _native_format_replay_request(request: GenerationRequest) -> GenerationReque
             },
         )
     return replace(request, metadata=metadata, messages=messages)
-
+@recover_native_completion_admission
 def _generate_one_turn(
     adapter: "LlamaCppAdapter",
     server_url: str,
@@ -158,7 +159,6 @@ def _generate_one_turn(
     if request.tools:
         return _native_tool_completion(adapter, server_url, request)
     return _plain_completion(adapter, server_url, request)
-
 
 class LlamaCppAdapter(ModelAdapter):
     """OpenAI-compatible client for the managed native llama-server."""

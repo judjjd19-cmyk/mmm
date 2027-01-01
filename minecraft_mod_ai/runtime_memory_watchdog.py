@@ -5,6 +5,8 @@ import os
 import signal
 import threading
 import time
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ _THREAD: threading.Thread | None = None
 _MANAGED_PID: int | None = None
 _MIN_AVAILABLE: int | None = None
 _KERNEL_MONITOR_ENABLED = False
+_ACTIVE_COMPLETION_LEASES: dict[str, int] = {}
 _MEMORY_GUARD_MIB = 2048  # Fail closed before a Colab kernel is OOM-killed.
 
 
@@ -244,6 +247,10 @@ class MemoryHeadroomError(MemoryError):
     """A measured admission rejection, not an allocator failure or an OOM kill."""
 
 
+class CompletionMemoryAdmissionError(MemoryHeadroomError):
+    """The completion guard rejected admission before any HTTP generation."""
+
+
 def assert_memory_headroom(stage: str, *, reserve_bytes: int | None = None) -> dict[str, Any]:
     """Reject new heavyweight allocations when cgroup memory is near exhausted.
 
@@ -313,6 +320,77 @@ def prepare_completion_memory_headroom() -> dict[str, Any]:
         result = assert_memory_headroom(stage)
     print("COLAB_COMPLETION_MEMORY_RECOVERED: unchanged reserve; request admitted", flush=True)
     return result
+
+
+@contextmanager
+def managed_completion_lease(server_url: str):
+    """Track exact managed generation use; external endpoints acquire no lease."""
+    from . import llama_server_autotune as owner
+
+    with owner._AUTOTUNE_LOCK:
+        identity = owner.managed_server_generation_identity(server_url)
+        if identity:
+            _ACTIVE_COMPLETION_LEASES[identity] = _ACTIVE_COMPLETION_LEASES.get(identity, 0) + 1
+    try:
+        yield identity
+    finally:
+        if identity:
+            with owner._AUTOTUNE_LOCK:
+                count = _ACTIVE_COMPLETION_LEASES[identity] - 1
+                if count:
+                    _ACTIVE_COMPLETION_LEASES[identity] = count
+                else:
+                    del _ACTIVE_COMPLETION_LEASES[identity]
+
+
+def recover_idle_completion_memory(config: Any, request: Any, *,
+                                   server_url: str, identity: str) -> str | None:
+    """One guarded recovery of an unsent request, never of an active peer."""
+    from . import llama_server_autotune as owner
+
+    if not identity or not os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip():
+        return None
+    with owner._AUTOTUNE_LOCK:
+        if owner.managed_server_generation_identity(server_url) != identity:
+            return None
+        if _ACTIVE_COMPLETION_LEASES.get(identity, 0):
+            return None
+        try:
+            assert_memory_headroom("llama_completion_preflight")
+            return server_url
+        except MemoryHeadroomError:
+            # All native request leases are idle at this exact generation.
+            # Only the owned process is released; startup and completion each
+            # enforce their original measured reserves on the replacement.
+            owner._shutdown_managed_server()
+    print("COLAB_COMPLETION_MEMORY_HANDOFF: idle owned generation released", flush=True)
+    return owner.ensure_tuned_server(config, request)
+
+
+def recover_native_completion_admission(generate):
+    """Rebuild the same turn against a replacement before its first HTTP send."""
+    @wraps(generate)
+    def run(adapter, server_url, request):
+        with managed_completion_lease(server_url) as identity:
+            try:
+                return generate(adapter, server_url, request)
+            except CompletionMemoryAdmissionError as exc:
+                admission_error = exc
+        try:
+            replacement = recover_idle_completion_memory(
+                adapter.config, request, server_url=server_url, identity=identity,
+            )
+        except Exception as recovery_error:
+            raise recovery_error from admission_error
+        if replacement is None:
+            raise admission_error
+        # Rebuild payload/LoRA/context for the exact original request, then run
+        # unchanged completion admission. Never recurse on sustained pressure.
+        with managed_completion_lease(replacement) as replacement_identity:
+            if not replacement_identity:
+                raise admission_error
+            return generate(adapter, replacement, request)
+    return run
 
 
 def prepare_production_memory_headroom() -> dict[str, Any]:

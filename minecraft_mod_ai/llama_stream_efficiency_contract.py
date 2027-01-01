@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import contextmanager
 from functools import wraps
 from typing import Any
 
@@ -405,6 +406,43 @@ def _post_native_tool_completion(client: Any, url: str, kwargs: Mapping[str, Any
         ) from exc
 
 
+def _prepare_native_completion_admission() -> None:
+    from .runtime_memory_watchdog import (
+        CompletionMemoryAdmissionError, MemoryHeadroomError, prepare_completion_memory_headroom,
+    )
+
+    try:
+        prepare_completion_memory_headroom()
+    except MemoryHeadroomError as exc:
+        raise CompletionMemoryAdmissionError(str(exc)) from exc
+
+
+def _native_completion_transport_lease(url: str):
+    from .runtime_memory_watchdog import managed_completion_lease
+
+    normalized = url.rstrip("/")
+    endpoint = normalized.removesuffix("/chat/completions")
+    return managed_completion_lease(endpoint if endpoint != normalized else "")
+
+
+def _leased_native_post(method):
+    @wraps(method)
+    def post(self, url, **kwargs):
+        with _native_completion_transport_lease(url):
+            return method(self, url, **kwargs)
+    return post
+
+
+def _leased_native_stream(transport):
+    @wraps(transport)
+    @contextmanager
+    def stream(self, method, url, **kwargs):
+        with _native_completion_transport_lease(url):
+            with transport(self, method, url, **kwargs) as response:
+                yield response
+    return stream
+
+
 class _StreamingCompletionClient:
     """Reuse one HTTP client and aggregate every chat completion through SSE."""
 
@@ -417,6 +455,7 @@ class _StreamingCompletionClient:
     def close(self) -> Any:
         return self._client.close()
 
+    @_leased_native_stream
     def stream(self, method: str, url: str, **kwargs: Any) -> Any:
         stream_kwargs = dict(kwargs)
         payload = stream_kwargs.get("json")
@@ -437,6 +476,7 @@ class _StreamingCompletionClient:
         )
         return self._client.stream(method, url, **stream_kwargs)
 
+    @_leased_native_post
     def post(self, url: str, **kwargs: Any) -> Any:
         payload = kwargs.get("json")
         if (
@@ -446,9 +486,7 @@ class _StreamingCompletionClient:
         ):
             # Fail with a stage/snapshot diagnosis before creating another large
             # native prompt instead of racing the watchdog's emergency SIGTERM.
-            from .runtime_memory_watchdog import prepare_completion_memory_headroom
-
-            prepare_completion_memory_headroom()
+            _prepare_native_completion_admission()
         if (
             not isinstance(payload, Mapping)
             or not url.rstrip("/").endswith("/chat/completions")
