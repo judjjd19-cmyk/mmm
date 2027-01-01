@@ -23,7 +23,22 @@ VERSION = "recipe-source-contract-v4"
 
 
 class TransferContractRejected(ValueError):
-    pass
+    """Rejected unpublished candidate with exact owner/validator evidence."""
+
+    def __init__(self, message, *, diagnostic=None, stage=None, rejected_candidate=None):
+        super().__init__(message)
+        self.diagnostic = dict(diagnostic or {})
+        self.stage = stage
+        self.rejected_candidate = deepcopy(rejected_candidate)
+
+    def bind_candidate(self, stage, candidate):
+        self.stage = stage
+        self.rejected_candidate = deepcopy(candidate)
+        return self
+
+    def repair_evidence(self):
+        return {"stage": self.stage, "rejected_candidate": self.rejected_candidate,
+                "diagnostic": deepcopy(self.diagnostic)}
 
 
 def _source_texts(source):
@@ -336,50 +351,85 @@ def _source_quantity(clause, start, end):
     return value
 
 
+def _validate_input_witness(clause, item, source, forbidden):
+    quote, ordinal, quantity = item["quote"], item["occurrence"], item["quantity"]
+    matches = _occurrences(clause, quote)
+    if type(ordinal) is not int or not 0 <= ordinal < len(matches):
+        raise TransferContractRejected("SOURCE_TRANSFER_PORT_WITNESS_DRIFT",
+            diagnostic={"field": "occurrence", "available_spans": matches,
+                        "expected": "Select a literal occurrence of the material quote."})
+    a, b = matches[ordinal]
+    # The material witness cannot absorb an attached count. Numbered declared
+    # identities remain legal only through exact same-owner port evidence.
+    cardinals = list(_cardinal_mentions(quote))
+    unsupported = re.search(r"(?<![\w])" + _UNSUPPORTED_CARDINAL + r"(?![\w])", quote, re.I)
+    if (cardinals or unsupported) and (source is None or _known_port(quote, source) is None):
+        raise TransferContractRejected("SOURCE_TRANSFER_QUANTITY_WITNESS_MUST_BE_SEPARATE",
+            diagnostic={"field": "quote", "source_span": [a, b],
+                        "embedded_cardinal_spans": [list(m.span()) for m in cardinals],
+                        "expected": "Quote the exact material without its attached cardinal; "
+                                    "retain that cardinal only in the quantity field."})
+    if any(a < y and x < b for x, y in forbidden):
+        raise TransferContractRejected("SOURCE_TRANSFER_PORT_WITNESS_OVERLAP",
+            diagnostic={"field": "quote", "source_span": [a, b],
+                        "occupied_spans": forbidden,
+                        "expected": "Disjoint material and result occurrences."})
+    expected = _source_quantity(clause, a, b) if type(quantity) is int else "integer quantity"
+    if quantity != expected or type(quantity) is not int:
+        raise TransferContractRejected("SOURCE_TRANSFER_QUANTITY_DRIFT",
+            diagnostic={"field": "quantity", "source_span": [a, b],
+                        "expected": expected, "observed": quantity})
+    return a, b
+
+
+def _validate_unit_witness(texts, unit, source, occupied):
+    ref, clause = unit["source_ref"], unit["clause"]
+    if ref not in texts:
+        raise TransferContractRejected("SOURCE_TRANSFER_WITNESS_DRIFT",
+            diagnostic={"field": "source_ref", "expected": "Owned source reference."})
+    start, end = _exact_interval(texts[ref], clause)
+    spans = occupied.setdefault(ref, [])
+    if any(start < b and a < end for a, b in spans):
+        raise TransferContractRejected("SOURCE_TRANSFER_WITNESS_OVERLAP",
+            diagnostic={"field": "clause", "source_span": [start, end], "occupied_spans": spans})
+    spans.append((start, end))
+    result_spans = _occurrences(clause, unit["result_quote"])
+    if not result_spans:
+        raise TransferContractRejected("SOURCE_TRANSFER_PORT_WITNESS_DRIFT",
+            diagnostic={"field": "result_quote", "expected": "Literal result in the clause."})
+    consumed = []
+    for index, item in enumerate(unit["inputs"]):
+        try:
+            consumed.append(_validate_input_witness(clause, item, source, consumed + result_spans))
+        except TransferContractRejected as error:
+            error.diagnostic.update(input_index=index, candidate_input=deepcopy(item))
+            raise
+
+
 def _validate_units(texts, units, source=None):
     occupied = {}
-    for unit in units:
-        ref, clause = unit["source_ref"], unit["clause"]
-        if ref not in texts:
-            raise TransferContractRejected("SOURCE_TRANSFER_WITNESS_DRIFT")
-        start, end = _exact_interval(texts[ref], clause)
-        spans = occupied.setdefault(ref, [])
-        if any(start < b and a < end for a, b in spans):
-            raise TransferContractRejected("SOURCE_TRANSFER_WITNESS_OVERLAP")
-        spans.append((start, end))
-        result_spans = _occurrences(clause, unit["result_quote"])
-        if not result_spans:
-            raise TransferContractRejected("SOURCE_TRANSFER_PORT_WITNESS_DRIFT")
-        consumed = []
-        for item in unit["inputs"]:
-            quote, ordinal, quantity = (
-                item["quote"],
-                item["occurrence"],
-                item["quantity"],
-            )
-            matches = _occurrences(clause, quote)
-            if type(ordinal) is not int or not 0 <= ordinal < len(matches):
-                raise TransferContractRejected("SOURCE_TRANSFER_PORT_WITNESS_DRIFT")
-            a, b = matches[ordinal]
-            # The quote identifies a material, not the surrounding count.
-            # An enclosed cardinal would otherwise evade the adjacent-quantity check.
-            embedded_count = any(_cardinal_mentions(quote)) or re.search(
-                r"(?<![\w])" + _UNSUPPORTED_CARDINAL + r"(?![\w])", quote, re.I
-            )
-            # Exact same-owner declared identity can legitimately contain a
-            # numeral (e.g. a numbered part). Its adjacent count is still checked.
-            if embedded_count and (
-                source is None or _known_port(quote, source) is None
-            ):
-                raise TransferContractRejected(
-                    "SOURCE_TRANSFER_QUANTITY_WITNESS_MUST_BE_SEPARATE"
-                )
-            if any(a < y and x < b for x, y in consumed + result_spans):
-                raise TransferContractRejected("SOURCE_TRANSFER_PORT_WITNESS_OVERLAP")
-            if type(quantity) is not int or quantity != _source_quantity(clause, a, b):
-                raise TransferContractRejected("SOURCE_TRANSFER_QUANTITY_DRIFT")
-            consumed.append((a, b))
+    for index, unit in enumerate(units):
+        try:
+            _validate_unit_witness(texts, unit, source, occupied)
+        except TransferContractRejected as error:
+            error.diagnostic.update(unit_index=index, source_ref=unit["source_ref"],
+                                    clause=unit["clause"], source_text=texts.get(unit["source_ref"]))
+            raise
 
+
+def _validate_transfer_candidate(stage, candidate, check):
+    try:
+        return check()
+    except TransferContractRejected as error:
+        error.bind_candidate(stage, candidate)
+        raise
+
+
+def _prior_repair_context(rejection):
+    if rejection is None:
+        return {"prior_rejection": None}
+    return {"prior_rejection": str(rejection),
+            "prior_repair_evidence": rejection.repair_evidence()}
 
 
 def _axis_candidates(source):
@@ -805,15 +855,20 @@ def _infer(generate, router, schema, context, instruction, description):
     try:
         Draft202012Validator(schema).validate(answer)
     except ValidationError as error:
-        raise TransferContractRejected("SOURCE_TRANSFER_SCHEMA_REJECTED: " + error.message) from error
+        raise TransferContractRejected("SOURCE_TRANSFER_SCHEMA_REJECTED: " + error.message,
+            stage=description, rejected_candidate=answer,
+            diagnostic={"field_path": list(error.absolute_path),
+                        "schema_path": list(error.absolute_schema_path),
+                        "expected": error.message}) from error
     return answer
 
 
 def _author_contract(generate, router, source, texts, runtime_only, occupied, rejection):
     axes = _axis_candidates(source)
+    feedback = _prior_repair_context(rejection)
     units = _infer(generate, router, _unit_schema(texts, source), {
         "source": source, "source_texts": texts, "parameter_axes": axes,
-        "prior_rejection": rejection,
+        **feedback,
     }, "Partition the exact resource into its complete set of independent physical inventory "
        "conversion templates before selecting any registry item. A generic source clause that "
        "defines a family is authored ONCE, with axis_ref selected from parameter_axes if its "
@@ -824,15 +879,19 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
        "a unique minimal exact clause from one source_ref, and copy its exact result and "
        "consumed material phrases from that clause. Do not count summary descriptions twice, "
        "merge separate alternatives, include nonconsumed context, or invent a source quote. "
+       "Material quote excludes the attached cardinal; count belongs only in quantity. "
+       "When prior_repair_evidence exists, correct the actual rejected candidate and "
+       "diagnostic using the same owned source. Preserve other valid witnesses. "
        "Registry definitions, the original requirement, and exact same-owner execution "
        "records may supply missing source detail. Context does not independently grant "
        "this resource authority over a different action. Do not invent absent material facts.",
        "Partition source-owned transfer units")["units"]
-    _validate_units(texts, units, source)
+    _validate_transfer_candidate("Partition source-owned transfer units", {"units": units},
+        lambda: _validate_units(texts, units, source))
     cases, domain = {}, {}
     if any("axis_ref" in unit for unit in units):
         domain = _infer(generate, router, _case_domain_schema(source, units), {
-            "source": source, "templates": units, "parameter_axes": axes, "prior_rejection": rejection,
+            "source": source, "templates": units, "parameter_axes": axes, **feedback,
         }, "Determine the complete applicable finite source axis value domain for each candidate "
            "result independently, before choosing any input mapping. Use literal concrete value "
            "evidence and exact source authority. Empty means not an applicable result; reject "
@@ -840,7 +899,7 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
            "Do not invent a domain from a target ID. Include every source-defined applicable case, "
            "including multiple distinct conditions for one result when supported.", "Determine source transfer case domain")
         cases = _infer(generate, router, _case_schema(source, units), {
-            "source": source, "templates": units, "parameter_axes": axes, "prior_rejection": rejection,
+            "source": source, "templates": units, "parameter_axes": axes, **feedback,
         }, "Instantiate each generic transfer using concrete existing declared inventory IDs. "
            "For every candidate result key return every applicable source-defined axis value "
            "with its exact matching consumed item IDs, or an empty array only if not an "
@@ -849,11 +908,13 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
            "identity evidence never authorizes another action. Do not invent missing variants "
            "or source values. Include all actual cases without duplicates.", "Instantiate exact source transfer cases")
     templates = units
-    units = _expand_cases(source, templates, cases, domain)
+    units = _validate_transfer_candidate("Instantiate exact source transfer cases",
+        {"units": templates, "domain": domain, "cases": cases},
+        lambda: _expand_cases(source, templates, cases, domain))
     bindings = _infer(generate, router, _binding_schema(source, units, runtime_only), {
         "source": source, "units": {"u" + str(i): {**u, "input_ports": _inputs(u)}
                                       for i, u in enumerate(units)},
-        "prior_rejection": rejection,
+        **feedback,
     }, "Bind every fixed unit to actual physical inventory items. Select existing IDs for "
        "the same item, or declare a genuinely absent item at its exact port. A result is not "
        "a service, recipe key or registry. A harvested input is not its finished output. "
@@ -861,7 +922,8 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
        "Preserve each unit's conditions, metadata and execution authority in runtime_details; "
        "only independently executable ordinary native recipes may use vanilla_recipe with empty details.",
        "Bind fixed source transfer ports")
-    rows = _project_rows(units, bindings, occupied)
+    rows = _validate_transfer_candidate("Bind fixed source transfer ports",
+        {"units": units, "bindings": bindings}, lambda: _project_rows(units, bindings, occupied))
     review = _infer(generate, router, _review_schema(units), {"source": source, "templates": templates, "domain": domain, "cases": cases, "units": units, "rows": rows},
         "Independently verify all source-defined conversions, including missing alternatives. "
         "Check that each unit is exactly one real inventory conversion and each bound input, "
@@ -872,8 +934,10 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
         "a matching word. A proposed row or registered item is not its own evidence. Reject conflated alternatives, "
         "wrong physical roles, incomplete source coverage and lost conditions. Use complete and "
         "exact only for an entirely faithful collection.", "Admit source-bound material collection")
-    _require_review(review)
-    return {"units": templates, "domain": domain, "cases": cases, "bindings": bindings, "review": review}
+    contract = {"units": templates, "domain": domain, "cases": cases, "bindings": bindings, "review": review}
+    _validate_transfer_candidate("Admit source-bound material collection", {**contract, "rows": rows},
+        lambda: _require_review(review))
+    return contract
 
 
 def _replay(source, texts, runtime_only, occupied, receipt):
@@ -892,6 +956,17 @@ def _replay(source, texts, runtime_only, occupied, receipt):
     return _project_rows(units, contract["bindings"], occupied)
 
 
+def _author_with_source_repair(generate, router, source, texts, runtime_only, occupied):
+    try:
+        return _author_contract(generate, router, source, texts, runtime_only, occupied, None)
+    except TransferContractRejected as rejection:
+        try:
+            return _author_contract(generate, router, source, texts, runtime_only, occupied, rejection)
+        except TransferContractRejected as error:
+            error.repair_attempts = 1
+            raise error from rejection
+
+
 def author_source_bound_collection(router, source, entities, *, generate, runtime_only, progress=None, checkpoint=None):
     """One bounded source-level repair, with no partially published material IDs."""
     occupied = set(entities)
@@ -902,10 +977,7 @@ def author_source_bound_collection(router, source, entities, *, generate, runtim
     saved = (progress or {}).get(key)
     if saved is not None:
         return _replay(source, texts, runtime_only, occupied, saved)
-    try:
-        contract = _author_contract(generate, router, source, texts, runtime_only, occupied, None)
-    except TransferContractRejected as rejection:
-        contract = _author_contract(generate, router, source, texts, runtime_only, occupied, str(rejection))
+    contract = _author_with_source_repair(generate, router, source, texts, runtime_only, occupied)
     receipt = {"contract": contract, "sha256": digest([VERSION, source, runtime_only, sorted(occupied), contract])}
     rows = _replay(source, texts, runtime_only, occupied, receipt)
     if checkpoint is not None:
