@@ -381,14 +381,8 @@ def _artifact_failure_evidence(job, error, *, stage, validated, dependency_ids):
     # An exhausted author repair or an unowned compiler fault is terminal at
     # this boundary. Preserve the exact evidence in the existing durable trace
     # rather than asking a different artifact author to guess a repair.
-    from .construction_project_compile import JavaCompilationFailure
-    cause, seen = error, set()
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
-        if isinstance(cause, JavaCompilationFailure):
-            details["compiler_context"] = cause.author_context()
-            break
-        cause = cause.__cause__ or cause.__context__
+    from .java_compile_feedback import compiler_failure_details
+    details.update(compiler_failure_details(error))
     emit_root_cause("artifact_job_failure", stage="generation", operation=stage,
         result="FAIL", exc=error, details=details)
 

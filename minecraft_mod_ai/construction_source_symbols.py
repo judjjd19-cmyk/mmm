@@ -63,6 +63,14 @@ def _resolve(value, unit, known):
     return next(iter(unique)) + array if len(unique) == 1 else ""
 
 
+def _source_symbol_id(owner, member, kind, parameters):
+    """Java fields and callable declarations occupy distinct namespaces."""
+    key = owner + "#" + member
+    if kind != "field":
+        key += "(" + ",".join(x["type"] for x in parameters) + ")"
+    return key
+
+
 def inspected_project_source_symbols(source_pages, inspected_symbols):
     if not isinstance(source_pages, Mapping):
         raise ValueError("CONSTRUCTION_SOURCE_PAGES_INVALID")
@@ -153,11 +161,7 @@ def inspected_project_source_symbols(source_pages, inspected_symbols):
                     symbols[owner]['method_contract_complete'] = False
                 rejected.append({'path': unit['path'], 'name': member, 'reason': 'unresolved_throws_type'})
                 continue
-            # Java fields and methods occupy different declaration namespaces.
-            # A valid field f and zero-argument method f() must not collide.
-            symbol_id = owner + "#" + member
-            if kind != "field":
-                symbol_id += "(" + ",".join(x["type"] for x in parameters) + ")"
+            symbol_id = _source_symbol_id(owner, member, kind, parameters)
             if symbol_id in symbols:
                 raise ValueError("CONSTRUCTION_DUPLICATE_SOURCE_SIGNATURE: " + symbol_id)
             symbols[symbol_id] = {
