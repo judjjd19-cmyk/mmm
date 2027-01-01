@@ -304,20 +304,15 @@ def prepare_completion_memory_headroom() -> dict[str, Any]:
         return assert_memory_headroom(stage)
     except MemoryHeadroomError:
         _reclaim_local_python_memory()
-    for remaining in range(4, 0, -1):
-        # First recheck immediately after collection; later checks permit the
-        # allocator/kernel to settle. No request exists yet at this boundary.
-        if remaining < 4:
-            time.sleep(0.5)
-        try:
-            result = assert_memory_headroom(stage)
-        except MemoryHeadroomError:
-            if remaining == 1:
-                raise
-        else:
-            print("COLAB_COMPLETION_MEMORY_RECOVERED: unchanged reserve; request admitted", flush=True)
-            return result
-    raise AssertionError("unreachable memory preflight state")
+    try:
+        result = assert_memory_headroom(stage)
+    except MemoryHeadroomError:
+        # Allow the same 1.5 s settling window without polling /proc or
+        # rewriting snapshots every half second. The final check is mandatory.
+        time.sleep(1.5)
+        result = assert_memory_headroom(stage)
+    print("COLAB_COMPLETION_MEMORY_RECOVERED: unchanged reserve; request admitted", flush=True)
+    return result
 
 
 def prepare_production_memory_headroom() -> dict[str, Any]:

@@ -24,9 +24,13 @@ def _exhausted() -> LlamaCompletionBoundaryError:
     )
 
 
+MUSE = "Muse-Glimmer-1.5-30B-Nagi-v2"
+QWEN = "Qwen4-35B-A3B-KLX-IQ1_S"
+
+
 class _StatePageRouter(ModelRouter):
-    def __init__(self, responses):
-        super().__init__(profile="t4_local")
+    def __init__(self, responses, profile):
+        super().__init__(profile=profile)
         self.config = self.registry.role(self.profile, "planner")
         self.responses = iter(responses)
         self.requests = []
@@ -57,23 +61,30 @@ def _variable_unit_page():
     ("double", "N/A", "unitless"),
     ("int", "ticks", "ticks"),
 ])
-def test_typed_variable_unit_page_distinguishes_absence_from_missing(kind, authored, canonical):
+@pytest.mark.parametrize("profile", [MUSE, QWEN])
+def test_typed_variable_unit_page_distinguishes_absence_from_missing(kind, authored, canonical, profile):
     record = {"type": kind, "owner": "world", "unit": authored}
-    router = _StatePageRouter([record])
+    router = _StatePageRouter([record], profile)
     assert design._generate_authored_chunk(
         router, "Track the state of a world object.", page=_variable_unit_page(),
         record_counts={"variables": 1},
         on_additional_call=lambda: pytest.fail("a valid unit must not retry"),
     ) == {"variables": [{**record, "unit": canonical}]}
     assert len(router.requests) == 1
-    assert router.requests[0][2]["chat_template_kwargs"]["reasoning_effort"] == "off"
+    payload = router.requests[0][2]
+    if profile == MUSE:
+        assert payload["reasoning_effort"] == "low"
+        assert "chat_template_kwargs" not in payload
+    else:
+        assert payload["chat_template_kwargs"]["reasoning_effort"] == "off"
 
 
 @pytest.mark.parametrize("correction", ["ticks", "TBD"])
-def test_unauthored_unit_corrects_only_one_field_or_fails(correction):
+@pytest.mark.parametrize("profile", [MUSE, QWEN])
+def test_unauthored_unit_corrects_only_one_field_or_fails(correction, profile):
     records = [{"type": "boolean", "owner": "world", "unit": "flag"},
                {"type": "long", "owner": "server", "unit": "TODO"}]
-    router = _StatePageRouter([*records, {"unit": correction}])
+    router = _StatePageRouter([*records, {"unit": correction}], profile)
     costs = []
 
     def generate():
@@ -93,8 +104,13 @@ def test_unauthored_unit_corrects_only_one_field_or_fails(correction):
     ]
     assert costs == [1]
     _, messages, payload = router.requests[-1]
-    assert payload["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
-    assert payload["reasoning_budget_tokens"] == 4096
+    if profile == MUSE:
+        assert payload["reasoning_effort"] == "low"
+        assert "chat_template_kwargs" not in payload
+        assert "reasoning_budget_tokens" not in payload
+    else:
+        assert payload["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+        assert payload["reasoning_budget_tokens"] == 4096
     assert '"owner": "server", "type": "long"' in messages[-1]["content"]
 
 

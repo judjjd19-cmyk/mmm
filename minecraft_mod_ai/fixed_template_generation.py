@@ -598,6 +598,14 @@ def recover_host_schema_value(generate, decode, messages, response_schema):
     raise error from first_error
 
 
+def _infer_planner_page(generate, decode, messages, response_schema, *, single_pass):
+    """Leave the first rejection intact when the caller owns typed repair and its budget."""
+    if single_pass:
+        raw = generate(messages)
+        return raw, decode(raw)
+    return recover_host_schema_value(generate, decode, messages, response_schema)
+
+
 def generate_fixed_planner_value(
     router: Any,
     messages: Sequence[Mapping[str, Any]],
@@ -606,6 +614,7 @@ def generate_fixed_planner_value(
     output_token_ceiling: int | None = None,
     allow_repair_reasoning: bool = False,
     validate_planner_value: Any = None,
+    single_pass: bool = False,
 ) -> Any:
     """Generate bounded planner data and validate before publication or replay."""
     if validate_planner_value is not None and not callable(validate_planner_value):
@@ -665,7 +674,9 @@ def generate_fixed_planner_value(
                 output_token_ceiling=required_ceiling,
                 force_non_thinking=force_non_thinking,
             )
-        return recover_host_schema_value(generate, decode, messages, response_schema)
+        return _infer_planner_page(
+            generate, decode, messages, response_schema, single_pass=single_pass,
+        )
 
     from .construction_journal import JournaledConstructionRouter
     if isinstance(router, JournaledConstructionRouter):
@@ -704,6 +715,7 @@ def generate_fixed_template_value(
             router, messages, response_schema=response_schema,
             output_token_ceiling=output_token_ceiling,
             allow_repair_reasoning=allow_repair_reasoning,
+            single_pass=single_pass,
         )
     if not isinstance(response_schema, Mapping):
         raise TypeError("fixed-template generation requires a response_schema mapping")

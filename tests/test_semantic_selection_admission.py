@@ -93,8 +93,10 @@ def test_old_contradictory_reply_cannot_be_admitted():
     old = {"mode": "owned_block", "blocks": dict.fromkeys(names, False), "witness": "w"}
     old["blocks"]["cooking_station"] = True
     stored = {}
-    with pytest.raises(StructuredOutputValidationError):
-        invoke(JournalRouter([old]), names, checkpoint=lambda k, v: stored.update({k: v}))
+    router = JournalRouter([old, old])
+    with pytest.raises(StructuredOutputValidationError, match="mode"):
+        invoke(router, names, checkpoint=lambda k, v: stored.update({k: v}))
+    assert len(router.requests) == 2
     assert stored == {}
     # Replay the actual non-redundant selection ports against the new
     # transport, not a hard-coded correction in the production implementation.

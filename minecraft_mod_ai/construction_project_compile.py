@@ -5,6 +5,7 @@ It cannot certify gameplay; production Gradle and GameTest remain authoritative.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -15,6 +16,39 @@ from .java_source_closure import (
     _java_roots,
     _relative_java_path,
 )
+
+
+
+class JavaRepairContextCapacity(ValueError):
+    """The full mandatory compiler evidence cannot fit the active author."""
+
+
+class JavaCompilationFailure(ValueError):
+    """Exact compiler evidence for the owner of a rejected, unpublished unit.
+
+    The bounded display message remains compatible with existing diagnostics;
+    the author receives the original output and exact compiled bytes separately.
+    """
+    def __init__(self, diagnostic, *, target_path, source, companions):
+        self.diagnostic = diagnostic
+        self.target_path = target_path
+        self.source = source
+        self.dependency_signatures = ()
+        self.dependencies = tuple(
+            {"path": path, "sha256": hashlib.sha256(code.encode("utf-8")).hexdigest()}
+            for path, code in sorted(companions.items())
+        )
+        super().__init__("JAVA_PROJECT_ANALYSIS_FAILED: " + _trim_javac_output(diagnostic))
+
+    def author_context(self):
+        return {
+            "target_path": self.target_path,
+            "compiled_source": self.source,
+            "compiled_source_sha256": hashlib.sha256(self.source.encode("utf-8")).hexdigest(),
+            "diagnostic": self.diagnostic,
+            "dependencies": list(self.dependencies),
+            "dependency_signatures": list(self.dependency_signatures),
+        }
 
 
 def verify_java_source_with_dependencies(source: str, *, context: dict,
@@ -61,8 +95,8 @@ def verify_java_source_with_dependencies(source: str, *, context: dict,
         result = subprocess.run(cmd, cwd=temp, capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=120)
         if result.returncode:
-            raise ValueError('JAVA_PROJECT_ANALYSIS_FAILED: ' +
-                             _trim_javac_output(result.stderr or result.stdout))
+            raise JavaCompilationFailure(result.stderr or result.stdout,
+                target_path=target_path, source=source, companions=companions)
     return companions
 
 

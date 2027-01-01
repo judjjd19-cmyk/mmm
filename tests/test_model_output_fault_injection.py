@@ -5,6 +5,7 @@ import json
 import pytest
 
 from minecraft_mod_ai.fixed_template_generation import generate_fixed_template_value
+from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 
 
 SCHEMA = {
@@ -60,9 +61,10 @@ class ScriptedRouter:
     ],
 )
 def test_hostile_text_model_outputs_are_rejected(raw: str) -> None:
-    with pytest.raises(Exception):
+    router = ScriptedRouter(raw, raw)
+    with pytest.raises(StructuredOutputValidationError):
         generate_fixed_template_value(
-            ScriptedRouter(raw),
+            router,
             "planner",
             MESSAGES,
             response_schema=SCHEMA,
@@ -101,8 +103,9 @@ def test_model_transport_failures_are_not_silently_converted_to_success(failure:
 def test_undeclared_evidence_cannot_cross_fixed_host_schema() -> None:
     # The schema declares only 'answer'. Silently preserving evidence_refs
     # would grant an unvalidated model-owned extension host authority.
-    router = ScriptedRouter(json.dumps({"answer": "ok", "evidence_refs": ["fixture:1"]}))
-    with pytest.raises(Exception, match="evidence_refs"):
+    raw = json.dumps({"answer": "ok", "evidence_refs": ["fixture:1"]})
+    router = ScriptedRouter(raw, raw)
+    with pytest.raises(StructuredOutputValidationError, match="evidence_refs"):
         generate_fixed_template_value(
             router,
             "planner",
@@ -141,10 +144,11 @@ def test_nested_undeclared_model_fields_are_rejected() -> None:
 def test_wrapped_model_json_cannot_hide_extra_fields_during_recovery() -> None:
     # llama.cpp may wrap a valid JSON object with thinking prose. The recovery
     # parser may normalize its envelope, but cannot launder undeclared fields.
-    router = ScriptedRouter(
+    raw = (
         'analysis complete\\n{"answer":"ok","evidence_refs":["untrusted"]}'
     )
-    with pytest.raises(Exception, match="evidence_refs"):
+    router = ScriptedRouter(raw, raw)
+    with pytest.raises(StructuredOutputValidationError, match="evidence_refs"):
         generate_fixed_template_value(
             router, "planner", MESSAGES,
             response_schema=SCHEMA, enable_tools=False,

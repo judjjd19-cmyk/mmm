@@ -95,7 +95,7 @@ def test_host_catalogue_cannot_repeat_ids():
 
 def test_original_failure_before_model_and_corrected_group_after():
     # Four registered variants reproduce the failed transport shape.
-    # The generic gate must continue rejecting uniqueItems.
+    # Only the host enforces uniqueness. The native sampler never receives it.
     candidates = {key: {"entity_id": key, "kind": "block", "requirement_refs": ["req"]}
                   for key in ("a", "b", "c", "d")}
     row = {"behavior_id": "advance", "requirement_id": "req",
@@ -105,12 +105,17 @@ def test_original_failure_before_model_and_corrected_group_after():
         "type": "array", "items": {"type": "string", "enum": sorted(candidates)},
         "uniqueItems": True, "maxItems": len(candidates)}},
         "required": ["blocks"], "additionalProperties": False}
-    router = Router({"blocks": dict.fromkeys(candidates, True)})
+    legacy_router = Router({"blocks": ["a", "a"]})
+    legacy_messages = [{"role": "user", "content": "Select physical owners."}]
     with pytest.raises(ModelConfigurationError, match="MODEL_SCHEMA_HOST_ONLY_CONSTRAINT.*uniqueItems"):
-        router.generate_structured_data("planner",
-            [{"role": "user", "content": "Select physical owners."}],
-            data_name="select_block_instance_sampling_group_advance", parameters=legacy)
-    assert router.requests == []
+        assert_atomic_model_schema(legacy, surface="legacy sampler")
+    assert legacy_router.generate_structured_data(
+        "planner", legacy_messages, data_name="legacy_group", parameters=legacy
+    ) == {"blocks": ["a"]}
+    assert len(legacy_router.requests) == 2
+    assert all("uniqueItems" not in r.response_schema["properties"]["blocks"]
+               for r in legacy_router.requests)
+    router = Router({"blocks": dict.fromkeys(candidates, True)})
     assert _choose_group(router, row, candidates) == sorted(candidates)
     assert len(router.requests) == 1
     router.answer = {"blocks": dict.fromkeys(candidates, False)}

@@ -153,7 +153,11 @@ def inspected_project_source_symbols(source_pages, inspected_symbols):
                     symbols[owner]['method_contract_complete'] = False
                 rejected.append({'path': unit['path'], 'name': member, 'reason': 'unresolved_throws_type'})
                 continue
-            symbol_id = owner + "#" + member + "(" + ",".join(x["type"] for x in parameters) + ")"
+            # Java fields and methods occupy different declaration namespaces.
+            # A valid field f and zero-argument method f() must not collide.
+            symbol_id = owner + "#" + member
+            if kind != "field":
+                symbol_id += "(" + ",".join(x["type"] for x in parameters) + ")"
             if symbol_id in symbols:
                 raise ValueError("CONSTRUCTION_DUPLICATE_SOURCE_SIGNATURE: " + symbol_id)
             symbols[symbol_id] = {

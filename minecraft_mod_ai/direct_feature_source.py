@@ -237,6 +237,12 @@ def feature_messages(router, instruction, task, schema, project, content, events
         return messages(_feature_payload(*evidence, 16384, guard))
     reserve = usage.context_tokens // 3 + guard
     room = usage.remaining_tokens - reserve
+    if task.get("compiler_context") and room < 0:
+        # Exact compiler evidence is mandatory; never silently truncate it
+        # just to make a repair prompt appear to fit.
+        from .construction_project_compile import JavaRepairContextCapacity
+        raise JavaRepairContextCapacity(
+            "JAVA_REPAIR_CONTEXT_CAPACITY: complete compiler evidence and response do not fit")
     # A byte is a conservative bound, but long Java packages tokenize much
     # more compactly. Probe at the output budget estimator’s three bytes per token.
     # Only use it with an actual measurement on the same model slot.

@@ -323,7 +323,7 @@ def author_state_semantic_page(
                 "planner",
                 messages,
                 response_schema=row_schema,
-                enable_tools=False,
+                enable_tools=False, single_pass=True,
                 description=(
                     f"Author state row projection {concern}[{index}]: "
                     + ", ".join(active_fields)
@@ -542,7 +542,7 @@ def _author_condition_object(
             instruction=instruction,
         ),
         response_schema=dict(schema),
-        enable_tools=False,
+        enable_tools=False, single_pass=True,
         description=description,
         output_token_ceiling=effective_structured_output_token_ceiling(schema),
     )
@@ -1130,7 +1130,7 @@ def _author_mutation_object(
             instruction=instruction,
         ),
         response_schema=dict(schema),
-        enable_tools=False,
+        enable_tools=False, single_pass=True,
         description=description,
         output_token_ceiling=effective_structured_output_token_ceiling(schema),
     )
