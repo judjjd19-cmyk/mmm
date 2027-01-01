@@ -33,7 +33,8 @@ def trial(monkeypatch):
 
     def check(stage):
         states.checks.append(stage)
-        if states.available < 1024:
+        reserve = 2048 if stage == "llama_server_startup" else 1024
+        if states.available < reserve:
             raise watchdog.MemoryHeadroomError(
                 "COLAB_RAM_HEADROOM_EXHAUSTED: available_mib=1014; reserve_mib=1024"
             )
@@ -41,6 +42,7 @@ def trial(monkeypatch):
 
     def shutdown():
         states.stopped.append(owner._MANAGED_PROCESS)
+        states.available = getattr(states, "after_shutdown", 4096)
         monkeypatch.setattr(owner, "_MANAGED_PROCESS", None)
         monkeypatch.setattr(owner, "_MANAGED_URL", None)
         monkeypatch.setattr(owner, "_MANAGED_KEY", None)
@@ -81,7 +83,7 @@ def test_memory_admission_relaunches_only_owned_idle_and_resends_unchanged(trial
     assert states.sent == [(NEW + "/chat/completions", {
         "stream": True, "messages": list(request.messages),
     })]
-    assert states.checks == ["llama_completion_preflight"] * 5
+    assert states.checks == ["llama_completion_preflight"] * 4 + ["llama_server_startup", "llama_completion_preflight"]
 
 
 def test_memory_admission_does_not_restart_peer_or_external_endpoint(trial):
@@ -156,3 +158,181 @@ def test_relaunch_failure_keeps_original_admission_diagnosis_and_never_posts(tri
     assert "available_mib=1014" in str(raised.value.__cause__)
     assert states.stopped == [old]
     assert states.sent == []
+
+
+def test_midflight_native_unavailability_replays_only_unpublished_owned_turn(trial, monkeypatch):
+    from minecraft_mod_ai.llama_sse_protocol import LlamaServerUnavailableError
+
+    states, adapter, request, old = trial
+    states.available = 2048
+    calls = []
+    monkeypatch.setattr(owner, "_server_url_is_ready", lambda *args, **kwargs: False)
+
+    def plain(_adapter, url, received):
+        assert received is request
+        calls.append((url, received))
+        if url == OLD:
+            old.poll = lambda: -15
+            states.available = 741
+            raise LlamaServerUnavailableError(503, {
+                "code": 503, "type": "unavailable_error", "message": "server is shutting down",
+            })
+        return GenerationResponse(content="complete, not partial")
+
+    monkeypatch.setattr(adapter_module, "_plain_completion", plain)
+    assert adapter_module._generate_one_turn(adapter, OLD, request).content == "complete, not partial"
+    assert calls == [(OLD, request), (NEW, request)]
+    assert states.stopped == [old]
+    assert states.starts == [(adapter.config, request)]
+
+
+def test_midflight_unavailability_preserves_peer_and_never_restarts_external(trial, monkeypatch):
+    from minecraft_mod_ai.llama_sse_protocol import LlamaServerUnavailableError
+
+    states, adapter, request, _ = trial
+    states.available = 2048
+
+    def fail(*_args):
+        raise LlamaServerUnavailableError(503, {
+            "code": 503, "type": "unavailable_error", "message": "unavailable",
+        })
+
+    monkeypatch.setattr(adapter_module, "_plain_completion", fail)
+    with managed_completion_lease(OLD):
+        with pytest.raises(LlamaServerUnavailableError):
+            adapter_module._generate_one_turn(adapter, OLD, request)
+    with pytest.raises(LlamaServerUnavailableError):
+        adapter_module._generate_one_turn(adapter, "http://external/v1", request)
+    assert states.stopped == states.starts == []
+
+
+def test_native_structured_unavailable_error_remains_typed_at_response_boundary(monkeypatch):
+    import httpx
+    from minecraft_mod_ai.llama_sse_protocol import LlamaServerUnavailableError
+
+    payload = {"error": {"code": 503, "type": "unavailable_error",
+                         "message": "server is shutting down"}}
+    monkeypatch.setattr(adapter_module, "_post_completion",
+                        lambda *_: httpx.Response(503, json=payload))
+    with pytest.raises(LlamaServerUnavailableError) as raised:
+        adapter_module._completion_message(OLD, {})
+    assert raised.value.error == payload["error"]
+
+
+def test_archived_http503_payload_is_recovered_before_turn_publication(trial, monkeypatch):
+    import httpx
+
+    states, adapter, request, old = trial
+    states.available = 2048
+    payload = {"messages": list(request.messages), "max_tokens": 32}
+
+    def post(url, sent):
+        states.sent.append((url, sent))
+        if url == OLD:
+            old.poll = lambda: -15
+            states.available = 741
+            return httpx.Response(503, json={"error": {
+                "code": 503, "type": "unavailable_error", "message": "server is shutting down",
+            }})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "complete"}}]})
+
+    def plain(_adapter, url, received):
+        assert received is request
+        return adapter_module._plain_generation_response(adapter_module._completion_message(url, payload))
+
+    monkeypatch.setattr(adapter_module, "_post_completion", post)
+    monkeypatch.setattr(adapter_module, "_plain_completion", plain)
+    assert adapter_module._generate_one_turn(adapter, OLD, request).content == "complete"
+    assert states.sent == [(OLD, payload), (NEW, payload)]
+    assert states.stopped == [old]
+
+
+def test_relaunch_is_not_attempted_without_actual_startup_headroom(trial, monkeypatch):
+    from minecraft_mod_ai.llama_sse_protocol import LlamaServerUnavailableError
+    states, adapter, request, old = trial
+    states.available = 2048
+    states.after_shutdown = 1200
+
+    def fail(*_args):
+        old.poll = lambda: -15
+        raise LlamaServerUnavailableError(503, {"code": 503, "type": "unavailable_error"})
+
+    monkeypatch.setattr(adapter_module, "_plain_completion", fail)
+    with pytest.raises(watchdog.MemoryHeadroomError) as raised:
+        adapter_module._generate_one_turn(adapter, OLD, request)
+    assert isinstance(raised.value.__cause__, LlamaServerUnavailableError)
+    assert states.stopped == [old]
+    assert states.starts == states.sent == []
+
+
+def test_arbitrary_http503_is_not_native_unavailability(monkeypatch):
+    import httpx
+    monkeypatch.setattr(adapter_module, "_post_completion",
+                        lambda *_: httpx.Response(503, text="external maintenance"))
+    with pytest.raises(RuntimeError, match="external maintenance") as raised:
+        adapter_module._completion_message(OLD, {})
+    from minecraft_mod_ai.llama_sse_protocol import LlamaServerUnavailableError
+    assert not isinstance(raised.value, LlamaServerUnavailableError)
+
+
+def test_partial_native_sse_response_cannot_publish_and_only_owned_turn_is_replayed(trial, monkeypatch):
+    states, adapter, request, old = trial
+    states.available = 2048
+    payload = {"messages": list(request.messages), "max_tokens": 32}
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def iter_lines(self):
+            if self.endpoint.startswith(OLD):
+                yield 'data: {"choices":[{"delta":{"content":"partial"}}]}'
+                old.poll = lambda: -15
+                states.available = 741
+                yield 'data: {"error":{"code":503,"type":"unavailable_error","message":"server is shutting down"}}'
+            else:
+                yield 'data: {"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}'
+                yield 'data: [DONE]'
+
+    def stream(method, endpoint, **kwargs):
+        states.sent.append((endpoint, kwargs["json"]))
+        return nullcontext(Response(endpoint))
+
+    client = _StreamingCompletionClient(SimpleNamespace(stream=stream))
+
+    def post(url, sent):
+        return client.post(url + "/chat/completions", json=sent)
+
+    def plain(_adapter, url, received):
+        assert received is request
+        return adapter_module._plain_generation_response(adapter_module._completion_message(url, payload))
+
+    monkeypatch.setattr(adapter_module, "_post_completion", post)
+    monkeypatch.setattr(adapter_module, "_plain_completion", plain)
+    assert adapter_module._generate_one_turn(adapter, OLD, request).content == "complete"
+    assert [url for url, _ in states.sent] == [OLD + "/chat/completions", NEW + "/chat/completions"]
+    assert states.sent[0][1] == states.sent[1][1]
+    assert states.stopped == [old]
+
+
+def test_second_native_unavailability_does_not_recurse(trial, monkeypatch):
+    from minecraft_mod_ai.llama_sse_protocol import LlamaServerUnavailableError
+
+    states, adapter, request, old = trial
+    states.available = 2048
+    calls = []
+
+    def plain(_adapter, url, received):
+        calls.append((url, received))
+        if url == OLD:
+            old.poll = lambda: -15
+        raise LlamaServerUnavailableError(503, {"code": 503, "type": "unavailable_error"})
+
+    monkeypatch.setattr(adapter_module, "_plain_completion", plain)
+    with pytest.raises(LlamaServerUnavailableError):
+        adapter_module._generate_one_turn(adapter, OLD, request)
+    assert calls == [(OLD, request), (NEW, request)]
+    assert states.stopped == [old]
+    assert len(states.starts) == 1

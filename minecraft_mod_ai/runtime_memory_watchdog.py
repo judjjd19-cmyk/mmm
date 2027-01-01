@@ -10,6 +10,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from .llama_sse_protocol import LlamaServerUnavailableError
+
 _LOCK = threading.RLock()
 _STOP: threading.Event | None = None
 _THREAD: threading.Thread | None = None
@@ -363,22 +365,90 @@ def recover_idle_completion_memory(config: Any, request: Any, *,
             # Only the owned process is released; startup and completion each
             # enforce their original measured reserves on the replacement.
             owner._shutdown_managed_server()
+    return _relaunch_owned_completion_server(config, request)
+
+
+def _relaunch_owned_completion_server(config, request):
+    from . import llama_server_autotune as owner
+
+    # Verify headroom after releasing the old process, before any new weights
+    # are allocated, then keep the existing in-startup and completion guards.
+    _reclaim_local_python_memory()
+    assert_memory_headroom("llama_server_startup")
     print("COLAB_COMPLETION_MEMORY_HANDOFF: idle owned generation released", flush=True)
     return owner.ensure_tuned_server(config, request)
 
 
+def _capture_completion_owner(server_url, identity):
+    from . import llama_server_autotune as owner
+
+    with owner._AUTOTUNE_LOCK:
+        if identity and owner.managed_server_generation_identity(server_url) == identity:
+            return owner._MANAGED_PROCESS, owner._MANAGED_KEY
+    return None
+
+
+def _owned_generation_still_selected(owner, server_url, generation):
+    return (generation is not None
+            and owner._MANAGED_PROCESS is generation[0]
+            and owner._MANAGED_KEY == generation[1]
+            and str(owner._MANAGED_URL or "").rstrip("/") == server_url.rstrip("/"))
+
+
+def _reuse_if_healthy_after_unavailability(owner, server_url):
+    if owner._MANAGED_PROCESS.poll() is not None:
+        return False
+    if not owner._server_url_is_ready(server_url, attempts=1):
+        return False
+    try:
+        assert_memory_headroom("llama_completion_preflight")
+    except MemoryHeadroomError:
+        return False
+    return True
+
+
+def recover_owned_completion_unavailability(config, request, *, server_url, identity, generation):
+    """Recover an unpublished turn on the exact prior owned process, even if it exited."""
+    from . import llama_server_autotune as owner
+
+    if not identity or not os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip():
+        return None
+    with owner._AUTOTUNE_LOCK:
+        # A live-only identity check incorrectly loses a generation that exited
+        # during shutdown. Its captured process object/key/URL retain ownership.
+        if not _owned_generation_still_selected(owner, server_url, generation):
+            return None
+        if _ACTIVE_COMPLETION_LEASES.get(identity, 0):
+            return None
+        if _reuse_if_healthy_after_unavailability(owner, server_url):
+            return server_url
+        owner._shutdown_managed_server()
+    return _relaunch_owned_completion_server(config, request)
+
+
+def _recover_completion_failure(adapter, request, server_url, identity, generation, error):
+    if isinstance(error, CompletionMemoryAdmissionError):
+        return recover_idle_completion_memory(
+            adapter.config, request, server_url=server_url, identity=identity,
+        )
+    return recover_owned_completion_unavailability(
+        adapter.config, request, server_url=server_url, identity=identity, generation=generation,
+    )
+
+
 def recover_native_completion_admission(generate):
-    """Rebuild the same turn against a replacement before its first HTTP send."""
+    """Rebuild the unpublished turn once after typed admission or service failure."""
     @wraps(generate)
     def run(adapter, server_url, request):
         with managed_completion_lease(server_url) as identity:
+            generation = _capture_completion_owner(server_url, identity)
             try:
                 return generate(adapter, server_url, request)
-            except CompletionMemoryAdmissionError as exc:
+            except (CompletionMemoryAdmissionError, LlamaServerUnavailableError) as exc:
                 admission_error = exc
         try:
-            replacement = recover_idle_completion_memory(
-                adapter.config, request, server_url=server_url, identity=identity,
+            replacement = _recover_completion_failure(
+                adapter, request, server_url, identity, generation, admission_error,
             )
         except Exception as recovery_error:
             raise recovery_error from admission_error

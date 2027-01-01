@@ -15,12 +15,11 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any
-
 import httpx
 
 from ..llama_sse_protocol import (
     LlamaNativeResponseFormatError,
-    is_recoverable_native_format_error,
+    is_recoverable_native_format_error, raise_native_unavailability,
 )
 from ..runtime_memory_watchdog import recover_native_completion_admission
 from ..model_tool_aliases import resolve_exposed_model_tool
@@ -1164,6 +1163,7 @@ def _completion_message_impl(server_url: str, payload: Mapping[str, Any]) -> Map
 
     response = _post_completion(server_url, payload)
     if response.status_code >= 400:
+        raise_native_unavailability(response)
         body = _bounded_response_body(response)
         if _http_context_pressure(response.status_code, body):
             raise LlamaCompletionBoundaryError(

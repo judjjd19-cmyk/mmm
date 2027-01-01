@@ -19,6 +19,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from .llama_sse_protocol import raise_native_unavailability
+
 _MARKER = "_mmm_llama_finish_reason_classifier"
 CONTEXT_PRESSURE = "context_pressure"
 OUTPUT_EXHAUSTED = "output_exhausted"
@@ -230,6 +232,7 @@ def install(llama_cpp_module: Any) -> None:
     ) -> Mapping[str, Any]:
         response = llama_cpp_module._post_completion(server_url, payload)
         if response.status_code >= 400:
+            raise_native_unavailability(response)
             body = llama_cpp_module._bounded_response_body(response)
             if _http_context_pressure(response.status_code, body):
                 raise LlamaCompletionBoundaryError(

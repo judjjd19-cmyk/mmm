@@ -202,3 +202,88 @@ def test_declared_domain_unmaterialized_case_is_not_silently_omitted():
     })
     with pytest.raises(TransferContractRejected, match="DECLARED_DOMAIN_INCOMPLETE"):
         expanded(source, units, cases)
+
+
+def fixed_result_example():
+    source, units, _ = example()
+    clause = "Consume two matching precursor and create fixed_product for active_profile."
+    source["exact_source_record"]["purpose"] = clause
+    source["original_requirement"] = "Create one fixed_product for each active_profile."
+    units[0].update(clause=clause, result_quote="fixed_product")
+    source["materialized_item_targets"] = [
+        item for item in source["materialized_item_targets"] if item["id"].endswith("_precursor")
+    ] + [{"id": "fixed_product", "kind": "item", "role": "Finished product made from matching precursor.",
+          "requirement_refs": ["transform", "shared"], "source_clauses": [clause]},
+         {"id": "foreign_precursor", "kind": "item", "role": "crimson precursor",
+          "requirement_refs": ["unrelated"], "source_clauses": ["unrelated"]}]
+    cases = {"u0": {"fixed_product": [
+        {"value": value, "inputs": {"i0": value + "_precursor"}}
+        for value in ("amber", "violet")
+    ]}}
+    return source, units, cases
+
+
+def test_fixed_result_inherits_axis_values_from_owned_varying_materials():
+    from minecraft_mod_ai.recipe_source_contract import _case_schema
+    source, units, cases = fixed_result_example()
+    values = _case_schema(source, units)["properties"]["u0"]["properties"]["fixed_product"][
+        "items"]["properties"]["value"]["enum"]
+    assert values == ["amber", "violet"]
+    rows = expanded(source, units, cases)
+    assert {row["_case"]["value"] for row in rows} == {"amber", "violet"}
+    assert {row["_case"]["result"] for row in rows} == {"fixed_product"}
+
+
+def test_fixed_result_rejects_generic_and_wrong_material_witnesses():
+    source, units, cases = fixed_result_example()
+    generic = deepcopy(cases)
+    generic["u0"]["fixed_product"][0]["value"] = "precursor"
+    with pytest.raises((TransferContractRejected, ValidationError)):
+        expanded(source, units, generic)
+    wrong = deepcopy(cases)
+    wrong["u0"]["fixed_product"][0]["inputs"]["i0"] = "violet_precursor"
+    with pytest.raises(TransferContractRejected, match="VALUE_PORT_DRIFT"):
+        expanded(source, units, wrong)
+
+
+def test_fixed_result_case_decoder_uses_independently_admitted_exact_domain():
+    from minecraft_mod_ai.recipe_source_contract import _case_mapping_schema
+    source, units, cases = fixed_result_example()
+    domain = domain_for(cases)
+    schema = _case_mapping_schema(source, units, domain)
+    Draft202012Validator(schema).validate(cases)
+    short = {"u0": {"fixed_product": cases["u0"]["fixed_product"][:1]}}
+    with pytest.raises(ValidationError):
+        Draft202012Validator(schema).validate(short)
+
+
+def test_fixed_result_author_uses_exact_domain_before_binding_and_keeps_receipt():
+    source, units, cases = fixed_result_example()
+    domain = domain_for(cases)
+    bindings = {f"u{i}": {
+        "execution_owner": "runtime_action", "kind": "crafting_recipe",
+        "inputs": {"i0": value + "_precursor"}, "result": "fixed_product",
+        "runtime_details": "validate source state",
+    } for i, value in enumerate(("amber", "violet"))}
+    answers = iter([{"units": units}, domain, cases, bindings,
+                    {"coverage": "complete", "u0": "exact", "u1": "exact"}])
+    progress = {}
+
+    def generate(_router, _role, messages, **kwargs):
+        answer = next(answers)
+        if kwargs["description"] == "Instantiate exact source transfer cases":
+            assert json.loads(messages[-1]["content"])["admitted_case_domain"] == domain
+            entry = kwargs["response_schema"]["properties"]["u0"]["properties"]["fixed_product"]
+            assert entry["minItems"] == entry["maxItems"] == 2
+        return answer
+
+    result = author_source_bound_collection(
+        None, source, {}, generate=generate, runtime_only=True, progress=progress,
+    )
+    assert len(result) == 2 and len(progress) == 1
+    assert [row["ingredients"] for row in result] == [["amber_precursor"] * 2, ["violet_precursor"] * 2]
+    assert [row["result"] for row in result] == ["fixed_product"] * 2
+    assert author_source_bound_collection(
+        None, source, {}, generate=lambda *_a, **_kw: pytest.fail("replay called model"),
+        runtime_only=True, progress=progress,
+    ) == result
