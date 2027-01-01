@@ -524,6 +524,62 @@ def _role_has_value(role, value):
     return value.casefold() in {token.casefold() for token in _case_value_tokens(role)}
 
 
+def _eligible_case_inputs(catalogue, result_row):
+    return sorted(key for key, item in catalogue.items() if item["_direct"] or (
+        item["_linked"] and set(item.get("requirement_refs", []))
+        & set(result_row.get("requirement_refs", []))))
+
+
+def _varying_material_roles(source, unit, catalogue, inputs, fixed_result):
+    known_ports = {_known_port(quote, source) for quote in _inputs(unit).values()}
+    if None not in known_ports:
+        return []
+    invariant = known_ports | {fixed_result}
+    return [catalogue[key]["role"] for key in inputs if key not in invariant]
+
+
+def _distinct_material_value_candidates(roles):
+    """Literal evidence that distinguishes material alternatives, not shared role words."""
+    if len(roles) < 2:
+        return []
+    tokens = {token for role in roles for token in _case_value_tokens(role)}
+    return sorted(token for token in tokens if
+                  any(_role_has_value(role, token) for role in roles)
+                  and not all(_role_has_value(role, token) for role in roles))
+
+
+def _case_result_value_candidates(source, unit, axis, catalogue, name, inputs):
+    fixed_result = _known_port(unit["result_quote"], source)
+    declared = axis["declared_values"]
+    if fixed_result is None:
+        role = catalogue[name]["role"]
+        return (sorted(v for v in declared if _role_has_value(role, v))
+                if declared else _case_value_tokens(role))
+    if fixed_result != name:
+        return []
+    # A literal same-owner result may be constant across source-state cases.
+    # Its generic role need not distinguish the varying consumed material.
+    roles = _varying_material_roles(source, unit, catalogue, inputs, fixed_result)
+    if declared:
+        return sorted(v for v in declared if not roles or
+                      any(_role_has_value(role, v) for role in roles))
+    if len(roles) >= 2:
+        return _distinct_material_value_candidates(roles)
+    # No material-alternative vocabulary is identifiable here. Preserve the
+    # existing result-role evidence path rather than inventing new state values.
+    return _case_value_tokens(catalogue[name]["role"])
+
+
+def _case_entry(source, unit, axis, catalogue, name, row):
+    inputs = _eligible_case_inputs(catalogue, row)
+    values = _case_result_value_candidates(source, unit, axis, catalogue, name, inputs)
+    if not values:
+        return {"type": "array", "items": {"type": "string"}, "minItems": 0, "maxItems": 0}
+    case = _record({"value": {"type": "string", "enum": values},
+                    "inputs": _record({key: {"type": "string", "enum": inputs} for key in _inputs(unit)})})
+    return token_budgeted_array(case, min_items=0, source_max_items=len(values)) | {"uniqueItems": True}
+
+
 def _case_schema(source, units):
     catalogue = _case_catalogue(source)
     outputs = {key: row for key, row in sorted(catalogue.items()) if row["_direct"]}
@@ -533,27 +589,12 @@ def _case_schema(source, units):
     for i, unit in enumerate(units):
         if "axis_ref" not in unit:
             continue
-        result_fields = {}
         axis = _axis_candidates(source).get(unit["axis_ref"])
         if axis is None:
             raise TransferContractRejected("SOURCE_TRANSFER_CASE_AXIS_DRIFT")
-        for name, row in outputs.items():
-            values = (sorted(v for v in axis["declared_values"] if _role_has_value(row["role"], v))
-                      if axis["declared_values"] else _case_value_tokens(row["role"]))
-            if not values:
-                # Candidate remains explicitly in the manifest as inapplicable
-                # unless an exact source-backed value can be established.
-                result_fields[name] = {"type": "array", "items": {"type": "string"},
-                                       "minItems": 0, "maxItems": 0}
-                continue
-            inputs = sorted(k for k, item in catalogue.items() if item["_direct"] or (
-                item["_linked"] and set(item.get("requirement_refs", [])) & set(row.get("requirement_refs", []))))
-            case = _record({"value": {"type": "string", "enum": values},
-                            "inputs": _record({key: {"type": "string", "enum": inputs} for key in _inputs(unit)})})
-            result_fields[name] = token_budgeted_array(case, min_items=0, source_max_items=len(values)) | {"uniqueItems": True}
-        fields[f"u{i}"] = _record(result_fields)
+        fields[f"u{i}"] = _record({name: _case_entry(source, unit, axis, catalogue, name, row)
+                                   for name, row in outputs.items()})
     return _record(fields)
-
 
 def _case_domain_schema(source, units):
     """Independent admissible domain manifest, no proposed port mappings."""
@@ -570,6 +611,39 @@ def _case_domain_schema(source, units):
     })
 
 
+def _case_mapping_schema(source, units, domain):
+    """Bind the mapping actor to the separately authored exact value manifest."""
+    schema = _case_schema(source, units)
+    for template, targets in domain.items():
+        for result, values in targets.items():
+            entry = schema["properties"][template]["properties"][result]
+            entry["minItems"] = entry["maxItems"] = len(values)
+            if values:
+                entry["items"]["properties"]["value"]["enum"] = list(values)
+    return schema
+
+
+def _validate_case_domain_coverage(cases, domain):
+    for template, targets in domain.items():
+        for result, values in targets.items():
+            actual = [case["value"] for case in cases[template][result]]
+            if sorted(actual) != sorted(values):
+                raise TransferContractRejected("SOURCE_TRANSFER_CASE_DOMAIN_COVERAGE_DRIFT",
+                    diagnostic={"field": "value", "template": template, "result": result,
+                                "expected_domain": values, "observed_values": actual})
+
+
+def _require_unambiguous_case_result(source, unit, catalogue, result, value):
+    known = _known_port(unit["result_quote"], source)
+    if known is not None:
+        if known != result:
+            raise TransferContractRejected("SOURCE_TRANSFER_CASE_KNOWN_PORT_DRIFT")
+        return
+    if any(other != result and _role_has_value(row["role"], value)
+           for other, row in catalogue.items() if row["_direct"]):
+        raise TransferContractRejected("SOURCE_TRANSFER_CASE_VALUE_AMBIGUOUS")
+
+
 def _expand_cases(source, units, cases, domain=None):
     if not any("axis_ref" in unit for unit in units):
         if cases or domain:
@@ -581,11 +655,7 @@ def _expand_cases(source, units, cases, domain=None):
         Draft202012Validator(_case_domain_schema(source, units)).validate(domain)
     except ValidationError as error:
         raise TransferContractRejected("SOURCE_TRANSFER_CASE_SCHEMA_REJECTED: " + error.message) from error
-    for template, targets in domain.items():
-        for result, values in targets.items():
-            actual = [case["value"] for case in cases[template][result]]
-            if sorted(actual) != sorted(values):
-                raise TransferContractRejected("SOURCE_TRANSFER_CASE_DOMAIN_COVERAGE_DRIFT")
+    _validate_case_domain_coverage(cases, domain)
     catalogue, axes = _case_catalogue(source), _axis_candidates(source)
     expanded = []
     for i, unit in enumerate(units):
@@ -609,9 +679,7 @@ def _expand_cases(source, units, cases, domain=None):
                 seen.add(value.casefold())
                 # A state value must be distinguishable within this finite
                 # source-linked result family, not just a shared generic noun.
-                if any(other != result and _role_has_value(row["role"], value)
-                       for other, row in catalogue.items() if row["_direct"]):
-                    raise TransferContractRejected("SOURCE_TRANSFER_CASE_VALUE_AMBIGUOUS")
+                _require_unambiguous_case_result(source, unit, catalogue, result, value)
                 for key, material in item["inputs"].items():
                     target = catalogue[material]
                     known = _known_port(_inputs(unit)[key], source)
@@ -621,9 +689,6 @@ def _expand_cases(source, units, cases, domain=None):
                     # exact explicitly named invariant input need not vary.
                     if known != material and not _role_has_value(target["role"], value):
                         raise TransferContractRejected("SOURCE_TRANSFER_CASE_VALUE_PORT_DRIFT")
-                known_result = _known_port(unit["result_quote"], source)
-                if known_result is not None and known_result != result:
-                    raise TransferContractRejected("SOURCE_TRANSFER_CASE_KNOWN_PORT_DRIFT")
                 expanded.append({**unit, "_case": {"result": result, "inputs": item["inputs"],
                                   "value": value, "state": axis["state"], "context": axis["context"],
                                   "source_guard": axis["guard"]}})
@@ -896,15 +961,20 @@ def _author_contract(generate, router, source, texts, runtime_only, occupied, re
            "result independently, before choosing any input mapping. Use literal concrete value "
            "evidence and exact source authority. Empty means not an applicable result; reject "
            "unsupported state values and never assume a generic shared role word is a state value. "
+           "An exact fixed output can receive multiple distinct domain values grounded in the "
+           "same-owner varying consumed material roles, even when its own role is invariant. "
            "Do not invent a domain from a target ID. Include every source-defined applicable case, "
            "including multiple distinct conditions for one result when supported.", "Determine source transfer case domain")
-        cases = _infer(generate, router, _case_schema(source, units), {
-            "source": source, "templates": units, "parameter_axes": axes, **feedback,
+        cases = _infer(generate, router, _case_mapping_schema(source, units, domain), {
+            "source": source, "templates": units, "parameter_axes": axes,
+            "admitted_case_domain": domain, **feedback,
         }, "Instantiate each generic transfer using concrete existing declared inventory IDs. "
            "For every candidate result key return every applicable source-defined axis value "
            "with its exact matching consumed item IDs, or an empty array only if not an "
-           "applicable result. A value is a literal word in the result's role and every varying "
-           "material role, not a generic category name. The owned typed guard defines the axis; "
+           "applicable result. Use the exact admitted_case_domain values once each. A value "
+           "distinguishes each varying material or result role, not a generic category name. "
+           "A literal fixed result may be identical across distinct input-state values. "
+           "The owned typed guard defines the axis; "
            "identity evidence never authorizes another action. Do not invent missing variants "
            "or source values. Include all actual cases without duplicates.", "Instantiate exact source transfer cases")
     templates = units

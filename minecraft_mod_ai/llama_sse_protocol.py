@@ -16,6 +16,24 @@ class LlamaSseServerError(RuntimeError):
         super().__init__(str(self.error.get("message", "llama-server stream error")))
 
 
+class LlamaServerUnavailableError(LlamaSseServerError):
+    """A structured native service-unavailable reply, before turn publication."""
+
+
+def raise_native_unavailability(response: Any) -> None:
+    """Preserve the protocol's typed 503 without classifying arbitrary HTTP errors."""
+    if response.status_code != 503:
+        return
+    try:
+        data = response.json()
+    except (TypeError, ValueError):
+        return
+    error = data.get("error") if isinstance(data, Mapping) else None
+    if isinstance(error, Mapping) and error.get("type") == "unavailable_error":
+        if error.get("code") == 503:
+            raise LlamaServerUnavailableError(503, error)
+
+
 class LlamaNativeResponseFormatError(RuntimeError):
     """llama.cpp generated a turn but its native chat parser rejected that turn."""
 
@@ -134,6 +152,8 @@ def sse_error_from_line(raw_line: Any) -> tuple[int, dict[str, Any]] | None:
 __all__ = [
     "LlamaNativeResponseFormatError",
     "LlamaSseServerError",
+    "LlamaServerUnavailableError",
+    "raise_native_unavailability",
     "is_recoverable_native_format_error",
     "sse_error_from_line",
 ]
