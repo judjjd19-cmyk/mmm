@@ -433,13 +433,19 @@ def _leased_native_post(method):
     return post
 
 
+@contextmanager
+def _leased_stream_context(url, stream_context):
+    with _native_completion_transport_lease(url):
+        with stream_context as response:
+            yield response
+
+
 def _leased_native_stream(transport):
     @wraps(transport)
-    @contextmanager
     def stream(self, method, url, **kwargs):
-        with _native_completion_transport_lease(url):
-            with transport(self, method, url, **kwargs) as response:
-                yield response
+        # Preserve eager payload preparation and transport-context construction;
+        # the ownership lease covers actual entry, HTTP streaming and exit.
+        return _leased_stream_context(url, transport(self, method, url, **kwargs))
     return stream
 
 

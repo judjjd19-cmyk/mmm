@@ -3,7 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from minecraft_mod_ai import llama_completion_liveness_contract as liveness
 from minecraft_mod_ai import llama_server_autotune as owner
+from minecraft_mod_ai import llama_stream_efficiency_contract as stream_contract
 from minecraft_mod_ai import runtime_memory_watchdog as watchdog
 from minecraft_mod_ai.runtime_memory_watchdog import managed_completion_lease
 from minecraft_mod_ai.llama_stream_efficiency_contract import _StreamingCompletionClient
@@ -114,14 +116,26 @@ def test_allocator_failure_is_not_completion_admission(trial, monkeypatch):
     assert states.stopped == states.starts == states.sent == []
 
 
-def test_real_native_stream_context_holds_peer_lease_until_exit(trial):
+@pytest.mark.parametrize("progress_wrapped", [False, True])
+def test_real_native_stream_context_holds_peer_lease_until_exit(trial, progress_wrapped):
     states, adapter, request, old = trial
-    client = _StreamingCompletionClient(SimpleNamespace(
-        stream=lambda *args, **kwargs: nullcontext("peer active"),
-    ))
-    with client.stream(method="POST", url=OLD + "/chat/completions",
-                       json={"stream": True}) as peer:
-        assert peer == "peer active"
+    captured = []
+    response = SimpleNamespace(status_code=200, peer_active=True)
+
+    def raw_stream(*args, **kwargs):
+        captured.append(kwargs["json"])
+        return nullcontext(response)
+
+    raw = SimpleNamespace(stream=raw_stream)
+    if progress_wrapped:
+        raw = liveness._wrap_raw_client(raw, stream_contract)
+    client = _StreamingCompletionClient(raw)
+    stream = client.stream(method="POST", url=OLD + "/chat/completions",
+                           json={"stream": True})
+    assert len(captured) == 1 and captured[0]["return_progress"] is True
+    assert watchdog._ACTIVE_COMPLETION_LEASES == {}
+    with stream as peer:
+        assert peer.status_code == 200 and peer.peer_active is True
         with pytest.raises(watchdog.MemoryHeadroomError):
             adapter_module._generate_one_turn(adapter, OLD, request)
         assert states.stopped == []
