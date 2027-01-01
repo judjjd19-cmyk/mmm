@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from itertools import chain
 
 from .host_java_imports import resolve_imports
+from .java_compile_feedback import (
+    JavaCompilationFailure,
+    JavaRepairContextCapacity,
+    compiler_feedback_instruction,
+)
 from .java_member_diagnostics import CompilerProgress, _target_errors, _host_declared_neighbor_signatures
 from .java_region_parser import _parse, _walk_named
 from .token_budgeted_text import token_budgeted_text
@@ -450,20 +455,7 @@ def _propose(router, task, inputs, guard, unit, source, regions, repair):
         events = _used_events(source, events)
         raw = source.encode()
         payload["repair_regions"] = {key: span.describe(raw) for key, span in regions.items()}
-    instruction = _instructions(regions)
-    if payload.get("compiler_context"):
-        instruction += (
-            " compiler_context contains the actual original compiler output and full compiled "
-            "source, including immutable host-generated helpers. Use the matching target path "
-            "and dependency evidence; do not modify independent dependency owners or redeclare "
-            "host helpers. Repair the cause, preserving working behavior."
-        )
-        if not regions:
-            instruction += (
-                " The prior fragment strategy cannot resolve this fault. Revise the whole "
-                "editable feature (initializer_body and members) as a coherent implementation; "
-                "keep unrelated valid behavior and use the exact compiler evidence."
-            )
+    instruction = _instructions(regions) + compiler_feedback_instruction(payload, regions)
     messages = feature_messages(router, instruction, payload, schema,
                                 project, content, events, repair, guard=guard)
     answer = router.generate_structured_data(
@@ -498,87 +490,109 @@ class _AcceptedUnit:
         return edits, (self.repair[0], feedback, self.repair[2])
 
 
+def _owned_compiler_diagnostic(error, compiled):
+    """Match the exact source owner and exclude appended immutable host helpers."""
+    path = error.target_path
+    target_issues = tuple(_target_errors(error.diagnostic, path))
+    editable_prefix = compiled.rpartition("}")[0]
+    if not target_issues or not error.source.startswith(editable_prefix):
+        raise ValueError("JAVA_REPAIR_NON_OWNED_DIAGNOSTIC: " + str(error)) from error
+    owned_lines = (len(compiled.splitlines()) if error.source == compiled
+                   else len(editable_prefix.rstrip().splitlines()))
+    if any(line > owned_lines for line, _ in target_issues):
+        raise ValueError("JAVA_REPAIR_NON_OWNED_DIAGNOSTIC: " + str(error)) from error
+    return path, error.diagnostic
+
+
+class _FeatureRepairSession:
+    """One unpublished author owner, finite progress and one strategy transition."""
+
+    def __init__(self, filename, project, evidence):
+        self.filename = filename
+        self.project = project
+        self.evidence = evidence
+        self.regions, self.repair = {}, None
+        self.accepted = _AcceptedUnit()
+        self.syntax_repaired = False
+        self.progress = CompilerProgress()
+        self.compiler_context = None
+        self.whole_owner_repair_used = False
+        self.last_compilation_failure = None
+
+    def propose(self, router, task, inputs, guard):
+        request = dict(task)
+        if self.compiler_context is not None:
+            request["compiler_context"] = self.compiler_context
+        try:
+            return _propose(router, request, inputs, guard,
+                            self.accepted.unit, self.accepted.source,
+                            self.regions, self.repair)
+        except JavaRepairContextCapacity as exc:
+            raise exc from self.last_compilation_failure
+
+    def syntax_failure(self, proposed, error):
+        if self.syntax_repaired:
+            raise error
+        self.syntax_repaired = True
+        self.repair = (proposed, str(error), ())
+
+    def _accept_candidate(self, proposed, compiled, diagnostic, path, unresolved):
+        self.accepted = _AcceptedUnit(proposed, compiled, diagnostic)
+        self.regions, self.repair = self.accepted.plan(path, unresolved, self.evidence)
+
+    def _whole_owner_repair(self, compiled, diagnostic, error):
+        if self.whole_owner_repair_used:
+            raise ValueError("JAVA_REPAIR_OWNER_SCOPE_EXHAUSTED: " + str(error)) from error
+        self.whole_owner_repair_used = True
+        self.regions = {}
+        self.repair = (compiled, diagnostic, self.evidence(compiled, diagnostic))
+
+    def _compiler_failure(self, proposed, compiled, unresolved, error):
+        path, diagnostic = _owned_compiler_diagnostic(error, compiled)
+        # Retain the scoped verified dependency API with the exact compiled source.
+        error.dependency_signatures = tuple(self.project)
+        self.compiler_context = error.author_context()
+        self.last_compilation_failure = error
+        if self.progress.advance(diagnostic, path):
+            self._accept_candidate(proposed, compiled, diagnostic, path, unresolved)
+            if self.regions:
+                return
+        elif self.whole_owner_repair_used:
+            raise ValueError("JAVA_REPAIR_NO_PROGRESS: " + str(error)) from error
+        self._whole_owner_repair(compiled, diagnostic, error)
+
+    def _legacy_failure(self, proposed, compiled, unresolved, error):
+        diagnostic = str(error)
+        if self.progress.advance(diagnostic, self.filename):
+            self._accept_candidate(proposed, compiled, diagnostic, self.filename, unresolved)
+        else:
+            self.regions, self.repair = self.accepted.replan(
+                self.filename, proposed, self.regions, diagnostic)
+            if not self.regions:
+                raise error
+
+    def verification_failure(self, proposed, compiled, unresolved, error):
+        if isinstance(error, JavaCompilationFailure):
+            return self._compiler_failure(proposed, compiled, unresolved, error)
+        return self._legacy_failure(proposed, compiled, unresolved, error)
+
+
 def author_unit(router, task, project, content, callbacks, index, verify, evidence, guard):
     from .direct_feature_source import feature_callbacks
 
     events = feature_callbacks(callbacks, index=index)
     scope = feature_scope(index, project, callbacks)
-    regions, repair = {}, None
-    accepted = _AcceptedUnit()
-    syntax_repaired = False
-    progress = CompilerProgress()
-    filename = task["class"] + ".java"
-    compiler_context = None
-    whole_owner_repair_used = False
-    from .construction_project_compile import (
-        JavaCompilationFailure,
-        JavaRepairContextCapacity,
-    )
-    last_compilation_failure = None
+    session = _FeatureRepairSession(task["class"] + ".java", project, evidence)
     while True:
-        request = dict(task)
-        if compiler_context is not None:
-            request["compiler_context"] = compiler_context
-        try:
-            proposed = _propose(router, request, (project, content, events), guard,
-                                accepted.unit, accepted.source, regions, repair)
-        except JavaRepairContextCapacity as exc:
-            raise exc from last_compilation_failure
+        proposed = session.propose(router, task, (project, content, events), guard)
         try:
             unresolved = {}
             compiled = resolve_imports(proposed, index, scope=scope, unresolved=unresolved)
         except ValueError as exc:
-            if syntax_repaired:
-                raise
-            syntax_repaired = True
-            repair = (proposed, str(exc), ())
+            session.syntax_failure(proposed, exc)
             continue
         try:
             verify(compiled)
             return compiled
         except (RuntimeError, ValueError) as exc:
-            diagnostic = str(exc)
-            if isinstance(exc, JavaCompilationFailure):
-                # Match exact source identity, not a coincidental basename.
-                # Host helpers are appended after the editable unit; diagnostics
-                # outside its prefix belong to another owner/host, not this AI.
-                diagnostic = exc.diagnostic
-                path = exc.target_path
-                target_issues = tuple(_target_errors(diagnostic, path))
-                editable_prefix = compiled.rpartition("}")[0]
-                if not target_issues or not exc.source.startswith(editable_prefix):
-                    raise ValueError("JAVA_REPAIR_NON_OWNED_DIAGNOSTIC: " + str(exc)) from exc
-                # If host helpers were appended, the first appended declaration
-                # can begin exactly where the model's closing brace once stood.
-                owned_lines = (len(compiled.splitlines()) if exc.source == compiled
-                               else len(editable_prefix.rstrip().splitlines()))
-                if any(line > owned_lines for line, _ in target_issues):
-                    raise ValueError("JAVA_REPAIR_NON_OWNED_DIAGNOSTIC: " + str(exc)) from exc
-                # Keep actual dependency declarations mandatory for this repair.
-                # They were already scoped by the feature's verified project API;
-                # no new owner, guessed API or generated dependency is admitted.
-                exc.dependency_signatures = tuple(project)
-                compiler_context = exc.author_context()
-                last_compilation_failure = exc
-                if progress.advance(diagnostic, path):
-                    accepted = _AcceptedUnit(proposed, compiled, diagnostic)
-                    regions, repair = accepted.plan(path, unresolved, evidence)
-                    if regions:
-                        continue
-                elif whole_owner_repair_used:
-                    raise ValueError("JAVA_REPAIR_NO_PROGRESS: " + str(exc)) from exc
-                # General strategy switch, not a retry of the same line edit.
-                # The author owns this unpublished unit, never its dependencies.
-                if whole_owner_repair_used:
-                    raise ValueError("JAVA_REPAIR_OWNER_SCOPE_EXHAUSTED: " + str(exc)) from exc
-                whole_owner_repair_used = True
-                regions = {}
-                repair = (compiled, diagnostic, evidence(compiled, diagnostic))
-                continue
-            if progress.advance(diagnostic, filename):
-                accepted = _AcceptedUnit(proposed, compiled, diagnostic)
-                regions, repair = accepted.plan(filename, unresolved, evidence)
-            else:
-                regions, repair = accepted.replan(filename, proposed, regions, diagnostic)
-                if not regions:
-                    raise
+            session.verification_failure(proposed, compiled, unresolved, exc)
