@@ -372,13 +372,25 @@ def _timeout_recovery_context(job, context, error, *, base_dir):
 
 def _artifact_failure_evidence(job, error, *, stage, validated, dependency_ids):
     from .root_cause_trace import emit_root_cause
+    details = {
+        "job_id": job.job_id, "owner_module": job.owner_module,
+        "target_path": job.target_path,
+        "dependency_job_ids": sorted(dependency_ids[job.job_id]),
+        "validated_job_ids": sorted(validated),
+    }
+    # An exhausted author repair or an unowned compiler fault is terminal at
+    # this boundary. Preserve the exact evidence in the existing durable trace
+    # rather than asking a different artifact author to guess a repair.
+    from .construction_project_compile import JavaCompilationFailure
+    cause, seen = error, set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, JavaCompilationFailure):
+            details["compiler_context"] = cause.author_context()
+            break
+        cause = cause.__cause__ or cause.__context__
     emit_root_cause("artifact_job_failure", stage="generation", operation=stage,
-        result="FAIL", exc=error, details={
-            "job_id": job.job_id, "owner_module": job.owner_module,
-            "target_path": job.target_path,
-            "dependency_job_ids": sorted(dependency_ids[job.job_id]),
-            "validated_job_ids": sorted(validated),
-        })
+        result="FAIL", exc=error, details=details)
 
 
 def _artifact_worker_pools(job_count, generation_workers, validation_workers):
