@@ -10,7 +10,6 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from .llama_sse_protocol import LlamaServerUnavailableError
 
 _LOCK = threading.RLock()
 _STOP: threading.Event | None = None
@@ -438,6 +437,10 @@ def _recover_completion_failure(adapter, request, server_url, identity, generati
 
 def recover_native_completion_admission(generate):
     """Rebuild the unpublished turn once after typed admission or service failure."""
+    # Colab source-loads this watchdog under a standalone name before project
+    # installation. Only the installed native adapter binds this decorator.
+    from .llama_sse_protocol import LlamaServerUnavailableError
+
     @wraps(generate)
     def run(adapter, server_url, request):
         with managed_completion_lease(server_url) as identity:
