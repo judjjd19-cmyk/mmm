@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from functools import wraps
 from typing import Any
@@ -25,7 +24,7 @@ def _is_qwen35(adapter: Any) -> bool:
 def _bind_structured_generation_retry(llama_cpp_module: Any) -> None:
     """Validate one generation without launching a hidden model repair turn."""
 
-    from .structured_output import validate_structured_output
+    from .structured_output import validate_generated_json_syntax, validate_structured_output
 
     adapter_type = llama_cpp_module.LlamaCppAdapter
     current = adapter_type.generate
@@ -50,7 +49,7 @@ def _bind_structured_generation_retry(llama_cpp_module: Any) -> None:
             # A constrained data request must already return exact JSON. The
             # ordinary legacy parser may extract embedded JSON from prose;
             # accepting that here would conceal a broken sampler contract.
-            json.loads(output)
+            validate_generated_json_syntax(output)
         return validate_structured_output(
             output,
             response_format=request.response_format,

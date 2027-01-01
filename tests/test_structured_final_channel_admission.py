@@ -90,7 +90,19 @@ def test_second_missing_final_is_a_typed_failure_not_a_published_draft(monkeypat
     assert len(payloads) == 2
 
 
-def test_a_nonempty_invalid_final_is_not_promoted_and_gets_one_host_correction(monkeypatch):
+@pytest.fixture(params=[False, True], ids=["transport", "installed-validation"])
+def production_validation_wrapper(monkeypatch, request):
+    """Exercise both paths, without leaking the production wrapper into other tests."""
+    if request.param:
+        from minecraft_mod_ai.llama_structured_decode_policy import _bind_structured_generation_retry
+
+        monkeypatch.setattr(llama.LlamaCppAdapter, "generate", llama.LlamaCppAdapter.generate)
+        _bind_structured_generation_retry(llama)
+
+
+def test_a_nonempty_invalid_final_is_not_promoted_and_gets_one_host_correction(
+    monkeypatch, production_validation_wrapper,
+):
     router, _, payloads = setup_router(monkeypatch, [
         {"content": "{broken", "reasoning_content": '{"value":"not final"}'},
         {"content": "{still broken", "reasoning_content": '{"value":"still not final"}'},
@@ -103,7 +115,9 @@ def test_a_nonempty_invalid_final_is_not_promoted_and_gets_one_host_correction(m
     assert payloads[0]["response_format"] == payloads[1]["response_format"]
 
 
-def test_malformed_final_can_be_reauthored_but_reasoning_is_never_promoted(monkeypatch):
+def test_malformed_final_can_be_reauthored_but_reasoning_is_never_promoted(
+    monkeypatch, production_validation_wrapper,
+):
     router, _, payloads = setup_router(monkeypatch, [
         {"content": "{broken", "reasoning_content": '{"value":"not final"}'},
         {"content": '{"value":"corrected"}', "reasoning_content": '{"value":"draft"}'},
@@ -141,3 +155,17 @@ def test_fixed_template_json_path_uses_same_recovery(monkeypatch):
     assert adapter.generate(request) == '{"value":"final"}'
     assert len(payloads) == 2
     assert payloads[0]["json_schema"] == payloads[1]["json_schema"]
+
+def test_untyped_transport_json_error_is_not_semantic_repair():
+    from minecraft_mod_ai.fixed_template_generation import recover_host_schema_value
+
+    calls = []
+    original = json.JSONDecodeError("transport envelope", "{broken", 0)
+    def generate(messages):
+        calls.append(messages)
+        raise original
+
+    with pytest.raises(json.JSONDecodeError) as error:
+        recover_host_schema_value(generate, json.loads, MESSAGES, SCHEMA)
+    assert error.value is original and not hasattr(error.value, "repair_attempts")
+    assert len(calls) == 1

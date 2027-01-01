@@ -528,13 +528,13 @@ def recover_host_schema_value(generate, decode, messages, response_schema):
     replay and source/tool actions must not enter this recovery boundary.
     """
     from jsonschema import Draft202012Validator
-    from .structured_output import StructuredOutputValidationError
+    from .structured_output import GeneratedOutputJSONDecodeError, StructuredOutputValidationError
     from jsonschema.exceptions import ValidationError
 
     def attempt(current_messages):
         try:
             raw = generate(current_messages)
-        except StructuredOutputValidationError as exc:
+        except (StructuredOutputValidationError, GeneratedOutputJSONDecodeError) as exc:
             return None, None, exc, exc.output
         # Only this host-owned decode/semantic callback is eligible for
         # bounded correction. Configuration, tool, or network failures

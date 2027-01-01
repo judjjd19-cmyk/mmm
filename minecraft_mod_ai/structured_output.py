@@ -16,6 +16,22 @@ def _preview_diagnostic(value: str, limit: int) -> str:
     return value[:limit - tail - 3] + "..." + value[-tail:]
 
 
+class GeneratedOutputJSONDecodeError(json.JSONDecodeError):
+    """Malformed final model bytes, distinct from malformed transport envelopes."""
+
+    @property
+    def output(self) -> str:
+        return self.doc
+
+
+def validate_generated_json_syntax(output: str) -> None:
+    """Fail closed on malformed JSON while handing exact bytes to the owner."""
+    try:
+        json.loads(output)
+    except json.JSONDecodeError as error:
+        raise GeneratedOutputJSONDecodeError(error.msg, error.doc, error.pos) from error
+
+
 class StructuredOutputValidationError(RuntimeError):
     """Raised when one completed model response violates its JSON contract."""
 
